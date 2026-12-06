@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 jobs:
   release:
@@ -23,14 +24,18 @@ jobs:
           node-version: '24'
 
       - name: Verify Version and Syntax
+        id: ver
         run: |
           node -v
           npm -v
           PKG_VER=$(node -p "require('./package.json').version")
-          TAG_VER="${GITHUB_REF_NAME#v}"
-          if [ "$PKG_VER" != "$TAG_VER" ]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} does not match package.json version ${PKG_VER}"
-            exit 1
+          echo "version=${PKG_VER}" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            if [ "$PKG_VER" != "$TAG_VER" ]; then
+              echo "::error::Tag ${GITHUB_REF_NAME} does not match package.json version ${PKG_VER}"
+              exit 1
+            fi
           fi
           node --check plugin/index.js
           node --check plugin/plan-filter-runtime.js
@@ -57,6 +62,7 @@ jobs:
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.ver.outputs.version }}
           files: release_pkg/*.tgz
           generate_release_notes: true
         env:
