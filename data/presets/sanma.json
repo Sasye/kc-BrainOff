@@ -1,0 +1,120 @@
+{
+  "_comment": "Saury (秋刀魚) festival preset, one key per event year. Wave 28 (Phase C). Node ranks: 'S' = drops only on S win, 'A' = A win also drops (bold/red nodes on the wikis). Every listed map is simulated (7-4 since Phase D3, 6-5 since Phase L, 6-1 since Wave 33); a map missing from MAPS would be listed for information only.",
+  "2026": {
+    "start": "2026-11-24",
+    "sources": [
+      "wikiwiki.jp アイテム/期間限定収集イベント/鎮守府秋刀魚祭り2026 (2026-11-29/30)",
+      "en.kancollewiki.net Naval_District_Saury_Festival, 2026 tab",
+      "zh.kcwiki.cn 季节性/2026年秋刀鱼祭典"
+    ],
+    "nodes": {
+      "1-1": {
+        "B": "S",
+        "C": "S"
+      },
+      "1-2": {
+        "C": "S",
+        "E": "S"
+      },
+      "1-3": {
+        "J": "S"
+      },
+      "1-4": {
+        "H": "S",
+        "I": "S",
+        "J": "S",
+        "L": "S"
+      },
+      "1-5": {
+        "H": "S",
+        "I": "S",
+        "J": "S"
+      },
+      "1-6": {
+        "D": "S",
+        "I": "S",
+        "J": "S"
+      },
+      "3-1": {
+        "G": "A"
+      },
+      "3-2": {
+        "J": "A",
+        "K": "A",
+        "L": "A"
+      },
+      "3-3": {
+        "G": "S",
+        "K": "S",
+        "M": "A"
+      },
+      "3-4": {
+        "M": "A",
+        "N": "S",
+        "P": "A"
+      },
+      "3-5": {
+        "G": "A",
+        "K": "A"
+      },
+      "6-1": {
+        "I": "A",
+        "J": "S",
+        "K": "A"
+      },
+      "6-5": {
+        "D": "A",
+        "F": "S",
+        "I": "S",
+        "J": "A",
+        "M": "A"
+      },
+      "7-4": {
+        "H": "S",
+        "J": "A",
+        "P": "A"
+      }
+    },
+    "aRankAltZh": {
+      "3-3": {
+        "G": "A",
+        "K": "A"
+      },
+      "3-4": {
+        "N": "A"
+      }
+    },
+    "gear": {
+      "FISH": [
+        "LIGHT",
+        "ASONAR",
+        "LOOKOUT",
+        "RECON2",
+        "SPB",
+        "SWORDFISH",
+        "AUTOGYRO",
+        "PATROL",
+        "FLYINGBOAT",
+        "RATION"
+      ],
+      "SUPPORT_DC": [
+        "DC"
+      ]
+    },
+    "defaults": {
+      "objective": "nodeS",
+      "ban": [
+        "DC"
+      ],
+      "require": []
+    },
+    "notes": [
+      "爆雷不违规，且 en wiki 说明所有爆雷都算渔具；但会加速渔场衰竭（官方建议尽量避免爆雷渔），预设默认禁用；--allow-dc 解除禁用，此时爆雷也计入 --fish-gear 的渔具件数",
+      "渔具只认主动声呐（三式水中探信儀/改、ASDIC 系），被动水中聴音機无效；单座水侦（紫雲系）、水上战斗机无效",
+      "单座水侦（紫雲 / 紫雲(熟練)）：zh 明确写无效、wikiwiki 只写复座以上有效，en 列「所有水上侦察机」；三站不一致，本预设按 zh/wikiwiki 不计入渔具",
+      "衰竭按大海域生效（每捕获 7 尾递减，海域掉率随时间恢复、装备补正不恢复），建议 1/3/6/7 海域轮换",
+      "3-3 G,K 与 3-4 N 是否 A 胜可掉：zh 标为可掉，wikiwiki(2022 来源) 未标；预设缺省按 S，--sanma-a-rank zh 改为 A",
+      "en 2026 页签 3-4 写作 M,G,P（2025 页签 M,N,P），按笔误处理"
+    ]
+  }
+}

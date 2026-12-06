@@ -1,0 +1,343 @@
+{
+  "_meta": {
+    "description": "KanColle Phase 2 Hidden Fit Gun Accuracy & Firepower Bonus Model (Declarative Table)",
+    "primarySources": [
+      "Divinity_123 (2023-03) BB Fit Gun Verification: https://twitter.com/Divinity_123/status/1637255766166863873",
+      "en.kancollewiki.net Combat/Overweight_Penalty_and_Fit_Gun_Bonus (CC BY-NC-SA): https://en.kancollewiki.net/Combat/Overweight_Penalty_and_Fit_Gun_Bonus",
+      "zh.kcwiki.cn 适重炮 (CC BY-NC-SA): https://zh.kcwiki.cn/wiki/%E9%80%82%E9%87%8D%E7%82%AE",
+      "Cross-checked against kancolle-replay getFit() (MIT License, Copyright fourinone / kancolle-replay contributors)"
+    ],
+    "notes": [
+      "BB accuracy bonus = sum(C_group * sqrt(N_group) * (married && marriageMod ? 0.6 : 1.0)).",
+      "Additional class/ship bonuses are summed as separate groups from base ship-type bonuses.",
+      "For stype=BB (not FBB/BBV), ships with unmarried baseMaxHp (api_taik[0]) > 92 have BB base bonuses set to 0.",
+      "Night BB fit values are NOT independently verified; daytime values are reused as a conservative baseline (matching kancolle-replay; no verified 0.5x night attenuation exists).",
+      "Destroyer (DD) fit gun rules follow Divinity_123 (2022) / en.kancollewiki.net: Fletcher Mk.30 family (+4*sqrt(N); note 2x base 284 ~+10), John C. Butler Mk.30 Kai/GFCS (+4*sqrt(N); base 284 gives 0 on SBR), Tashkent/Verniy B-13 (+5*sqrt(N)), J-class QF 4.7inch (+3*sqrt(N)) & ASDICs (+3*sqrt(N)), Mutsuki-class 12cm Single Kai 2 (+5*sqrt(N)), plus 12.7cm HA Late Models (91/229)."
+    ],
+    "updatedAt": "2026-11-29"
+  },
+  "bbGunGroups": {
+    "sov_305": {
+      "label": "Sov 30.5cm",
+      "ids": [231, 232],
+      "confidence": "tentative"
+    },
+    "rm_305_320": {
+      "label": "RM 30.5-32cm",
+      "ids": [426, 427, 428, 429],
+      "confidence": "tentative"
+    },
+    "gun_356": {
+      "label": "35.6cm / 38cm Twin / RN 38.1cm / USN 14in",
+      "ids": [7, 76, 103, 104, 114, 190, 192, 289, 328, 329, 502, 503, 507, 508, 530],
+      "confidence": "verified"
+    },
+    "rn_381": {
+      "label": "RN 38.1cm Mk.I Twin (subgroup of 35.6cm)",
+      "ids": [190, 192],
+      "subgroupOf": "gun_356",
+      "confidence": "tentative"
+    },
+    "fr_380": {
+      "label": "FR 38cm Quad",
+      "ids": [245, 246, 468],
+      "confidence": "verified"
+    },
+    "rm_381": {
+      "label": "RM 381mm/50 Triple",
+      "ids": [133, 137],
+      "confidence": "verified"
+    },
+    "gun_410": {
+      "label": "41cm / USN 16in (non-Mk7) / RN 16in",
+      "ids": [8, 105, 236, 290, 298, 299, 300, 318, 330, 331, 332, 381, 385, 390],
+      "confidence": "verified"
+    },
+    "ijn_410_twin": {
+      "label": "IJN 41cm Twin (subgroup of 41cm for Nagato K2)",
+      "ids": [8],
+      "subgroupOf": "gun_410",
+      "confidence": "verified"
+    },
+    "gun_410_other": {
+      "label": "Other 41cm (subgroup of 41cm for Nagato K2)",
+      "ids": [105, 236, 290, 298, 299, 300, 318, 330, 331, 332, 381, 385, 390],
+      "subgroupOf": "gun_410",
+      "confidence": "verified"
+    },
+    "usn_16_mk7": {
+      "label": "USN 16inch Triple Mk.7",
+      "ids": [161, 183],
+      "confidence": "verified"
+    },
+    "mk7_std": {
+      "label": "USN 16inch Triple Mk.7 (standard)",
+      "ids": [161],
+      "subgroupOf": "usn_16_mk7",
+      "confidence": "verified"
+    },
+    "mk7_gfcs": {
+      "label": "USN 16inch Triple Mk.7+GFCS",
+      "ids": [183],
+      "subgroupOf": "usn_16_mk7",
+      "confidence": "verified"
+    },
+    "gun_460_proto": {
+      "label": "Prototype 46cm Twin",
+      "ids": [117],
+      "confidence": "verified"
+    },
+    "gun_460_triple": {
+      "label": "46cm Triple",
+      "ids": [9],
+      "confidence": "verified"
+    },
+    "gun_460_kai": {
+      "label": "46cm Triple Kai",
+      "ids": [276],
+      "confidence": "verified"
+    },
+    "gun_510": {
+      "label": "51cm Twin / Triple",
+      "ids": [128, 281, 465],
+      "confidence": "verified"
+    },
+    "gun_460_510_merged": {
+      "label": "46cm Triple + 46cm Triple Kai + 51cm (merged base penalty for FBB & Yamato K2J ONLY)",
+      "ids": [9, 276, 128, 281, 465],
+      "mergedFrom": ["gun_460_triple", "gun_460_kai", "gun_510"],
+      "confidence": "verified"
+    },
+    "sec_155": {
+      "label": "15.5cm Triple Secondary (Yamato-class)",
+      "ids": [12, 234, 463],
+      "isSecondary": true,
+      "confidence": "verified"
+    }
+  },
+  "bbRules": [
+    {
+      "id": "fbb_base",
+      "label": "FBB Base Bonus",
+      "match": { "stypes": [8] },
+      "terms": [
+        { "group": "gun_356", "coeff": 4, "marriageMod": false, "confidence": "verified" },
+        { "group": "rm_381", "coeff": -2, "marriageMod": true, "confidence": "verified" },
+        { "group": "gun_410", "coeff": -5, "marriageMod": true, "confidence": "verified" },
+        { "group": "usn_16_mk7", "coeff": -5, "marriageMod": true, "confidence": "verified" },
+        { "group": "gun_460_proto", "coeff": -7, "marriageMod": true, "confidence": "verified" },
+        { "group": "gun_460_510_merged", "coeff": -10, "marriageMod": true, "confidence": "verified" }
+      ]
+    },
+    {
+      "id": "fbb_gangut",
+      "label": "Gangut-class FBB Additional",
+      "match": { "stypes": [8], "ctypes": [73] },
+      "terms": [
+        { "group": "sov_305", "coeff": 12, "marriageMod": false, "confidence": "tentative" },
+        { "group": "gun_410", "coeff": -4, "marriageMod": true, "confidence": "tentative" }
+      ]
+    },
+    {
+      "id": "fbb_cavour",
+      "label": "Conte di Cavour Kai/Nuovo FBB Additional (no 41cm penalty per en wiki)",
+      "match": { "stypes": [8], "ctypes": [113] },
+      "terms": [
+        { "group": "rm_305_320", "coeff": 14, "marriageMod": false, "confidence": "tentative" }
+      ]
+    },
+    {
+      "id": "fbb_kongou",
+      "label": "Kongou-class FBB Additional",
+      "match": { "stypes": [8], "ctypes": [6] },
+      "terms": [
+        { "group": "gun_356", "coeff": 3, "marriageMod": false, "confidence": "verified" }
+      ]
+    },
+    {
+      "id": "fbb_bismarck_vv",
+      "label": "Bismarck & Vittorio Veneto-class FBB Additional",
+      "match": { "stypes": [8], "ctypes": [47, 58] },
+      "terms": [
+        { "group": "rm_381", "coeff": 3, "marriageMod": true, "confidence": "verified" }
+      ]
+    },
+    {
+      "id": "fbb_richelieu",
+      "label": "Richelieu-class FBB Additional",
+      "match": { "stypes": [8], "ctypes": [79] },
+      "terms": [
+        { "group": "fr_380", "coeff": 2, "marriageMod": false, "confidence": "verified" },
+        { "group": "gun_410", "coeff": -2, "marriageMod": true, "confidence": "tentative" }
+      ]
+    },
+    {
+      "id": "fbb_iowa",
+      "label": "Iowa-class FBB Additional",
+      "match": { "stypes": [8], "ctypes": [65] },
+      "terms": [
+        { "group": "mk7_std", "coeff": 7, "marriageMod": true, "confidence": "verified" },
+        { "group": "mk7_gfcs", "coeff": 14, "marriageMod": true, "confidence": "verified" }
+      ]
+    },
+    {
+      "id": "bb_base",
+      "label": "BB Base Bonus (baseMaxHp <= 92 only; 46cm Triple and 46cm Triple Kai counted separately per wiki)",
+      "match": { "stypes": [9, 12], "maxBaseHp": 92 },
+      "terms": [
+        { "group": "gun_356", "coeff": 2, "marriageMod": false, "confidence": "verified" },
+        { "group": "rm_381", "coeff": 2, "marriageMod": true, "confidence": "verified" },
+        { "group": "gun_410", "coeff": 2, "marriageMod": false, "confidence": "verified" },
+        { "group": "gun_460_proto", "coeff": -3, "marriageMod": true, "confidence": "verified" },
+        { "group": "gun_460_triple", "coeff": -7, "marriageMod": true, "confidence": "verified" },
+        { "group": "gun_460_kai", "coeff": -7, "marriageMod": true, "confidence": "tentative" }
+      ]
+    },
+    {
+      "id": "bb_nagato_k2",
+      "label": "Nagato Kai Ni BB Additional",
+      "match": { "masterIds": [541] },
+      "terms": [
+        { "group": "ijn_410_twin", "coeff": 4, "marriageMod": false, "confidence": "verified" },
+        { "group": "gun_410_other", "coeff": 3, "marriageMod": false, "confidence": "verified" },
+        { "group": "gun_510", "coeff": -5, "marriageMod": true, "confidence": "verified" }
+      ]
+    },
+    {
+      "id": "bb_nagato_other",
+      "label": "Nagato-class (non-Nagato K2) BB Additional",
+      "match": { "ctypes": [19], "excludeMasterIds": [541] },
+      "terms": [
+        { "group": "gun_410", "coeff": 2, "marriageMod": false, "confidence": "verified" },
+        { "group": "gun_510", "coeff": -5, "marriageMod": true, "confidence": "verified" }
+      ]
+    },
+    {
+      "id": "bb_qe",
+      "label": "Queen Elizabeth-class BB Additional",
+      "match": { "stypes": [9], "ctypes": [67] },
+      "terms": [
+        { "group": "rn_381", "coeff": 2, "marriageMod": false, "confidence": "tentative" }
+      ]
+    },
+    {
+      "id": "bbv_base_std",
+      "label": "BBV Base Bonus (excluding Yamato Kai Ni Juu; 46cm Triple and 46cm Triple Kai counted separately per wiki)",
+      "match": { "stypes": [10], "excludeMasterIds": [916] },
+      "terms": [
+        { "group": "gun_356", "coeff": 4, "marriageMod": false, "confidence": "verified" },
+        { "group": "rm_381", "coeff": 2, "marriageMod": true, "confidence": "verified" },
+        { "group": "gun_410", "coeff": 2, "marriageMod": false, "confidence": "verified" },
+        { "group": "gun_460_proto", "coeff": -3, "marriageMod": true, "confidence": "verified" },
+        { "group": "gun_460_triple", "coeff": -7, "marriageMod": true, "confidence": "verified" },
+        { "group": "gun_460_kai", "coeff": -7, "marriageMod": true, "confidence": "verified" }
+      ]
+    },
+    {
+      "id": "bbv_yamato_k2j",
+      "label": "Yamato Kai Ni Juu (BBV Group B) Base Override",
+      "match": { "masterIds": [916] },
+      "terms": [
+        { "group": "gun_356", "coeff": 4, "marriageMod": false, "confidence": "verified" },
+        { "group": "rm_381", "coeff": 2, "marriageMod": true, "confidence": "verified" },
+        { "group": "gun_410", "coeff": 2, "marriageMod": false, "confidence": "verified" },
+        { "group": "gun_460_proto", "coeff": -5, "marriageMod": true, "confidence": "verified" },
+        { "group": "gun_460_510_merged", "coeff": -8, "marriageMod": true, "confidence": "verified" }
+      ]
+    },
+    {
+      "id": "yamato_class_base",
+      "label": "Yamato-class Base Bonus (stacks with BB/FBB/BBV across all forms)",
+      "match": { "ctypes": [37] },
+      "terms": [
+        { "group": "gun_460_proto", "coeff": 3, "marriageMod": false, "confidence": "verified" },
+        { "group": "gun_460_triple", "coeff": 3, "marriageMod": false, "confidence": "verified" },
+        { "group": "gun_460_kai", "coeff": 7, "marriageMod": false, "confidence": "verified" },
+        { "group": "sec_155", "coeff": 2, "marriageMod": false, "confidence": "verified" }
+      ]
+    }
+  ],
+  "cruiserGroups": {
+    "cl_fp_single": [4, 11],
+    "cl_152_single_sec": [11],
+    "cl_fp_twin": [65, 119, 139, 303, 310, 359, 360, 361, 407, 518, 534, 535],
+    "cl_group_a": [4, 119, 310, 518, 534, 535],
+    "cl_group_b": [65, 139, 303, 359, 360, 361, 407],
+    "cl_group_c": [5, 235],
+    "cl_group_d": [340, 341, 386, 387, 399, 536, 537],
+    "cl_group_e": [362, 363],
+    "cl_group_f": [6, 50, 90, 123, 162, 520, 555, 564, 582, 583],
+    "cl_group_g": [356, 357],
+    "ca_night_203_no1": [6],
+    "ca_night_203_no234": [50, 90, 520],
+    "ita_203_53": [162],
+    "av_med_a": [4, 119, 310, 518, 65, 139, 407],
+    "av_med_b": [6, 50, 90, 520, 356, 357],
+    "ha_127_single_late": [229],
+    "ha_127_twin_late": [91]
+  },
+  "ddGroups": {
+    "dd_mk30": [284, 308, 313],
+    "dd_mk30_kai_plus": [308, 313],
+    "dd_b13": [282],
+    "dd_qf47": [280],
+    "dd_asdic": [260, 261, 262],
+    "dd_12cm_k2": [293]
+  },
+  "ddRules": [
+    {
+      "id": "dd_fletcher_mk30",
+      "label": "Fletcher-class + 5inch Mk.30 family (+4*sqrt(N); en wiki notes 2x base 284 ~+10)",
+      "match": { "ctypes": [91] },
+      "group": "dd_mk30",
+      "coeff": 4,
+      "scaling": "sqrt",
+      "confidence": "verified"
+    },
+    {
+      "id": "dd_butler_mk30",
+      "label": "John C. Butler-class + 5inch Mk.30 Kai/GFCS (+4*sqrt(N); en wiki notes SBR receives 0 from base 284)",
+      "match": { "ctypes": [87] },
+      "group": "dd_mk30_kai_plus",
+      "coeff": 4,
+      "scaling": "sqrt",
+      "confidence": "verified"
+    },
+    {
+      "id": "dd_tashkent_verniy_b13",
+      "label": "Tashkent-class & Verniy + 130mm B-13 Twin (+5*sqrt(N))",
+      "match": { "ctypes": [81], "masterIds": [147] },
+      "group": "dd_b13",
+      "coeff": 5,
+      "scaling": "sqrt",
+      "confidence": "verified"
+    },
+    {
+      "id": "dd_jclass_qf47",
+      "label": "J-class (Jervis/Janus/Javelin) + QF 4.7inch Mk.XII Kai (+3*sqrt(N))",
+      "match": { "ctypes": [82] },
+      "group": "dd_qf47",
+      "coeff": 3,
+      "scaling": "sqrt",
+      "confidence": "verified"
+    },
+    {
+      "id": "dd_jclass_asdic",
+      "label": "J-class (Jervis/Janus/Javelin) + ASDIC sonars 260/261/262 (+3*sqrt(N), stacks with QF 4.7inch)",
+      "match": { "ctypes": [82] },
+      "group": "dd_asdic",
+      "coeff": 3,
+      "scaling": "sqrt",
+      "confidence": "verified"
+    },
+    {
+      "id": "dd_mutsuki_12cm_k2",
+      "label": "Mutsuki-class + 12cm Single Kai 2 (+5*sqrt(N))",
+      "match": { "ctypes": [28] },
+      "group": "dd_12cm_k2",
+      "coeff": 5,
+      "scaling": "sqrt",
+      "confidence": "verified"
+    }
+  ]
+}

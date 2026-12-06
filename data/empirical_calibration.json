@@ -1,0 +1,50 @@
+{
+  "_meta": {
+    "description": "Empirical combat calibration overrides fitted from local poi battle-detail logs. Toggle off via --no-empirical (CLI), useEmpirical: false (API/options), or UI checkbox for pure wiki constants.",
+    "warning": "NOT WIKI — fitted from local live battle logs via chronological 50/50 train/test split to prevent overfitting."
+  },
+  "enemyEchelonTorpAcc": {
+    "value": 0.927,
+    "wikiValue": 0.72,
+    "ci95": [
+      0.84,
+      1.015
+    ],
+    "ciMethod": "profile-likelihood (2*dLL <= 3.8415)",
+    "n": 61,
+    "holdoutN": 59,
+    "holdoutMle": 0.883,
+    "holdoutCi95": [
+      0.77,
+      0.959
+    ],
+    "trainBattles": 498,
+    "testBattles": 499,
+    "totalBattles": 997,
+    "fitHalf": "chronological first half (battles 0..497, 2026-11-15 to 2026-11-23)",
+    "holdoutHalf": "chronological second half (battles 498..996, 2026-11-23 to 2026-11-28)",
+    "fitMetrics": {
+      "trainHitReal": 0.656,
+      "trainHitWiki": 0.367,
+      "trainHitCalibrated": 0.626,
+      "holdoutHitReal": 0.542,
+      "holdoutHitWiki": 0.359,
+      "holdoutHitCalibrated": 0.614
+    },
+    "scope": "Enemy SUBMARINE torpedoes in Echelon formation, opening AND closing phases (atk.isEnemy && isSub(atk) && atkForm.id === 4). Extended to closing phase on 2026-11-29: closing sub shots show the same under-prediction (n=18: real 66.7% vs wiki 39.7% vs calibrated 66.3%). Confounded with abyssal submarine innate torpedo accuracy (all shots are Echelon vs Line Abreast); does NOT extrapolate to surface closing torpedoes or ally echelon.",
+    "timeDriftNote": "Train MLE (0.927, CI95 [0.840, 1.015], n=61) sits near the upper edge of Holdout MLE (0.883, CI95 [0.770, 0.959], n=59), indicating mild chronological drift across fleet/map composition. Keep strict chronological split for validation now; refit on full combined sample once substantially more logs accumulate.",
+    "source": "local poi battle-detail, not wiki",
+    "fitDate": "2026-11-29"
+  },
+  "enemyInnateTorpAccOverrides": {
+    "values": {
+      "軽巡ヘ級flagship": 35
+    },
+    "wikiValues": {
+      "軽巡ヘ級flagship": 25
+    },
+    "source": "fourinone n=660/3727 + kancolle-replay TACC + local 997-battle MLE (not wiki; wikiwiki「命中と回避について」雷撃命中補正(推定) lists 25)",
+    "scope": "Enemy innate torpedo accuracy (Mod_ship) override, applied only when useEmpirical is on",
+    "date": "2026-11-29"
+  }
+}

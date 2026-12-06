@@ -1,0 +1,1791 @@
+{
+ "1510": {
+  "canASW": false,
+  "name": "軽母ヌ級"
+ },
+ "1513": {
+  "canShell": false,
+  "canNB": false,
+  "name": "輸送ワ級"
+ },
+ "1523": {
+  "canASW": false,
+  "name": "軽母ヌ級elite"
+ },
+ "1528": {
+  "nightattack": 1,
+  "name": "空母ヲ級flagship"
+ },
+ "1530": {
+  "canOpTorp": false,
+  "name": "潜水カ級"
+ },
+ "1531": {
+  "canOpTorp": false,
+  "name": "潜水ヨ級"
+ },
+ "1556": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "1560": {
+  "nightattack": 1,
+  "name": "軽母ヌ級flagship"
+ },
+ "1561": {
+  "planeasw": 0,
+  "name": "戦艦レ級"
+ },
+ "1562": {
+  "planeasw": 0,
+  "name": "戦艦レ級elite"
+ },
+ "1565": {
+  "nightattack": 1,
+  "name": "空母ヲ級改flagship"
+ },
+ "1570": {
+  "canOpTorp": false,
+  "name": "潜水ソ級"
+ },
+ "1573": {
+  "installtype": 1,
+  "name": "港湾棲姫"
+ },
+ "1574": {
+  "installtype": 1,
+  "name": "離島棲鬼"
+ },
+ "1579": {
+  "nightattack": 1,
+  "name": "空母ヲ級flagship"
+ },
+ "1581": {
+  "installtype": 1,
+  "name": "北方棲姫"
+ },
+ "1582": {
+  "installtype": 1,
+  "name": "北方棲姫"
+ },
+ "1583": {
+  "installtype": 1,
+  "name": "中間棲姫"
+ },
+ "1584": {
+  "installtype": 1,
+  "name": "中間棲姫"
+ },
+ "1585": {
+  "nightattack": 1,
+  "name": "空母棲鬼"
+ },
+ "1586": {
+  "nightattack": 1,
+  "name": "空母棲姫"
+ },
+ "1587": {
+  "installtype": 1,
+  "name": "北方棲姫"
+ },
+ "1588": {
+  "installtype": 1,
+  "name": "北方棲姫"
+ },
+ "1589": {
+  "installtype": 1,
+  "name": "北方棲姫"
+ },
+ "1590": {
+  "installtype": 1,
+  "name": "北方棲姫"
+ },
+ "1599": {
+  "nightattack": 1,
+  "name": "空母水鬼"
+ },
+ "1600": {
+  "nightattack": 1,
+  "name": "空母水鬼"
+ },
+ "1605": {
+  "installtype": 1,
+  "name": "港湾水鬼"
+ },
+ "1606": {
+  "installtype": 1,
+  "name": "港湾水鬼"
+ },
+ "1607": {
+  "installtype": 1,
+  "name": "港湾水鬼"
+ },
+ "1608": {
+  "installtype": 1,
+  "name": "港湾水鬼"
+ },
+ "1609": {
+  "installtype": 1,
+  "name": "泊地水鬼"
+ },
+ "1610": {
+  "installtype": 1,
+  "name": "泊地水鬼"
+ },
+ "1611": {
+  "installtype": 1,
+  "name": "泊地水鬼"
+ },
+ "1612": {
+  "installtype": 1,
+  "name": "泊地水鬼"
+ },
+ "1613": {
+  "installtype": 1,
+  "name": "港湾棲姫"
+ },
+ "1614": {
+  "nightattack": 1,
+  "name": "空母ヲ級flagship"
+ },
+ "1615": {
+  "nightattack": 1,
+  "name": "空母ヲ級flagship"
+ },
+ "1616": {
+  "nightattack": 1,
+  "name": "空母ヲ級改flagship"
+ },
+ "1617": {
+  "nightattack": 1,
+  "name": "空母ヲ級改flagship"
+ },
+ "1618": {
+  "nightattack": 1,
+  "name": "空母ヲ級改flagship"
+ },
+ "1619": {
+  "nightattack": 1,
+  "name": "空母棲鬼"
+ },
+ "1620": {
+  "nightattack": 1,
+  "name": "空母棲姫"
+ },
+ "1623": {
+  "alwaysOASW": true,
+  "name": "駆逐ハ級後期型elite"
+ },
+ "1624": {
+  "alwaysOASW": true,
+  "name": "駆逐ニ級後期型elite"
+ },
+ "1625": {
+  "planeasw": 0,
+  "name": "水母棲姫"
+ },
+ "1626": {
+  "planeasw": 0,
+  "name": "水母棲姫"
+ },
+ "1627": {
+  "planeasw": 0,
+  "name": "水母棲姫"
+ },
+ "1631": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "1632": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "1633": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "1634": {
+  "installtype": 1,
+  "name": "離島棲鬼"
+ },
+ "1635": {
+  "installtype": 1,
+  "name": "離島棲鬼"
+ },
+ "1636": {
+  "installtype": 1,
+  "name": "離島棲鬼"
+ },
+ "1644": {
+  "canOpTorp": false,
+  "name": "潜水棲姫"
+ },
+ "1645": {
+  "canOpTorp": false,
+  "name": "潜水棲姫"
+ },
+ "1646": {
+  "canOpTorp": false,
+  "name": "潜水棲姫"
+ },
+ "1650": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "1651": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "1652": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "1653": {
+  "installtype": 3,
+  "name": "集積地棲姫"
+ },
+ "1654": {
+  "installtype": 3,
+  "name": "集積地棲姫"
+ },
+ "1655": {
+  "installtype": 3,
+  "name": "集積地棲姫"
+ },
+ "1656": {
+  "installtype": 3,
+  "name": "集積地棲姫-壊"
+ },
+ "1657": {
+  "installtype": 3,
+  "name": "集積地棲姫-壊"
+ },
+ "1658": {
+  "installtype": 3,
+  "name": "集積地棲姫-壊"
+ },
+ "1665": {
+  "installtype": 2,
+  "name": "砲台小鬼"
+ },
+ "1666": {
+  "installtype": 2,
+  "name": "砲台小鬼"
+ },
+ "1667": {
+  "installtype": 2,
+  "name": "砲台小鬼"
+ },
+ "1668": {
+  "installtype": 4,
+  "nightattack": 2,
+  "name": "離島棲姫"
+ },
+ "1669": {
+  "installtype": 4,
+  "nightattack": 2,
+  "name": "離島棲姫"
+ },
+ "1670": {
+  "installtype": 4,
+  "nightattack": 2,
+  "name": "離島棲姫"
+ },
+ "1671": {
+  "installtype": 4,
+  "name": "離島棲姫"
+ },
+ "1672": {
+  "installtype": 4,
+  "name": "離島棲姫"
+ },
+ "1679": {
+  "installtype": 1,
+  "nightattack": 2,
+  "name": "リコリス棲姫"
+ },
+ "1680": {
+  "installtype": 1,
+  "nightattack": 2,
+  "name": "リコリス棲姫"
+ },
+ "1681": {
+  "installtype": 1,
+  "nightattack": 2,
+  "name": "リコリス棲姫"
+ },
+ "1682": {
+  "installtype": 1,
+  "nightattack": 2,
+  "name": "リコリス棲姫"
+ },
+ "1683": {
+  "installtype": 1,
+  "nightattack": 2,
+  "name": "リコリス棲姫"
+ },
+ "1684": {
+  "installtype": 4,
+  "name": "中枢棲姫"
+ },
+ "1685": {
+  "installtype": 4,
+  "name": "中枢棲姫"
+ },
+ "1686": {
+  "installtype": 4,
+  "name": "中枢棲姫"
+ },
+ "1687": {
+  "installtype": 4,
+  "name": "中枢棲姫-壊"
+ },
+ "1688": {
+  "installtype": 4,
+  "name": "中枢棲姫-壊"
+ },
+ "1689": {
+  "installtype": 4,
+  "name": "中枢棲姫-壊"
+ },
+ "1690": {
+  "alwaysOASW": true,
+  "name": "駆逐古姫"
+ },
+ "1691": {
+  "alwaysOASW": true,
+  "name": "駆逐古姫"
+ },
+ "1692": {
+  "alwaysOASW": true,
+  "name": "駆逐古姫"
+ },
+ "1699": {
+  "installtype": 6,
+  "name": "港湾夏姫"
+ },
+ "1700": {
+  "installtype": 6,
+  "name": "港湾夏姫"
+ },
+ "1701": {
+  "installtype": 6,
+  "name": "港湾夏姫"
+ },
+ "1702": {
+  "installtype": 6,
+  "name": "港湾夏姫-壊"
+ },
+ "1703": {
+  "installtype": 6,
+  "name": "港湾夏姫-壊"
+ },
+ "1704": {
+  "installtype": 6,
+  "name": "港湾夏姫-壊"
+ },
+ "1708": {
+  "planeasw": 0,
+  "name": "水母水姫"
+ },
+ "1709": {
+  "planeasw": 0,
+  "name": "水母水姫"
+ },
+ "1710": {
+  "planeasw": 0,
+  "name": "水母水姫"
+ },
+ "1711": {
+  "nightattack": 2,
+  "name": "深海海月姫"
+ },
+ "1712": {
+  "nightattack": 2,
+  "name": "深海海月姫"
+ },
+ "1713": {
+  "nightattack": 2,
+  "name": "深海海月姫"
+ },
+ "1714": {
+  "nightattack": 1,
+  "name": "空母ヲ級改flagship"
+ },
+ "1715": {
+  "nightattack": 1,
+  "name": "空母ヲ級改flagship"
+ },
+ "1722": {
+  "nightattack": 3,
+  "name": "護衛棲姫"
+ },
+ "1723": {
+  "nightattack": 3,
+  "name": "護衛棲姫"
+ },
+ "1724": {
+  "nightattack": 3,
+  "name": "護衛棲姫"
+ },
+ "1725": {
+  "installtype": 5,
+  "name": "北端上陸姫"
+ },
+ "1726": {
+  "installtype": 5,
+  "name": "北端上陸姫"
+ },
+ "1727": {
+  "installtype": 5,
+  "name": "北端上陸姫"
+ },
+ "1734": {
+  "alwaysOASW": true,
+  "nightattack": 3,
+  "name": "軽母ヌ級改"
+ },
+ "1735": {
+  "alwaysOASW": true,
+  "nightattack": 3,
+  "name": "軽母ヌ級改"
+ },
+ "1751": {
+  "nightattack": 1,
+  "name": "空母夏鬼"
+ },
+ "1752": {
+  "nightattack": 1,
+  "name": "空母夏姫"
+ },
+ "1753": {
+  "installtype": 3,
+  "name": "集積地夏姫"
+ },
+ "1754": {
+  "installtype": 3,
+  "name": "集積地夏姫"
+ },
+ "1762": {
+  "nightattack": 3,
+  "name": "軽母ヌ級"
+ },
+ "1763": {
+  "nightattack": 3,
+  "name": "軽母ヌ級"
+ },
+ "1764": {
+  "nightattack": 3,
+  "name": "軽母ヌ級"
+ },
+ "1765": {
+  "alwaysOASW": true,
+  "nightattack": 3,
+  "name": "軽母ヌ級改"
+ },
+ "1766": {
+  "alwaysOASW": true,
+  "nightattack": 3,
+  "name": "軽母ヌ級改"
+ },
+ "1776": {
+  "alwaysOASW": true,
+  "nightattack": 3,
+  "name": "軽母ヌ級"
+ },
+ "1777": {
+  "alwaysOASW": true,
+  "nightattack": 3,
+  "name": "軽母ヌ級"
+ },
+ "1778": {
+  "alwaysOASW": true,
+  "nightattack": 3,
+  "name": "軽母ヌ級改"
+ },
+ "1779": {
+  "alwaysOASW": true,
+  "nightattack": 3,
+  "name": "軽母ヌ級改"
+ },
+ "1780": {
+  "alwaysOASW": true,
+  "nightattack": 3,
+  "name": "軽母ヌ級改"
+ },
+ "1781": {
+  "nightattack": 1,
+  "name": "空母棲姫"
+ },
+ "1782": {
+  "nightattack": 1,
+  "name": "空母棲姫"
+ },
+ "1783": {
+  "nightattack": 3,
+  "name": "護衛棲水姫"
+ },
+ "1784": {
+  "nightattack": 3,
+  "name": "護衛棲水姫"
+ },
+ "1785": {
+  "nightattack": 3,
+  "name": "護衛棲水姫"
+ },
+ "1786": {
+  "nightattack": 3,
+  "name": "護衛棲水姫-壊"
+ },
+ "1787": {
+  "nightattack": 3,
+  "name": "護衛棲水姫-壊"
+ },
+ "1788": {
+  "nightattack": 3,
+  "name": "護衛棲水姫-壊"
+ },
+ "1799": {
+  "nightattack": 1,
+  "name": "深海鶴棲姫"
+ },
+ "1800": {
+  "nightattack": 1,
+  "name": "深海鶴棲姫"
+ },
+ "1801": {
+  "nightattack": 1,
+  "name": "深海鶴棲姫"
+ },
+ "1802": {
+  "nightattack": 1,
+  "name": "深海鶴棲姫-壊"
+ },
+ "1803": {
+  "nightattack": 1,
+  "name": "深海鶴棲姫-壊"
+ },
+ "1804": {
+  "nightattack": 1,
+  "name": "深海鶴棲姫-壊"
+ },
+ "1809": {
+  "installtype": 3,
+  "name": "集積地棲姫 バカンスmode"
+ },
+ "1810": {
+  "installtype": 3,
+  "name": "集積地棲姫 バカンスmode"
+ },
+ "1811": {
+  "installtype": 3,
+  "name": "集積地棲姫 バカンスmode"
+ },
+ "1812": {
+  "installtype": 3,
+  "name": "集積地棲姫 バカンスmode-壊"
+ },
+ "1813": {
+  "installtype": 3,
+  "name": "集積地棲姫 バカンスmode-壊"
+ },
+ "1814": {
+  "installtype": 3,
+  "name": "集積地棲姫 バカンスmode-壊"
+ },
+ "1821": {
+  "nightattack": 3,
+  "name": "護衛独還姫"
+ },
+ "1822": {
+  "nightattack": 3,
+  "name": "護衛独還姫"
+ },
+ "1823": {
+  "nightattack": 3,
+  "name": "護衛独還姫"
+ },
+ "1824": {
+  "nightattack": 3,
+  "name": "護衛独還姫-壊"
+ },
+ "1825": {
+  "nightattack": 3,
+  "name": "護衛独還姫-壊"
+ },
+ "1826": {
+  "nightattack": 3,
+  "name": "護衛独還姫-壊"
+ },
+ "1849": {
+  "alwaysOASW": true,
+  "name": "深海雨雲姫-壊"
+ },
+ "1850": {
+  "alwaysOASW": true,
+  "name": "深海雨雲姫-壊"
+ },
+ "1851": {
+  "alwaysOASW": true,
+  "name": "深海雨雲姫-壊"
+ },
+ "1862": {
+  "alwaysOASW": true,
+  "name": "軽巡ツ級"
+ },
+ "1865": {
+  "installtype": 1,
+  "name": "北方棲妹"
+ },
+ "1866": {
+  "installtype": 1,
+  "name": "北方棲妹"
+ },
+ "1867": {
+  "installtype": 1,
+  "name": "北方棲妹"
+ },
+ "1868": {
+  "installtype": 1,
+  "name": "北方棲妹-壊"
+ },
+ "1869": {
+  "installtype": 1,
+  "name": "北方棲妹-壊"
+ },
+ "1870": {
+  "installtype": 1,
+  "name": "北方棲妹-壊"
+ },
+ "1889": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "1890": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "1891": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "1892": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "1893": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "1894": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "1906": {
+  "nightattack": 1,
+  "name": "空母棲姫改"
+ },
+ "1907": {
+  "nightattack": 1,
+  "name": "空母棲姫改"
+ },
+ "1908": {
+  "nightattack": 1,
+  "name": "空母棲姫改"
+ },
+ "1912": {
+  "alwaysOASW": true,
+  "name": "防空巡棲姫-壊"
+ },
+ "1913": {
+  "alwaysOASW": true,
+  "name": "防空巡棲姫-壊"
+ },
+ "1914": {
+  "alwaysOASW": true,
+  "name": "防空巡棲姫-壊"
+ },
+ "1921": {
+  "installtype": 3,
+  "name": "集積地棲姫II"
+ },
+ "1922": {
+  "installtype": 3,
+  "name": "集積地棲姫II"
+ },
+ "1923": {
+  "installtype": 3,
+  "name": "集積地棲姫II"
+ },
+ "1924": {
+  "installtype": 3,
+  "name": "集積地棲姫II-壊"
+ },
+ "1925": {
+  "installtype": 3,
+  "name": "集積地棲姫II-壊"
+ },
+ "1926": {
+  "installtype": 3,
+  "name": "集積地棲姫II-壊"
+ },
+ "1927": {
+  "alwaysOASW": true,
+  "name": "深海千島棲姫"
+ },
+ "1928": {
+  "alwaysOASW": true,
+  "name": "深海千島棲姫"
+ },
+ "1929": {
+  "alwaysOASW": true,
+  "name": "深海千島棲姫"
+ },
+ "1930": {
+  "alwaysOASW": true,
+  "name": "深海千島棲姫-壊"
+ },
+ "1931": {
+  "alwaysOASW": true,
+  "name": "深海千島棲姫-壊"
+ },
+ "1932": {
+  "alwaysOASW": true,
+  "name": "深海千島棲姫-壊"
+ },
+ "1933": {
+  "installtype": 3,
+  "name": "集積地棲姫II 夏季上陸mode"
+ },
+ "1934": {
+  "installtype": 3,
+  "name": "集積地棲姫II 夏季上陸mode"
+ },
+ "1935": {
+  "installtype": 3,
+  "name": "集積地棲姫II 夏季上陸mode"
+ },
+ "1936": {
+  "installtype": 3,
+  "name": "集積地棲姫II 夏季上陸mode-壊"
+ },
+ "1937": {
+  "installtype": 3,
+  "name": "集積地棲姫II 夏季上陸mode-壊"
+ },
+ "1938": {
+  "installtype": 3,
+  "name": "集積地棲姫II 夏季上陸mode-壊"
+ },
+ "1945": {
+  "alwaysOASW": true,
+  "name": "駆逐林棲姫"
+ },
+ "1946": {
+  "alwaysOASW": true,
+  "name": "駆逐林棲姫"
+ },
+ "1947": {
+  "alwaysOASW": true,
+  "name": "駆逐林棲姫"
+ },
+ "1948": {
+  "alwaysOASW": true,
+  "name": "駆逐林棲姫-壊"
+ },
+ "1949": {
+  "alwaysOASW": true,
+  "name": "駆逐林棲姫-壊"
+ },
+ "1950": {
+  "alwaysOASW": true,
+  "name": "駆逐林棲姫-壊"
+ },
+ "1961": {
+  "nightattack": 1,
+  "name": "空母夏姫"
+ },
+ "1962": {
+  "nightattack": 1,
+  "name": "空母夏姫"
+ },
+ "1963": {
+  "nightattack": 1,
+  "name": "空母夏姫"
+ },
+ "1964": {
+  "nightattack": 1,
+  "name": "空母夏姫II"
+ },
+ "1971": {
+  "nightattack": 1,
+  "name": "南太平洋空母棲姫"
+ },
+ "1972": {
+  "nightattack": 1,
+  "name": "南太平洋空母棲姫"
+ },
+ "1973": {
+  "nightattack": 1,
+  "name": "南太平洋空母棲姫"
+ },
+ "1974": {
+  "nightattack": 1,
+  "name": "南太平洋空母棲姫-壊"
+ },
+ "1975": {
+  "nightattack": 1,
+  "name": "南太平洋空母棲姫-壊"
+ },
+ "1976": {
+  "nightattack": 1,
+  "name": "南太平洋空母棲姫-壊"
+ },
+ "1994": {
+  "installtype": 3,
+  "name": "集積地棲姫II"
+ },
+ "1995": {
+  "installtype": 3,
+  "name": "集積地棲姫II-壊"
+ },
+ "1997": {
+  "nightattack": 1,
+  "name": "空母棲姫改"
+ },
+ "2015": {
+  "installtype": 3,
+  "name": "集積地棲姫II バカンスmode"
+ },
+ "2016": {
+  "installtype": 3,
+  "name": "集積地棲姫II バカンスmode"
+ },
+ "2017": {
+  "installtype": 3,
+  "name": "集積地棲姫II バカンスmode"
+ },
+ "2018": {
+  "installtype": 3,
+  "name": "集積地棲姫II バカンスmode"
+ },
+ "2019": {
+  "installtype": 3,
+  "name": "集積地棲姫II バカンスmode-壊"
+ },
+ "2020": {
+  "installtype": 3,
+  "name": "集積地棲姫II バカンスmode-壊"
+ },
+ "2021": {
+  "installtype": 3,
+  "name": "集積地棲姫II バカンスmode-壊"
+ },
+ "2022": {
+  "installtype": 3,
+  "name": "集積地棲姫II バカンスmode-壊"
+ },
+ "2023": {
+  "installtype": 6,
+  "name": "港湾夏姫II"
+ },
+ "2024": {
+  "installtype": 6,
+  "name": "港湾夏姫II"
+ },
+ "2025": {
+  "installtype": 6,
+  "name": "港湾夏姫II"
+ },
+ "2026": {
+  "installtype": 6,
+  "name": "港湾夏姫II-壊"
+ },
+ "2027": {
+  "installtype": 6,
+  "name": "港湾夏姫II-壊"
+ },
+ "2028": {
+  "installtype": 6,
+  "name": "港湾夏姫II-壊"
+ },
+ "2041": {
+  "nightattack": 1,
+  "name": "欧州装甲空母棲姫"
+ },
+ "2042": {
+  "nightattack": 1,
+  "name": "欧州装甲空母棲姫"
+ },
+ "2043": {
+  "nightattack": 1,
+  "name": "欧州装甲空母棲姫"
+ },
+ "2044": {
+  "nightattack": 1,
+  "name": "欧州装甲空母棲姫-壊"
+ },
+ "2045": {
+  "nightattack": 1,
+  "name": "欧州装甲空母棲姫-壊"
+ },
+ "2046": {
+  "nightattack": 1,
+  "name": "欧州装甲空母棲姫-壊"
+ },
+ "2047": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "2048": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "2063": {
+  "alwaysOASW": true,
+  "name": "深海梅棲姫"
+ },
+ "2064": {
+  "alwaysOASW": true,
+  "name": "深海梅棲姫"
+ },
+ "2065": {
+  "alwaysOASW": true,
+  "name": "深海梅棲姫"
+ },
+ "2066": {
+  "alwaysOASW": true,
+  "name": "深海梅棲姫-壊"
+ },
+ "2067": {
+  "alwaysOASW": true,
+  "name": "深海梅棲姫-壊"
+ },
+ "2068": {
+  "alwaysOASW": true,
+  "name": "深海梅棲姫-壊"
+ },
+ "2069": {
+  "nightattack": 3,
+  "name": "横浜岸壁棲姫"
+ },
+ "2070": {
+  "nightattack": 3,
+  "name": "横浜岸壁棲姫"
+ },
+ "2071": {
+  "nightattack": 3,
+  "name": "横浜岸壁棲姫-壊"
+ },
+ "2072": {
+  "nightattack": 3,
+  "name": "横浜岸壁棲姫-壊"
+ },
+ "2073": {
+  "canOpTorp": true,
+  "name": "深海玉棲姫"
+ },
+ "2074": {
+  "canOpTorp": true,
+  "name": "深海玉棲姫"
+ },
+ "2075": {
+  "canOpTorp": true,
+  "name": "深海玉棲姫-壊"
+ },
+ "2076": {
+  "canOpTorp": true,
+  "name": "深海玉棲姫-壊"
+ },
+ "2077": {
+  "installtype": 1,
+  "name": "超重爆飛行場姫"
+ },
+ "2078": {
+  "installtype": 1,
+  "name": "超重爆飛行場姫"
+ },
+ "2079": {
+  "installtype": 1,
+  "name": "超重爆飛行場姫"
+ },
+ "2080": {
+  "canOpTorp": true,
+  "name": "防空埋護冬姫"
+ },
+ "2081": {
+  "canOpTorp": true,
+  "name": "防空埋護冬姫"
+ },
+ "2082": {
+  "canOpTorp": true,
+  "name": "防空埋護冬姫-壊"
+ },
+ "2083": {
+  "canOpTorp": true,
+  "name": "防空埋護冬姫-壊"
+ },
+ "2084": {
+  "installtype": 3,
+  "name": "集積地棲姫III"
+ },
+ "2085": {
+  "canOpTorp": true,
+  "installtype": 3,
+  "name": "集積地棲姫III-壊"
+ },
+ "2086": {
+  "installtype": 3,
+  "name": "集積地棲姫III"
+ },
+ "2087": {
+  "canOpTorp": true,
+  "installtype": 3,
+  "name": "集積地棲姫III-壊"
+ },
+ "2088": {
+  "installtype": 3,
+  "name": "集積地棲姫III"
+ },
+ "2089": {
+  "canOpTorp": true,
+  "installtype": 3,
+  "name": "集積地棲姫III-壊"
+ },
+ "2091": {
+  "installtype": 1,
+  "name": "飛行場姫(哨戒機配備)"
+ },
+ "2092": {
+  "installtype": 1,
+  "name": "飛行場姫(哨戒機配備)"
+ },
+ "2093": {
+  "installtype": 1,
+  "name": "飛行場姫(哨戒機配備)"
+ },
+ "2094": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "2095": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "2096": {
+  "installtype": 1,
+  "name": "飛行場姫"
+ },
+ "2097": {
+  "planeasw": 0,
+  "name": "外南洋駆逐棲姫"
+ },
+ "2098": {
+  "planeasw": 0,
+  "name": "外南洋駆逐棲姫"
+ },
+ "2099": {
+  "planeasw": 0,
+  "name": "外南洋駆逐棲姫-壊"
+ },
+ "2100": {
+  "planeasw": 0,
+  "name": "外南洋駆逐棲姫-壊"
+ },
+ "2101": {
+  "alwaysOASW": true,
+  "nightattack": 3,
+  "name": "軽母ヌ級IIelite"
+ },
+ "2102": {
+  "alwaysOASW": true,
+  "nightattack": 3,
+  "name": "軽母ヌ級IIelite"
+ },
+ "2103": {
+  "alwaysOASW": true,
+  "nightattack": 3,
+  "name": "軽母ヌ級IIelite"
+ },
+ "2104": {
+  "alwaysOASW": true,
+  "nightattack": 3,
+  "name": "軽母ヌ級IIflagship"
+ },
+ "2105": {
+  "nightattack": 1,
+  "name": "空母棲姫II"
+ },
+ "2106": {
+  "nightattack": 1,
+  "name": "空母棲姫II"
+ },
+ "2107": {
+  "nightattack": 1,
+  "name": "空母棲姫II"
+ },
+ "2108": {
+  "nightattack": 1,
+  "name": "空母棲姫II"
+ },
+ "2115": {
+  "nightattack": 1,
+  "name": "空母ヲ級改II"
+ },
+ "2116": {
+  "nightattack": 1,
+  "name": "空母ヲ級改II"
+ },
+ "2117": {
+  "nightattack": 1,
+  "name": "空母夏姫II"
+ },
+ "2118": {
+  "nightattack": 1,
+  "name": "空母夏姫II"
+ },
+ "2119": {
+  "nightattack": 1,
+  "name": "空母夏姫II"
+ },
+ "2126": {
+  "nightattack": 1,
+  "name": "試作空母姫 バカンスmode"
+ },
+ "2127": {
+  "nightattack": 1,
+  "name": "試作空母姫 バカンスmode"
+ },
+ "2128": {
+  "nightattack": 1,
+  "name": "試作空母姫 バカンスmode"
+ },
+ "2129": {
+  "nightattack": 1,
+  "name": "試作空母姫 バカンスmode-壊"
+ },
+ "2130": {
+  "nightattack": 1,
+  "name": "試作空母姫 バカンスmode-壊"
+ },
+ "2131": {
+  "nightattack": 1,
+  "name": "試作空母姫 バカンスmode-壊"
+ },
+ "2138": {
+  "canOpTorp": true,
+  "isSupplyDepot": true,
+  "name": "集積地棲姫III バカンスmode"
+ },
+ "2139": {
+  "canOpTorp": true,
+  "isSupplyDepot": true,
+  "name": "集積地棲姫III バカンスmode-壊"
+ },
+ "2140": {
+  "canOpTorp": true,
+  "isSupplyDepot": true,
+  "name": "集積地棲姫III バカンスmode"
+ },
+ "2141": {
+  "canOpTorp": true,
+  "isSupplyDepot": true,
+  "name": "集積地棲姫III バカンスmode-壊"
+ },
+ "2142": {
+  "canOpTorp": true,
+  "isSupplyDepot": true,
+  "name": "集積地棲姫III バカンスmode"
+ },
+ "2143": {
+  "canOpTorp": true,
+  "isSupplyDepot": true,
+  "name": "集積地棲姫III バカンスmode-壊"
+ },
+ "2144": {
+  "canOpTorp": true,
+  "isSupplyDepot": true,
+  "name": "集積地棲姫III バカンスmode"
+ },
+ "2145": {
+  "canOpTorp": true,
+  "isSupplyDepot": true,
+  "name": "集積地棲姫III バカンスmode-壊"
+ },
+ "2164": {
+  "installtype": 3,
+  "name": "集積地棲姫IV"
+ },
+ "2165": {
+  "installtype": 3,
+  "name": "集積地棲姫IV-壊"
+ },
+ "2166": {
+  "installtype": 3,
+  "name": "集積地棲姫IV"
+ },
+ "2167": {
+  "installtype": 3,
+  "name": "集積地棲姫IV-壊"
+ },
+ "2168": {
+  "installtype": 3,
+  "name": "集積地棲姫IV"
+ },
+ "2169": {
+  "installtype": 3,
+  "name": "集積地棲姫IV-壊"
+ },
+ "2170": {
+  "installtype": 3,
+  "name": "集積地棲姫IV"
+ },
+ "2171": {
+  "installtype": 3,
+  "name": "集積地棲姫IV-壊"
+ },
+ "2178": {
+  "installtype": 2,
+  "name": "トーチカ小鬼"
+ },
+ "2179": {
+  "installtype": 2,
+  "name": "トーチカ小鬼elite"
+ },
+ "2180": {
+  "installtype": 2,
+  "name": "対空小鬼"
+ },
+ "2181": {
+  "installtype": 2,
+  "name": "対空小鬼elite"
+ },
+ "2188": {
+  "installtype": 2,
+  "name": "トーチカ要塞棲姫"
+ },
+ "2189": {
+  "installtype": 2,
+  "name": "トーチカ要塞棲姫"
+ },
+ "2190": {
+  "installtype": 2,
+  "name": "トーチカ要塞棲姫-壊"
+ },
+ "2191": {
+  "installtype": 2,
+  "name": "トーチカ要塞棲姫-壊"
+ },
+ "2196": {
+  "installtype": 2,
+  "name": "トーチカ小鬼"
+ },
+ "2197": {
+  "installtype": 2,
+  "name": "トーチカ小鬼elite"
+ },
+ "2202": {
+  "canOpTorp": true,
+  "name": "欧州妹姫-壊"
+ },
+ "2203": {
+  "canOpTorp": true,
+  "name": "欧州妹姫-壊"
+ },
+ "2204": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "米駆逐棲姫"
+ },
+ "2205": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "米駆逐棲姫"
+ },
+ "2206": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "米駆逐棲姫"
+ },
+ "2207": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "米駆逐棲姫-壊"
+ },
+ "2208": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "米駆逐棲姫-壊"
+ },
+ "2209": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "米駆逐棲姫-壊"
+ },
+ "2216": {
+  "canOpTorp": true,
+  "name": "米駆逐棲姫(量産型)"
+ },
+ "2217": {
+  "canOpTorp": true,
+  "name": "米駆逐棲姫(量産型)"
+ },
+ "2218": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "米駆逐棲姫(量産型)"
+ },
+ "2219": {
+  "canOpTorp": true,
+  "name": "米駆逐棲姫(量産型)-壊"
+ },
+ "2220": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "米駆逐棲姫(量産型)-壊"
+ },
+ "2221": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "米駆逐棲姫(量産型)-壊"
+ },
+ "2222": {
+  "nightattack": 1,
+  "name": "新量産空母棲姫"
+ },
+ "2223": {
+  "nightattack": 1,
+  "name": "新量産空母棲姫"
+ },
+ "2224": {
+  "nightattack": 1,
+  "name": "新量産空母棲姫"
+ },
+ "2225": {
+  "nightattack": 1,
+  "name": "新量産空母棲姫-壊"
+ },
+ "2226": {
+  "nightattack": 1,
+  "name": "新量産空母棲姫-壊"
+ },
+ "2227": {
+  "nightattack": 1,
+  "name": "新量産空母棲姫-壊"
+ },
+ "2234": {
+  "installtype": 1,
+  "name": "飛行場夏姫"
+ },
+ "2235": {
+  "installtype": 1,
+  "name": "飛行場夏姫"
+ },
+ "2236": {
+  "installtype": 1,
+  "name": "飛行場夏姫"
+ },
+ "2237": {
+  "canOpTorp": true,
+  "name": "軽巡仏棲姫"
+ },
+ "2238": {
+  "canOpTorp": true,
+  "name": "軽巡仏棲姫"
+ },
+ "2239": {
+  "canOpTorp": true,
+  "name": "軽巡仏棲姫"
+ },
+ "2240": {
+  "canOpTorp": true,
+  "name": "軽巡仏棲姫-壊"
+ },
+ "2241": {
+  "canOpTorp": true,
+  "name": "軽巡仏棲姫-壊"
+ },
+ "2242": {
+  "canOpTorp": true,
+  "name": "軽巡仏棲姫-壊"
+ },
+ "2243": {
+  "installtype": 6,
+  "name": "港湾棲姫 休日mode"
+ },
+ "2244": {
+  "installtype": 6,
+  "name": "港湾棲姫 休日mode"
+ },
+ "2245": {
+  "installtype": 6,
+  "name": "港湾棲姫 休日mode-壊"
+ },
+ "2246": {
+  "installtype": 6,
+  "name": "港湾棲姫 休日mode-壊"
+ },
+ "2247": {
+  "installtype": 1,
+  "name": "太平洋飛行場姫"
+ },
+ "2248": {
+  "installtype": 1,
+  "name": "太平洋飛行場姫"
+ },
+ "2249": {
+  "installtype": 1,
+  "name": "太平洋飛行場姫"
+ },
+ "2250": {
+  "canOpTorp": true,
+  "installtype": 3,
+  "name": "集積地棲姫V バカンスmode"
+ },
+ "2251": {
+  "canOpTorp": true,
+  "installtype": 3,
+  "name": "集積地棲姫V バカンスmode-壊"
+ },
+ "2252": {
+  "canOpTorp": true,
+  "installtype": 3,
+  "name": "集積地棲姫V バカンスmode"
+ },
+ "2253": {
+  "canOpTorp": true,
+  "installtype": 3,
+  "name": "集積地棲姫V バカンスmode-壊"
+ },
+ "2254": {
+  "canOpTorp": true,
+  "installtype": 3,
+  "name": "集積地棲姫V バカンスmode"
+ },
+ "2255": {
+  "canOpTorp": true,
+  "installtype": 3,
+  "name": "集積地棲姫V バカンスmode-壊"
+ },
+ "2256": {
+  "nightattack": 1,
+  "name": "深海珊瑚海水鬼"
+ },
+ "2257": {
+  "nightattack": 1,
+  "name": "深海珊瑚海水鬼"
+ },
+ "2258": {
+  "nightattack": 1,
+  "name": "深海珊瑚海水鬼"
+ },
+ "2259": {
+  "nightattack": 1,
+  "name": "深海珊瑚海水鬼-壊"
+ },
+ "2260": {
+  "nightattack": 1,
+  "name": "深海珊瑚海水鬼-壊"
+ },
+ "2261": {
+  "nightattack": 1,
+  "name": "深海珊瑚海水鬼-壊"
+ },
+ "2262": {
+  "canOpTorp": true,
+  "name": "駆逐ラ級(初期型)"
+ },
+ "2263": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級"
+ },
+ "2264": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級"
+ },
+ "2265": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級(初期型)-壊"
+ },
+ "2266": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級-壊"
+ },
+ "2267": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級-壊"
+ },
+ "2270": {
+  "canOpTorp": true,
+  "name": "駆逐ラ級(初期型)"
+ },
+ "2271": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級"
+ },
+ "2272": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級"
+ },
+ "2273": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級(初期型)-壊"
+ },
+ "2274": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級-壊"
+ },
+ "2275": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級-壊"
+ },
+ "2276": {
+  "canOpTorp": true,
+  "name": "潜水鰆水鬼"
+ },
+ "2277": {
+  "canOpTorp": true,
+  "name": "潜水鰆水鬼"
+ },
+ "2278": {
+  "canOpTorp": true,
+  "name": "潜水鰆水鬼"
+ },
+ "2279": {
+  "canOpTorp": true,
+  "name": "潜水鰆水鬼-壊"
+ },
+ "2280": {
+  "canOpTorp": true,
+  "name": "潜水鰆水鬼-壊"
+ },
+ "2281": {
+  "canOpTorp": true,
+  "name": "潜水鰆水鬼-壊"
+ },
+ "2288": {
+  "canOpTorp": true,
+  "name": "駆逐ラ級γ(初期型)"
+ },
+ "2289": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級γ"
+ },
+ "2290": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級γ"
+ },
+ "2291": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級δ(初期型)"
+ },
+ "2292": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級δ"
+ },
+ "2293": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級δ"
+ },
+ "2294": {
+  "canOpTorp": true,
+  "name": "駆逐ラ級ζ"
+ },
+ "2295": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級ζ"
+ },
+ "2296": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級ζ"
+ },
+ "2297": {
+  "canOpTorp": true,
+  "name": "駆逐ラ級ζ-壊"
+ },
+ "2298": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級ζ-壊"
+ },
+ "2299": {
+  "alwaysOASW": true,
+  "canOpTorp": true,
+  "name": "駆逐ラ級ζ-壊"
+ },
+ "2301": {
+  "canOpTorp": true,
+  "installtype": 3,
+  "name": "集積地棲姫改"
+ },
+ "2302": {
+  "canOpTorp": true,
+  "installtype": 3,
+  "name": "集積地棲姫改"
+ },
+ "2303": {
+  "canOpTorp": true,
+  "installtype": 3,
+  "name": "集積地棲姫改"
+ },
+ "2304": {
+  "canOpTorp": true,
+  "installtype": 3,
+  "name": "集積地棲姫改-壊"
+ },
+ "2305": {
+  "canOpTorp": true,
+  "installtype": 3,
+  "name": "集積地棲姫改-壊"
+ },
+ "2306": {
+  "canOpTorp": true,
+  "installtype": 3,
+  "name": "集積地棲姫改-壊"
+ },
+ "2307": {
+  "installtype": 1,
+  "name": "飛行場棲姫"
+ },
+ "2308": {
+  "installtype": 1,
+  "name": "飛行場棲姫"
+ },
+ "2309": {
+  "installtype": 1,
+  "name": "飛行場棲姫"
+ },
+ "2329": {
+  "installtype": 2,
+  "name": "深海上陸小鬼"
+ },
+ "2330": {
+  "installtype": 2,
+  "name": "深海上陸小鬼"
+ },
+ "2331": {
+  "installtype": 2,
+  "name": "深海上陸小鬼"
+ },
+ "2338": {
+  "canOpTorp": true,
+  "name": "巡洋戦艦水姫"
+ },
+ "2339": {
+  "canOpTorp": true,
+  "name": "巡洋戦艦水姫"
+ },
+ "2340": {
+  "canOpTorp": true,
+  "name": "巡洋戦艦水姫"
+ },
+ "2341": {
+  "canOpTorp": true,
+  "name": "巡洋戦艦水姫-壊"
+ },
+ "2342": {
+  "canOpTorp": true,
+  "name": "巡洋戦艦水姫-壊"
+ },
+ "2343": {
+  "canOpTorp": true,
+  "name": "巡洋戦艦水姫-壊"
+ },
+ "2344": {
+  "nightattack": 1,
+  "name": "深海空母蜂姫"
+ },
+ "2345": {
+  "nightattack": 1,
+  "name": "深海空母蜂姫"
+ },
+ "2346": {
+  "nightattack": 1,
+  "name": "深海空母蜂姫"
+ },
+ "2347": {
+  "nightattack": 1,
+  "name": "深海空母蜂姫-壊"
+ },
+ "2348": {
+  "nightattack": 1,
+  "name": "深海空母蜂姫-壊"
+ },
+ "2349": {
+  "nightattack": 1,
+  "name": "深海空母蜂姫-壊"
+ },
+ "2385": {
+  "canOpTorp": true,
+  "name": "重巡ヰ級-壊"
+ },
+ "2391": {
+  "canOpTorp": true,
+  "name": "仏蘭西哀重姫-壊"
+ },
+ "2392": {
+  "nightattack": 1,
+  "name": "仏蘭西空母籠姫"
+ },
+ "2393": {
+  "nightattack": 1,
+  "name": "仏蘭西空母籠姫"
+ },
+ "2394": {
+  "nightattack": 1,
+  "name": "仏蘭西空母籠姫"
+ },
+ "2395": {
+  "nightattack": 1,
+  "name": "仏蘭西空母籠姫-壊"
+ },
+ "2396": {
+  "nightattack": 1,
+  "name": "仏蘭西空母籠姫-壊"
+ },
+ "2397": {
+  "nightattack": 1,
+  "name": "仏蘭西空母籠姫-壊"
+ },
+ "3003": {
+  "installtype": 1,
+  "name": "運河棲姫"
+ },
+ "3004": {
+  "installtype": 1,
+  "name": "運河棲姫"
+ },
+ "3005": {
+  "installtype": 1,
+  "name": "運河棲姫"
+ },
+ "3006": {
+  "installtype": 1,
+  "name": "中枢棲姫"
+ },
+ "3007": {
+  "installtype": 1,
+  "name": "中枢棲姫"
+ },
+ "3008": {
+  "installtype": 1,
+  "name": "中枢棲姫"
+ }
+}

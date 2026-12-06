@@ -1,0 +1,169 @@
+'use strict';
+
+// Fast deterministic 32-bit PRNG (Mulberry32)
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function next() {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Synchronous scoped Math.random override (guaranteed restore via try/finally)
+function withRng(rngFn, fn) {
+  if (!rngFn) return fn();
+  const prev = Math.random;
+  Math.random = rngFn;
+  try {
+    return fn();
+  } finally {
+    Math.random = prev;
+  }
+}
+
+// Create independent per-trial Environment RNG and Combat RNG streams for 2-Stream CRN
+function createTrialRngs(baseSeed, trialIndex) {
+  const s1 = (Math.imul(baseSeed ^ 0x9e3779b9, 2654435761) + Math.imul(trialIndex + 1, 2246822519)) >>> 0;
+  const s2 = (Math.imul(baseSeed ^ 0x85ebca6b, 3266489917) + Math.imul(trialIndex + 1, 668265263)) >>> 0;
+  return {
+    envRng: mulberry32(s1),
+    combatRng: mulberry32(s2),
+  };
+}
+
+// Phase L (LBAS, design_lbas sec. 2.2): dedicated per-trial RNG stream for the land-based air squadrons (waves, jet assault,
+// base air raid). Created by sortie.js only when LBAS is configured (normalized options.lbas present), so runs without LBAS
+// never call it and their envRng / combatRng sequences are unchanged; with LBAS the fleet battle still draws from the same
+// combatRng sequence it would see if the LBAS hook consumed nothing (the hook runs inside withRng(lbasRng, ...)).
+// Mulberry32 seeded like createTrialRngs but with its own constants, so the stream is independent of envRng / combatRng.
+function createLbasRng(baseSeed, trialIndex) {
+  const s3 = (Math.imul(baseSeed ^ 0x27d4eb2f, 0x165667b1) + Math.imul(trialIndex + 1, 0x2545f491)) >>> 0;
+  return mulberry32(s3);
+}
+// Wave 59 (geminireview §39): dedicated per-trial stream of the player's battle detection roll (one draw per battle in which the
+// fleet launches planes), so envRng / combatRng sequences stay unchanged and a run only differs where detection fails.
+const DETECT_SEED_SALT = 0x5d0e7ec7;
+function createDetectRng(baseSeed, trialIndex) {
+  const s = (Math.imul(baseSeed ^ DETECT_SEED_SALT, 0x2c1b3c6d) + Math.imul(trialIndex + 1, 0x297a2d39)) >>> 0;
+  return mulberry32(s);
+}
+
+// Paired comparison between Candidate A (baseline) and Candidate B (challenger) on identical CRN trials.
+// valuesA / valuesB are arrays of per-trial numeric scores (e.g. 0/1 for win, or continuous cost).
+// Higher is better when maximize=true; lower is better when maximize=false.
+function pairedCompare(valuesA, valuesB, maximize = true) {
+  const n = Math.min(valuesA.length, valuesB.length);
+  if (n === 0) return { n: 0, meanDiff: 0, se: 0, z: 0, ci95: 0, improved: 0, regressed: 0, mcnemarZ: 0 };
+  const sign = maximize ? 1 : -1;
+  let sumD = 0;
+  let sumD2 = 0;
+  let improved = 0; // A=0, B=1 (or B better)
+  let regressed = 0; // A=1, B=0 (or A better)
+  for (let i = 0; i < n; i++) {
+    const d = sign * (valuesB[i] - valuesA[i]);
+    sumD += d;
+    sumD2 += d * d;
+    if (d > 0) improved++;
+    else if (d < 0) regressed++;
+  }
+  const meanDiff = sumD / n;
+  const variance = n > 1 ? Math.max(0, (sumD2 - (sumD * sumD) / n) / (n - 1)) : 0;
+  const se = Math.sqrt(variance / n);
+  const z = se > 1e-12 ? meanDiff / se : (meanDiff > 0 ? 99 : meanDiff < 0 ? -99 : 0);
+  const ci95 = 1.96 * se;
+  const disc = improved + regressed;
+  const mcnemarZ = disc > 0 ? (improved - regressed) / Math.sqrt(disc) : 0;
+  return { n, meanDiff, se, z, ci95, improved, regressed, mcnemarZ };
+}
+
+// Wilson 95% score interval [lowPct, highPct] for a binomial proportion (in percentage points, 0..100).
+// Unlike Wald (which collapses to [0,0]/[100,100]), Wilson stays asymmetric and well-calibrated at boundary rates.
+function binomialCI95BoundsPct(successes, trials) {
+  if (!trials) return [0, 0];
+  const z = 1.96;
+  const z2 = z * z;
+  const p = successes / trials;
+  const denom = 1 + z2 / trials;
+  const center = (p + z2 / (2 * trials)) / denom;
+  const halfWidth = (z * Math.sqrt((p * (1 - p)) / trials + z2 / (4 * trials * trials))) / denom;
+  const low = Math.max(0, center - halfWidth);
+  const high = Math.min(1, center + halfWidth);
+  return [Number((low * 100).toFixed(1)), Number((high * 100).toFixed(1))];
+}
+
+// Wilson 95% score interval half-width (kept for backward-compatible numeric fields; prefer binomialCI95BoundsPct for display).
+function binomialCI95Pct(successes, trials) {
+  if (!trials) return 0;
+  const z = 1.96;
+  const z2 = z * z;
+  const p = successes / trials;
+  const denom = 1 + z2 / trials;
+  const halfWidth = (z * Math.sqrt((p * (1 - p)) / trials + z2 / (4 * trials * trials))) / denom;
+  return Number((halfWidth * 100).toFixed(1));
+}
+
+// Build the vsTop1 summary for candidate #k vs #1 from a pairedCompare(top1, candidate) result (d = candidate - top1).
+// tied: |z| < 1.96; better: candidate significantly ahead of #1 (z >= 1.96), surfaced to users because ranking keeps Pass A order.
+// Wave 28: kind 'count' (nodeS / kills) reports the difference in counts per sortie (delta / ci95; deltaPct / ci95Pct null);
+// the default 'rate' object is unchanged.
+function buildVsTop1(metric, cmp, kind = 'rate') {
+  if (kind === 'count') {
+    return {
+      metric,
+      kind: 'count',
+      delta: Number(cmp.meanDiff.toFixed(3)),
+      ci95: Number(cmp.ci95.toFixed(3)),
+      deltaPct: null,
+      ci95Pct: null,
+      z: Number(cmp.z.toFixed(2)),
+      tied: Math.abs(cmp.z) < 1.96,
+      better: cmp.z >= 1.96 && cmp.meanDiff > 0,
+    };
+  }
+  return {
+    metric,
+    deltaPct: Number((cmp.meanDiff * 100).toFixed(1)),
+    ci95Pct: Number((cmp.ci95 * 100).toFixed(1)),
+    z: Number(cmp.z.toFixed(2)),
+    tied: Math.abs(cmp.z) < 1.96,
+    better: cmp.z >= 1.96 && cmp.meanDiff > 0,
+  };
+}
+
+// costPerS flavour of vsTop1 (Wave 19 P2-25): metric / delta / CI / z all describe cost per boss S.
+// costCmp = { delta: candidate - #1 cost per S (negative = cheaper), se, z } from the paired 1-DoF linearized test (z > 0 = candidate
+// cheaper = better), or null when cost per S is undefined (S = 0). sCmp = pairedCompare(#1 S, candidate S) -> deltaSPct / ci95SPct / zS.
+// deltaPct / ci95Pct are null here on purpose (they always mean "metric difference in pp" for the rate objectives).
+function buildVsTop1CostPerS(costCmp, sCmp) {
+  const z = costCmp ? costCmp.z : 0;
+  return {
+    metric: 'costPerS',
+    deltaPct: null,
+    ci95Pct: null,
+    deltaCostPerS: costCmp ? Math.round(costCmp.delta) : null,
+    ci95CostPerS: costCmp ? Math.round(1.96 * costCmp.se) : null,
+    z: costCmp ? Number(z.toFixed(2)) : null,
+    tied: costCmp ? Math.abs(z) < 1.96 : false,
+    better: costCmp ? z >= 1.96 : false,
+    costPerSUndefined: !costCmp,
+    deltaSPct: Number((sCmp.meanDiff * 100).toFixed(1)),
+    ci95SPct: Number((sCmp.ci95 * 100).toFixed(1)),
+    zS: Number(sCmp.z.toFixed(2)),
+  };
+}
+
+module.exports = {
+  buildVsTop1CostPerS,
+  mulberry32,
+  withRng,
+  createTrialRngs,
+  createLbasRng,
+  createDetectRng, DETECT_SEED_SALT, // Wave 59
+  pairedCompare,
+  buildVsTop1,
+  binomialCI95Pct,
+  binomialCI95BoundsPct,
+};

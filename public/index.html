@@ -1,0 +1,2137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>关闭大脑 · BrainOff — 舰娘二期出击模拟器</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --panel: #131c31;
+    --panel-2: #19243d;
+    --border: #253456;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-2: #6366f1;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --purple: #c084fc;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: radial-gradient(circle at top right, #16233f 0%, var(--bg) 60%);
+    color: var(--text);
+    min-height: 100vh;
+    line-height: 1.5;
+  }
+  header {
+    background: rgba(11, 17, 32, 0.92);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 24px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    backdrop-filter: blur(8px);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { font-size: 18px; font-weight: 700; letter-spacing: 0.4px; }
+  .badge {
+    font-size: 11px; padding: 2px 8px; border-radius: 999px;
+    background: rgba(56, 189, 248, 0.14); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35);
+  }
+  .port-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+  .res-pill { background: var(--panel); border: 1px solid var(--border); padding: 4px 10px; border-radius: 8px; color: var(--text); }
+  .container { max-width: 1360px; margin: 0 auto; padding: 20px 20px 48px; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 18px; border-bottom: 1px solid var(--border); padding-bottom: 10px; flex-wrap: wrap; }
+  .tab {
+    padding: 8px 16px; border-radius: 8px; border: 1px solid transparent;
+    background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; font-weight: 600;
+    transition: all 0.15s;
+  }
+  .tab:hover { color: var(--text); background: var(--panel); }
+  .tab.active { background: rgba(56, 189, 248, 0.15); color: var(--accent); border-color: rgba(56, 189, 248, 0.45); }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 18px; margin-bottom: 16px;
+  }
+  .panel h2 { font-size: 15px; font-weight: 700; margin-bottom: 12px; color: #f8fafc; display: flex; align-items: center; gap: 8px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+  .field { display: flex; flex-direction: column; gap: 4px; min-width: 130px; }
+  .field label { font-size: 12px; color: var(--muted); }
+  select, input[type="text"], input[type="number"] {
+    background: #0d1526; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 10px; font-size: 13px; outline: none;
+  }
+  select:focus, input:focus { border-color: var(--accent); }
+  .check { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); padding: 7px 4px; cursor: pointer; }
+  button.btn {
+    background: linear-gradient(135deg, #0284c7, #4f46e5); color: #fff; border: none;
+    padding: 8px 16px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer;
+    transition: opacity 0.15s, transform 0.1s;
+  }
+  button.btn:hover { opacity: 0.92; }
+  button.btn:active { transform: translateY(1px); }
+  button.btn:disabled { opacity: 0.5; cursor: wait; }
+  button.btn-sec {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  button.btn-sec:hover { border-color: var(--accent); color: var(--accent); }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; }
+  .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 10px; margin: 12px 0; }
+  .kpi {
+    background: #0d1526; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+  }
+  .kpi .k { font-size: 11px; color: var(--muted); }
+  .kpi .v { font-size: 20px; font-weight: 700; margin-top: 2px; }
+  .kpi .sub { font-size: 11px; color: var(--muted); }
+  .v-green { color: var(--green); }
+  .v-blue { color: var(--accent); }
+  .v-amber { color: var(--amber); }
+  .v-red { color: var(--red); }
+  .card {
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 15px; margin-bottom: 14px;
+  }
+  .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  .rank-tag {
+    display: inline-block; padding: 2px 9px; border-radius: 6px; font-weight: 700; font-size: 13px;
+    background: rgba(251, 191, 36, 0.18); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.4);
+  }
+  .ship-table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
+  .ship-table th, .ship-table td { padding: 6px 8px; border-bottom: 1px solid rgba(37, 52, 86, 0.7); text-align: left; }
+  .ship-table th { color: var(--muted); font-weight: 600; font-size: 11.5px; }
+  .eq-chip {
+    display: inline-block; background: #0d1526; border: 1px solid #2b3e66; border-radius: 6px;
+    padding: 2px 7px; margin: 2px 4px 2px 0; font-size: 11.5px; color: #cbd5e1;
+  }
+  .bar-wrap { background: #0d1526; border-radius: 6px; height: 8px; width: 100%; overflow: hidden; margin-top: 4px; }
+  .bar-fill { height: 100%; border-radius: 6px; transition: width 0.25s; }
+  .pill-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .pill {
+    font-size: 11.5px; padding: 3px 8px; border-radius: 6px;
+    background: #0d1526; border: 1px solid var(--border); color: #cbd5e1;
+  }
+  .ship-editor {
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .ship-editor select { width: 100%; font-size: 12px; padding: 5px 8px; }
+  .ship-meta { font-size: 11.5px; color: var(--muted); display: flex; justify-content: space-between; }
+  .hidden { display: none !important; }
+  .status-msg { font-size: 13px; color: var(--accent); margin-left: 8px; }
+  .node-card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+  .node-badge { font-weight: 700; padding: 2px 8px; border-radius: 6px; font-size: 12px; margin-right: 6px; }
+  .nb-boss { background: rgba(248, 113, 113, 0.2); color: var(--red); border: 1px solid rgba(248, 113, 113, 0.45); }
+  .nb-battle { background: rgba(56, 189, 248, 0.16); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35); }
+  .nb-air { background: rgba(192, 132, 252, 0.18); color: var(--purple); }
+  .nb-other { background: rgba(148, 163, 184, 0.15); color: var(--muted); }
+  /* Phase L (LBAS, design §6.3): 基地航空队 panel; data-mode = off | port | manual | auto */
+  .lbas-panel { margin-top: 12px; border-top: 1px dashed var(--border); padding-top: 10px; }
+  .lbas-head { font-size: 13px; font-weight: 700; margin-bottom: 8px; }
+  .lbas-panel[data-mode="off"] .lbas-body, .lbas-panel[data-mode="off"] .lbas-on-only { display: none !important; }
+  .lbas-panel:not([data-mode="manual"]) .lbas-manual-only { display: none !important; }
+  .lbas-panel:not([data-mode="port"]) .lbas-port-only { display: none !important; }
+  .lbas-panel:not([data-mode="auto"]) .lbas-auto-only { display: none !important; }
+  .lbas-sq { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .lbas-slot { display: flex; gap: 4px; margin-bottom: 4px; }
+  .lbas-slot select { flex: 1; min-width: 0; font-size: 12px; padding: 5px 8px; }
+  .lbas-slot input { width: 58px; padding: 5px 6px; }
+  .lbas-info, .lbas-preview, .lbas-bases { font-size: 12px; }
+  .lbas-bases > div { margin-bottom: 4px; }
+  .lbas-result { margin: 10px 0; padding-top: 8px; border-top: 1px solid rgba(37, 52, 86, 0.7); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>🧠 关闭大脑 · 舰娘二期出击模拟器</h1>
+    <span class="badge">BrainOff · Phase 2 离线完整数据库</span>
+  </div>
+  <div class="port-bar">
+    <span id="portInfo">正在读取港区快照...</span>
+    <button class="btn-sec" onclick="loadAllData()">🔄 刷新港区快照</button>
+  </div>
+</header>
+
+<div class="container">
+  <div id="snapshotBanner" class="panel hidden" style="border-color:rgba(251,191,36,0.55);background:rgba(251,191,36,0.08);color:var(--amber);padding:10px 14px;font-size:13px;"></div>
+  <div class="tabs">
+    <button class="tab active" data-tab="opt" onclick="switchTab('opt')">🏆 自动寻优配队</button>
+    <button class="tab" data-tab="custom" onclick="switchTab('custom')">🛠️ 自定义配队模拟</button>
+    <button class="tab" data-tab="intel" onclick="switchTab('intel')">🗺️ 海域与深海图鉴</button>
+    <button class="tab" data-tab="pvp" onclick="switchTab('pvp')">⚔️ 演习</button>
+  </div>
+
+  <!-- TAB 1: AUTO OPTIMIZER -->
+  <section id="tab-opt">
+    <div class="panel">
+      <h2>🎯 任务约束与寻优参数</h2>
+      <div class="controls">
+        <div class="field" style="min-width:130px">
+          <label>寻优模式</label>
+          <select id="optMode">
+            <option value="global" selected>🌐 全局深度寻优 (约 5~40s)</option>
+            <option value="template">⚡ 快速预设模板 (~1s)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>目标海域</label>
+          <select id="optMap" onchange="updateBattleNodesHint(); renderRouteChoiceSelectors('opt'); renderLbasPanel('opt'); updateGaugeLeftInput('opt')"></select>
+        </div>
+        <div class="field" id="optRouteChoicesWrap" style="display:none;" title="能動分岐（玩家选路点）：默认 = 全局寻优在可优化的分岐点上自行搜索，模板模式按海域默认路线；指定后固定该选择">
+          <label>能動分岐（选路）</label>
+          <div id="optRouteChoices" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+        </div>
+        <div class="field">
+          <label>优化目标</label>
+          <select id="optObj" onchange="onOptObjChange()">
+            <option value="bossS">Boss S胜率最高</option>
+            <option value="bossA">Boss A胜以上率最高</option>
+            <option value="bossFlagKill">Boss 旗舰斩杀率最高 (EO)</option>
+            <option value="costPerS">每次S胜资源成本最低 (低耗)</option>
+            <option value="nodeS">指定节点S胜次数 (渔点/任务)</option>
+            <option value="kills">指定舰种击沉数 (周常)</option>
+            <option value="costPerNodeS">每次指定节点胜资源成本最低 (低耗渔点/任务)</option>
+            <option value="costPerKill">每艘指定舰种击沉资源成本最低 (低耗周常)</option>
+          </select>
+        </div>
+        <!-- Wave 28 (Phase C): nodeS / kills targets -->
+        <div class="field" id="optTargetNodesWrap" style="min-width:150px;display:none;" title="逗号分隔；:A = A 胜也计；* = 全部战斗点；非战斗点（如 7-4 O）计到达，战斗点写 J:到达 = 到达即计">
+          <label>目标节点 (如 H,I,J:A,L)</label>
+          <input id="optTargetNodes" type="text" placeholder="H,I,J,L" />
+          <div id="optBattleNodesHint" style="font-size:11px;color:var(--muted);"></div>
+        </div>
+        <div class="field" id="optTargetStypeWrap" style="min-width:150px;display:none;">
+          <label>目标舰种 / 范围</label>
+          <div style="display:flex;gap:4px;">
+            <select id="optTargetStype"><option value="AP">补给 (AP)</option><option value="SS">潜艇 (SS)</option><option value="CV">空母 (CV)</option></select>
+            <select id="optKillScope"><option value="all">道中+Boss</option><option value="route">仅道中</option><option value="boss">仅 Boss</option></select>
+          </div>
+        </div>
+        <div class="field" id="optMinSWrap" style="min-width:95px;display:none;">
+          <label>最低S胜 (%)</label>
+          <input id="optMinS" type="number" value="80" min="0" max="100" />
+        </div>
+        <!-- Wave 31 (C2b): minimum target rate of costPerNodeS / costPerKill -->
+        <div class="field" id="optMinRateWrap" style="min-width:110px;display:none;" title="低于该速率时先提高目标计数（相当于 costPerS 的最低S胜）">
+          <label>最低目标速率 (/出击)</label>
+          <input id="optMinRate" type="number" value="0.1" min="0" max="100" step="0.05" />
+        </div>
+        <div class="field">
+          <label>旗舰舰种限制 (可选)</label>
+          <select id="optFlag">
+            <option value="">不限</option>
+            <option value="CL">轻巡 (CL)</option>
+            <option value="DD">驱逐 (DD)</option>
+            <option value="CV,CVL,CVB">空母 (CV/CVL)</option>
+            <option value="BB,FBB,BBV">战舰 (BB/FBB/BBV)</option>
+            <option value="CA,CAV">重巡/航巡 (CA/CAV)</option>
+            <option value="AV">水母 (AV)</option>
+          </select>
+        </div>
+        <div class="field" style="min-width:160px">
+          <label>必带舰娘 (逗号分隔, 可选)</label>
+          <input id="optInclude" type="text" placeholder="例如: Ranger 或 神通,吹雪" />
+        </div>
+        <!-- Wave 26 (Phase A): exclusion / fixed roster / task constraints -->
+        <div class="field" style="min-width:150px" title="从候选中排除这些舰娘（只排除舰娘，其装备仍可被其他舰使用；按名称包含匹配）">
+          <label>排除舰娘 (逗号分隔, 可选)</label>
+          <input id="optExclude" type="text" placeholder="例如: 大和,武藏" />
+        </div>
+        <div class="field" style="min-width:130px" title="固定出击阵容：只寻优配装/空母格位/站位/分点阵型；固定舰豁免最低Lv/远征/入渠/仅可用舰过滤（结果中提示）">
+          <label>固定阵容</label>
+          <select id="optFixFleet" onchange="onOptFixChange()">
+            <option value="" selected>不固定</option>
+            <option value="1">第1舰队</option>
+            <option value="2">第2舰队</option>
+            <option value="3">第3舰队</option>
+            <option value="4">第4舰队</option>
+            <option value="names">指定舰名</option>
+            <option value="custom">自定义配队(模拟页)</option>
+          </select>
+        </div>
+        <div class="field" id="optFixedNamesWrap" style="min-width:170px;display:none;">
+          <label>固定舰名 (按站位顺序, 逗号分隔)</label>
+          <input id="optFixedNames" type="text" placeholder="例如: 神通,吹雪,赤城" />
+        </div>
+        <label class="check" title="锁定旗舰与站位顺序（需固定阵容）"><input type="checkbox" id="optLockOrder" /> 锁定站位顺序</label>
+        <div class="field" style="min-width:80px">
+          <label>最少舰数</label>
+          <input id="optMinShips" type="number" min="1" max="6" placeholder="不限" />
+        </div>
+        <div class="field" style="min-width:80px">
+          <label>最多舰数</label>
+          <input id="optMaxShips" type="number" min="1" max="6" placeholder="不限" />
+        </div>
+        <div class="field" style="min-width:150px" title="舰种数量条件，逗号分隔；/ 与 + 表示合计；别名 CVALL / CVBIG / BBALL / DDE">
+          <label>舰种条件 (可选)</label>
+          <input id="optRequireStype" type="text" placeholder="DD>=4,BBV=2" />
+        </div>
+        <div class="field" style="min-width:190px" title="每行一组：舰名用 | 分隔，如 阳炎|不知火|黑潮>=2">
+          <label>指定舰名组 (每行一组, 可选)</label>
+          <textarea id="optRequireGroups" rows="2" placeholder="阳炎|不知火|黑潮>=2"></textarea>
+        </div>
+        <div class="field" style="min-width:140px" title="旗舰必须是其中之一（与旗舰舰种限制同时生效）">
+          <label>指定旗舰 (逗号分隔, 可选)</label>
+          <input id="optRequireFlagShip" type="text" placeholder="例如: 妙高" />
+        </div>
+        <div class="field" style="min-width:100px">
+          <label>精测场次</label>
+          <select id="optTrials">
+            <option value="1000">1,000 场</option>
+            <option value="2000">2,000 场</option>
+            <option value="3000" selected>3,000 场</option>
+            <option value="5000">5,000 场</option>
+          </select>
+        </div>
+        <div class="field" style="min-width:95px">
+          <label>司令部 Lv</label>
+          <input id="optHq" type="number" min="1" max="120" placeholder="当前" />
+        </div>
+        <div class="field" style="min-width:110px">
+          <label>血条阶段(EO)</label>
+          <select id="optPhase">
+            <option value="pre" selected>磨血(pre)</option>
+            <option value="final">斩杀(final)</option>
+            <option value="post">斩杀后(post)</option>
+            <option value="all">全部(all)</option>
+          </select>
+        </div>
+        <div class="field" style="min-width:95px" title="剩余击沉数（有击沉血条的海域）：1 = 最终形态，≥2 = 磨血阶段；留空 = 各剩余次数的合并平均。6-5 按该次数的 KCNav 编成与基地空袭模拟">
+          <label>剩余击沉数</label>
+          <input id="optGaugeLeft" type="number" min="1" step="1" placeholder="不指定" oninput="onGaugeLeftInput('opt')" />
+        </div>
+        <div class="field" style="min-width:85px">
+          <label>桶权重(资材)</label>
+          <input id="optBucketCost" type="number" min="0" max="10000" step="10" value="300" />
+        </div>
+        <div class="field" style="min-width:85px">
+          <label title="自然入渠（不用桶）每分钟的成本。留空 = 自动：按时间规则取 桶权重/用桶阈值（默认 300/60 = 5/分，成本连续）；旧规则取 1.5/分">修分权重(/分)</label>
+          <input id="optRepairMinCost" type="number" min="0" max="100" step="0.5" placeholder="自动" />
+        </div>
+        <div class="field" style="min-width:205px" title="四资单位价值（默认 油1/弹1/钢1/铝3 = 自然回复速度的倒数）；只影响资源成本/综合成本/每S综合，不改变原始资源量">
+          <label>四资权重 油/弹/钢/铝</label>
+          <div style="display:flex;gap:4px;">
+            <input id="optWFuel" type="number" min="0" max="100" step="0.1" value="1" style="width:46px" />
+            <input id="optWAmmo" type="number" min="0" max="100" step="0.1" value="1" style="width:46px" />
+            <input id="optWSteel" type="number" min="0" max="100" step="0.1" value="1" style="width:46px" />
+            <input id="optWBaux" type="number" min="0" max="100" step="0.1" value="3" style="width:46px" />
+          </div>
+        </div>
+        <label class="check" title="按快照库存相对软上限(750+250×HQ)自动定权：基础1/1/1/3 × √(软上限/库存)，单项倍率先限制在0.25~4倍再几何平均归一（归一后最终倍率约0.125~8倍）（以服务端回显为准）"><input type="checkbox" id="optAutoRW" onchange="onAutoRWChange('opt')" /> 按库存自动权重</label>
+        <div class="field" style="min-width:110px" title="按时间（默认）：每艘存活受损舰修理时间超过阈值才用桶，不超过的自然入渠按修分权重计价（小破/中破/大破同规则）。旧规则：中破/大破各 1 桶，小破按 1.5/分">
+          <label>桶规则</label>
+          <select id="optBucketRule" onchange="onBucketRuleChange('opt')">
+            <option value="time" selected>按修理时间</option>
+            <option value="legacy">旧规则(中大破计桶)</option>
+          </select>
+        </div>
+        <div class="field opt-bucket-time" style="min-width:95px" title="修理时间 &gt; T 分用 1 桶，≤ T 分自然入渠（默认 60；0 = 受损都用桶）">
+          <label>用桶阈值(分)</label>
+          <input id="optBucketMinutes" type="number" min="0" max="1440" step="5" value="60" />
+        </div>
+        <div class="field opt-bucket-legacy" style="min-width:95px;display:none" title="旧规则：中破且入渠时间 &lt; N 分不计桶（修理时间按修分权重计价）；大破总是计桶；0 = 所有中破都计桶（默认）">
+          <label>中破&lt;N分不计桶</label>
+          <input id="optBucketMinMin" type="number" min="0" max="1440" step="5" value="0" />
+        </div>
+        <label class="check opt-bucket-legacy" style="display:none" title="旧规则：正规空母/轻空母中破无法放飞机，总是计桶（装甲空母不适用）；仅在 N &gt; 0 时有效"><input type="checkbox" id="optBucketCv" /> 空母中破必桶</label>
+        <label class="check" title="寻优后用同一种子把 TOP3 按另一士气(49↔85)复跑，显示刷闪收益（不能与「按港区当前快照」士气同用）"><input type="checkbox" id="optCompareSparkle" /> 刷闪对照(TOP3)</label>
+        <label class="check" title="仅全局模式：在第4阶段候选中找 S 率不低于 #1 −5pp 且每S综合成本最低的方案"><input type="checkbox" id="optPareto" /> 省资备选(仅全局)</label>
+        <div id="optAutoRWPreview" style="width:100%;font-size:11.5px;color:var(--muted, #94a3b8);display:none;"></div>
+        <div class="field" style="min-width:110px">
+          <label>士气设定</label>
+          <select id="optCond">
+            <option value="49" selected>默认常规(49)</option>
+            <option value="85">全员刷闪(85)</option>
+            <option value="snapshot">按港区当前快照</option>
+          </select>
+        </div>
+        <div class="field" style="min-width:95px">
+          <label>随机种子(可选)</label>
+          <input id="optSeed" type="number" min="0" max="4294967295" placeholder="默认固定" />
+        </div>
+        <div class="field" style="min-width:80px">
+          <label>最低 Lv</label>
+          <input id="optMinLv" type="number" min="0" max="185" value="10" />
+        </div>
+        <div class="field" style="min-width:95px" title="全局寻优搜索强度参数（并非字面墙钟秒数，实际墙钟耗时约为该值的 1~4 倍）；仅全局模式生效">
+          <label>搜索强度(仅全局)</label>
+          <input id="optBudget" type="number" min="0.2" max="60" step="0.5" value="6.5" />
+        </div>
+        <label class="check"><input type="checkbox" id="optAssumeHqSub" /> 1-5 J 按HQ≥80筛ソfs</label>
+        <label class="check"><input type="checkbox" id="optIncludeExp" onchange="onOptAvailChange(this)" /> 包含远征中舰娘(按召回计)</label>
+        <label class="check"><input type="checkbox" id="optIncludeDock" onchange="onOptAvailChange(this)" /> 包含入渠中舰娘</label>
+        <label class="check" title="只使用未入渠、未远征且非中大破的舰娘；与「包含远征中/入渠中」互斥"><input type="checkbox" id="optHealthy" onchange="onOptAvailChange(this)" /> 仅可用舰(排除入渠/远征/中大破)</label>
+        <label class="check" title="仅全局模式生效"><input type="checkbox" id="optVanguard" /> 允许警戒阵(活动期, 仅全局)</label>
+        <label class="check" title="仅全局模式生效"><input type="checkbox" id="optDamcon" /> 允许消耗损管(仅全局)</label>
+        <label class="check" title="勾选后港区已装在补强增设栏的装备保持不动；默认已开的补强增设与主格一起分配（现有增设装备可被替换或挪到其他格）"><input type="checkbox" id="optKeepEx" /> 保留现有补强增设</label>
+        <div class="field" style="min-width:150px" title="只纳入该时间(含)之前的 poi 出击记录计算经验编成权重，用于复现以前的结果；留空 = 实时(全部记录)。时间按 UTC 解释：2026-11-20 = 该日 23:59:59.999 UTC，2026-11-20T12:00 = 12:00 UTC；也可写带时区的 ISO（如 2026-11-20T21:00+09:00）或毫秒时间戳（≥1e11）">
+          <label>经验编成截止(可选)</label>
+          <input id="optCompAsOf" type="text" placeholder="实时 / 2026-11-20 (UTC)" />
+        </div>
+        <label class="check" title="关闭本地 poi 实测的 HQ 分层敌编成权重、敌潜艇梯形阵开幕+闭幕雷击校准与軽巡ヘ級flagship 雷击命中补正 35，恢复纯 wiki 等权、0.72 与 25"><input type="checkbox" id="optNoEmpirical" /> 关闭本地经验校准(纯wiki)</label>
+        <!-- Wave 28 (Phase C): equipment rules / saury preset -->
+        <div class="field" style="min-width:150px" title="禁用装备：类别 DC DCP PUREDC SONAR ASONAR LIGHT LOOKOUT RECON2 SPB SWORDFISH AUTOGYRO PATROL FLYINGBOAT RATION FISH，或 t类型 / #id / 装备名，逗号分隔">
+          <label>禁用装备 (可选)</label>
+          <input id="optBanEquip" type="text" placeholder="DC" />
+        </div>
+        <div class="field" style="min-width:180px" title="必带装备：类别[+类别]>=N[@spread]，逗号分隔；@spread = 至少 min(N,舰数) 艘各带 1 件">
+          <label>必带装备 (可选)</label>
+          <input id="optRequireEquip" type="text" placeholder="LIGHT>=2,ASONAR>=2" />
+        </div>
+        <label class="check" title="秋刀鱼预设：目标 = 本图渔点 S 胜次数，默认禁用爆雷（不违规，但会加速渔场衰竭）；渔具只认主动声呐"><input type="checkbox" id="optSanma" onchange="onSanmaToggle()" /> 🐟 秋刀鱼预设</label>
+        <div class="field" id="optSanmaWrap" style="min-width:170px;display:none;">
+          <label>渔具件数 N[@spread] / 允许爆雷</label>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input id="optFishGear" type="text" placeholder="0" style="width:70px" />
+            <label class="check" style="margin:0"><input type="checkbox" id="optAllowDc" /> 允许爆雷</label>
+          </div>
+        </div>
+        <button class="btn" id="btnOpt" onclick="runOptimize()">🚀 开始自动寻优</button>
+        <span id="optStatus" class="status-msg"></span>
+      </div>
+      <div id="optLbasWrap" class="lbas-panel hidden" data-mode="off"></div>
+    </div>
+    <div id="optResults"></div>
+  </section>
+
+  <!-- TAB 2: CUSTOM SIMULATOR -->
+  <section id="tab-custom" class="hidden">
+    <div class="panel">
+      <h2>⚙️ 模拟配置 & 快捷导入</h2>
+      <div class="controls">
+        <div class="field">
+          <label>目标海域</label>
+          <select id="simMap" onchange="onSimMapChange()"></select>
+        </div>
+        <div class="field" id="simRouteChoicesWrap" style="display:none;" title="能動分岐（玩家选路点）：默认 = 海域声明的默认路线">
+          <label>能動分岐（选路）</label>
+          <div id="simRouteChoices" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+        </div>
+        <div class="field">
+          <label>道中阵型</label>
+          <select id="simForm">
+            <option value="1">单纵阵</option>
+            <option value="2">复纵阵</option>
+            <option value="3">轮型阵</option>
+            <option value="4">梯形阵</option>
+            <option value="5">单横阵</option>
+            <option value="6">警戒阵</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Boss阵型</label>
+          <select id="simBossForm">
+            <option value="1">单纵阵</option>
+            <option value="2">复纵阵</option>
+            <option value="3">轮型阵</option>
+            <option value="4">梯形阵</option>
+            <option value="5">单横阵</option>
+            <option value="6">警戒阵</option>
+          </select>
+        </div>
+        <div class="field" style="min-width:100px">
+          <label>模拟场次</label>
+          <select id="simTrials">
+            <option value="1000">1,000 场</option>
+            <option value="3000" selected>3,000 场</option>
+            <option value="5000">5,000 场</option>
+          </select>
+        </div>
+        <div class="field" style="min-width:105px">
+          <label>士气设定</label>
+          <select id="simCond">
+            <option value="">按港区当前</option>
+            <option value="49" selected>全员普通(49)</option>
+            <option value="85">全员刷闪(85)</option>
+          </select>
+        </div>
+        <div class="field" style="min-width:95px">
+          <label>司令部 Lv</label>
+          <input id="simHq" type="number" min="1" max="120" placeholder="当前" />
+        </div>
+        <div class="field" style="min-width:110px">
+          <label>血条阶段(EO)</label>
+          <select id="simPhase">
+            <option value="pre" selected>磨血(pre)</option>
+            <option value="final">斩杀(final)</option>
+            <option value="post">斩杀后(post)</option>
+            <option value="all">全部(all)</option>
+          </select>
+        </div>
+        <div class="field" style="min-width:95px" title="剩余击沉数（有击沉血条的海域）：1 = 最终形态，≥2 = 磨血阶段；留空 = 各剩余次数的合并平均。6-5 按该次数的 KCNav 编成与基地空袭模拟">
+          <label>剩余击沉数</label>
+          <input id="simGaugeLeft" type="number" min="1" step="1" placeholder="不指定" oninput="onGaugeLeftInput('sim')" />
+        </div>
+        <div class="field" style="min-width:85px">
+          <label>桶权重(资材)</label>
+          <input id="simBucketCost" type="number" min="0" max="10000" step="10" value="300" />
+        </div>
+        <div class="field" style="min-width:85px">
+          <label title="自然入渠（不用桶）每分钟的成本。留空 = 自动：按时间规则取 桶权重/用桶阈值（默认 300/60 = 5/分，成本连续）；旧规则取 1.5/分">修分权重(/分)</label>
+          <input id="simRepairMinCost" type="number" min="0" max="100" step="0.5" placeholder="自动" />
+        </div>
+        <div class="field" style="min-width:205px" title="四资单位价值（默认 油1/弹1/钢1/铝3 = 自然回复速度的倒数）；只影响资源成本/综合成本/每S综合，不改变原始资源量">
+          <label>四资权重 油/弹/钢/铝</label>
+          <div style="display:flex;gap:4px;">
+            <input id="simWFuel" type="number" min="0" max="100" step="0.1" value="1" style="width:46px" />
+            <input id="simWAmmo" type="number" min="0" max="100" step="0.1" value="1" style="width:46px" />
+            <input id="simWSteel" type="number" min="0" max="100" step="0.1" value="1" style="width:46px" />
+            <input id="simWBaux" type="number" min="0" max="100" step="0.1" value="3" style="width:46px" />
+          </div>
+        </div>
+        <label class="check" title="按快照库存相对软上限(750+250×HQ)自动定权：基础1/1/1/3 × √(软上限/库存)，单项倍率先限制在0.25~4倍再几何平均归一（归一后最终倍率约0.125~8倍）（以服务端回显为准）"><input type="checkbox" id="simAutoRW" onchange="onAutoRWChange('sim')" /> 按库存自动权重</label>
+        <div class="field" style="min-width:110px" title="按时间（默认）：每艘存活受损舰修理时间超过阈值才用桶，不超过的自然入渠按修分权重计价（小破/中破/大破同规则）。旧规则：中破/大破各 1 桶，小破按 1.5/分">
+          <label>桶规则</label>
+          <select id="simBucketRule" onchange="onBucketRuleChange('sim')">
+            <option value="time" selected>按修理时间</option>
+            <option value="legacy">旧规则(中大破计桶)</option>
+          </select>
+        </div>
+        <div class="field sim-bucket-time" style="min-width:95px" title="修理时间 &gt; T 分用 1 桶，≤ T 分自然入渠（默认 60；0 = 受损都用桶）">
+          <label>用桶阈值(分)</label>
+          <input id="simBucketMinutes" type="number" min="0" max="1440" step="5" value="60" />
+        </div>
+        <div class="field sim-bucket-legacy" style="min-width:95px;display:none" title="旧规则：中破且入渠时间 &lt; N 分不计桶（修理时间按修分权重计价）；大破总是计桶；0 = 所有中破都计桶（默认）">
+          <label>中破&lt;N分不计桶</label>
+          <input id="simBucketMinMin" type="number" min="0" max="1440" step="5" value="0" />
+        </div>
+        <label class="check sim-bucket-legacy" style="display:none" title="旧规则：正规空母/轻空母中破无法放飞机，总是计桶（装甲空母不适用）；仅在 N &gt; 0 时有效"><input type="checkbox" id="simBucketCv" /> 空母中破必桶</label>
+        <div id="simAutoRWPreview" style="width:100%;font-size:11.5px;color:var(--muted, #94a3b8);display:none;"></div>
+        <div class="field" style="min-width:95px">
+          <label>随机种子(可选)</label>
+          <input id="simSeed" type="number" min="0" max="4294967295" placeholder="随机" />
+        </div>
+        <label class="check"><input type="checkbox" id="simAssumeHqSub" /> 1-5 J 按HQ≥80筛ソfs</label>
+        <label class="check" title="纯潜艇 Boss（如 1-5 J / 7-1）按单舰队规则自动跳过夜战"><input type="checkbox" id="simNight" checked /> Boss进夜战(纯潜艇自动跳过)</label>
+        <label class="check"><input type="checkbox" id="simFullHp" checked /> 满血出击</label>
+        <div class="field" style="min-width:150px" title="只纳入该时间(含)之前的 poi 出击记录计算经验编成权重，用于复现以前的结果；留空 = 实时(全部记录)。时间按 UTC 解释：2026-11-20 = 该日 23:59:59.999 UTC，2026-11-20T12:00 = 12:00 UTC；也可写带时区的 ISO（如 2026-11-20T21:00+09:00）或毫秒时间戳（≥1e11）">
+          <label>经验编成截止(可选)</label>
+          <input id="simCompAsOf" type="text" placeholder="实时 / 2026-11-20 (UTC)" />
+        </div>
+        <label class="check" title="关闭本地 poi 实测的 HQ 分层敌编成权重、敌潜艇梯形阵开幕+闭幕雷击校准与軽巡ヘ級flagship 雷击命中补正 35，恢复纯 wiki 等权、0.72 与 25"><input type="checkbox" id="simNoEmpirical" /> 关闭本地经验校准(纯wiki)</label>
+        <button class="btn" id="btnSim" onclick="runCustomSim()">▶ 开始蒙特卡洛模拟</button>
+        <span id="simStatus" class="status-msg"></span>
+      </div>
+      <div style="margin-top:12px; display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+        <span style="font-size:12px; color:var(--muted);">从实时港区导入:</span>
+        <button class="btn-sec" onclick="importPortFleet(0)">第1舰队</button>
+        <button class="btn-sec" onclick="importPortFleet(1)">第2舰队</button>
+        <button class="btn-sec" onclick="importPortFleet(2)">第3舰队</button>
+        <button class="btn-sec" onclick="importPortFleet(3)">第4舰队</button>
+        <span style="margin-left:8px; font-size:12px; color:var(--muted);">一键配装:</span>
+        <button class="btn-sec" onclick="autoEquipCurrent(false, false)">⚡ 空优全火力</button>
+        <button class="btn-sec" onclick="autoEquipCurrent(false, true)">🛡️ 空优+对空CI</button>
+        <button class="btn-sec" onclick="autoEquipCurrent(true, true)">✈️ 空确+对空CI</button>
+        <label class="check" title="一键配装时保留港区补强增设栏现有装备；默认已开的补强增设与主格一起分配"><input type="checkbox" id="simKeepEx" /> 保留现有补强增设</label>
+        <button class="btn-sec" onclick="optimizeCustomFleet()" title="把当前自定义配队作为固定阵容，切到寻优页，只寻优配装/格位/站位/阵型">固定此阵容去寻优</button>
+        <label class="check" style="font-size:12px;"><input type="checkbox" id="customLockOrder" /> 锁定站位</label>
+        <button class="btn-sec" onclick="pushCustomToPoi(this, false)" title="将当前自定义阵容与装备写入 poi/brainoff/plan.json，替换当前方案">推送到 POI</button>
+        <button class="btn-sec" onclick="pushCustomToPoi(this, true)" title="将当前自定义阵容追加到 POI 方案集，可多套切换">+ 追加方案</button>
+      </div>
+      <div id="customPreview" style="margin-top:10px; font-size:13px; color:var(--accent);"></div>
+      <div id="simLbasWrap" class="lbas-panel hidden" data-mode="off"></div>
+    </div>
+
+    <div class="grid-3" id="fleetSlots"></div>
+    <div id="simResult" style="margin-top:16px;"></div>
+  </section>
+
+  <!-- TAB 3: MAP INTEL -->
+  <!-- Wave 28 (Phase C, C5b): single practice battle -->
+  <section id="tab-pvp" class="hidden">
+    <div class="panel">
+      <h2>⚔️ 单场演习模拟</h2>
+      <div class="controls">
+        <div class="field" style="min-width:110px">
+          <label>我方舰队</label>
+          <select id="pvpFleet"><option value="1">第1舰队</option><option value="2">第2舰队</option><option value="3">第3舰队</option><option value="4">第4舰队</option></select>
+        </div>
+        <div class="field" style="min-width:320px;flex:1" title="舰名@Lv[装备1,装备2,+增设]，多艘用逗号分隔；装备可写 名@★">
+          <label>对手（舰名@Lv[装备,...]，逗号分隔）</label>
+          <textarea id="pvpEnemy" rows="2" oninput="document.getElementById('pvpUseLog').checked = false" placeholder="鈴谷改二@146[20.3cm(3号)連装砲,20.3cm(3号)連装砲,零式水上偵察機]"></textarea>
+        </div>
+        <button class="btn-sec" onclick="loadPvpLog()">读取最近演习对手</button>
+        <label class="check" title="直接使用最近一条 poi 演习记录中的对手（含 eParam / 最大 HP）"><input type="checkbox" id="pvpUseLog" /> 使用演习记录原始数据</label>
+        <div class="field" style="min-width:90px">
+          <label>我方阵型</label>
+          <select id="pvpForm"><option value="1">单纵</option><option value="2">复纵</option><option value="3">轮型</option><option value="4">梯形</option><option value="5">单横</option></select>
+        </div>
+        <div class="field" style="min-width:110px">
+          <label>敌阵型</label>
+          <select id="pvpEnemyForm"><option value="auto">自动(演习规则)</option><option value="1">单纵</option><option value="2">复纵</option><option value="3">轮型</option><option value="4">梯形</option><option value="5">单横</option></select>
+        </div>
+        <div class="field" style="min-width:100px">
+          <label>夜战</label>
+          <select id="pvpNight"><option value="both">两种都算</option><option value="on">进夜战</option><option value="off">不进夜战</option></select>
+        </div>
+        <div class="field" style="min-width:90px">
+          <label>场次</label>
+          <input id="pvpTrials" type="number" min="100" max="20000" value="5000" />
+        </div>
+        <label class="check"><input type="checkbox" id="pvpFullHp" /> 满血(忽略当前 HP)</label>
+        <button class="btn" id="btnPvp" onclick="runPvp()">⚔️ 开始演习模拟</button>
+        <span id="pvpStatus" class="status-msg"></span>
+      </div>
+    </div>
+    <div id="pvpResults"></div>
+  </section>
+
+  <section id="tab-intel" class="hidden">
+    <div class="panel">
+      <div class="controls">
+        <div class="field">
+          <label>选择海域</label>
+          <select id="intelMap" onchange="renderIntel()"></select>
+        </div>
+        <div id="intelSummary" style="font-size:13px; color:var(--muted); padding-bottom:6px;"></div>
+      </div>
+    </div>
+    <div class="grid-2" id="intelNodes"></div>
+  </section>
+</div>
+
+<script>
+let PORT = null;
+let MAPS = [];
+let MAPS_BY_ID = {};
+let CUSTOM_FLEET = []; // 6 slots: { rosterId, equips: [{id, lv, alv}], exEquip: {id, name, lv, alv}|null, exEquipAdded?: bool }
+let CUSTOM_NODE_FORMATIONS = {}; // per-node formation overrides preserved from optimizer
+
+const FORM_NAMES = { 1: '单纵', 2: '复纵', 3: '轮型', 4: '梯形', 5: '单横', 6: '警戒' };
+
+// HTML-escape EVERY external string (ship / equipment / enemy names, warnings, moves, sources...) before innerHTML
+function esc(v) {
+  return String(v == null ? '' : v)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+// Phase D review (UI P2-1): route-choice selectors for maps that declare 能動分岐 (choices from /api/maps), sent as routeChoices
+function renderRouteChoiceSelectors(prefix) {
+  const wrap = document.getElementById(prefix + 'RouteChoicesWrap');
+  const box = document.getElementById(prefix + 'RouteChoices');
+  if (!wrap || !box) return;
+  const m = MAPS_BY_ID[document.getElementById(prefix + 'Map').value];
+  const ch = m && m.choices ? m.choices : null;
+  if (!ch || !Object.keys(ch).length) { box.innerHTML = ''; wrap.style.display = 'none'; return; }
+  wrap.style.display = '';
+  box.innerHTML = Object.entries(ch).map(([node, c]) => {
+    const defLabel = prefix === 'opt' && c.optimize ? `默认(寻优可翻转, 默认${c.default})` : `默认(${c.default})`;
+    const opts = [`<option value="">${esc(defLabel)}</option>`].concat((c.options || []).map((o) => `<option value="${esc(o)}">${esc(node)}→${esc(o)}</option>`)).join('');
+    return `<span style="font-size:12px;">${esc(node)}: <select id="${prefix}RC_${esc(node)}" data-node="${esc(node)}">${opts}</select></span>`;
+  }).join('');
+}
+function collectRouteChoices(prefix) {
+  const box = document.getElementById(prefix + 'RouteChoices');
+  if (!box) return undefined;
+  const out = {};
+  for (const sel of box.querySelectorAll('select[data-node]')) if (sel.value) out[sel.dataset.node] = sel.value;
+  return Object.keys(out).length ? out : undefined;
+}
+function setRouteChoices(prefix, rc) {
+  const box = document.getElementById(prefix + 'RouteChoices');
+  if (!box) return;
+  for (const sel of box.querySelectorAll('select[data-node]')) sel.value = rc && rc[sel.dataset.node] ? rc[sel.dataset.node] : '';
+}
+const routeChoicesText = (rc) => (rc && Object.keys(rc).length ? Object.entries(rc).map(([n, o]) => `${n}→${o}`).join(' ') : '');
+
+// Phase D3: map-level caveats (mapWarnings from /api/maps, /api/sim, /api/optimize), e.g. 7-4 LBAS / map bonuses not simulated
+function mapWarnHtml(list) {
+  if (!Array.isArray(list) || !list.length) return '';
+  return `<div class="panel" style="border-color:rgba(251,191,36,0.55);background:rgba(251,191,36,0.08);color:var(--amber);padding:8px 14px;font-size:12.5px;">${list.map((w) => `<div>⚠️ 海域提示: ${esc(w)}</div>`).join('')}</div>`;
+}
+
+const EMPTY_PORT = { ships: [], warehouse: [], fleets: [], resources: {}, admiral: {}, warnings: [] };
+
+// Wave 26: fixed roster selector (include is disabled while a fixed roster is chosen)
+let OPT_FIXED_ROSTER_IDS = [];
+function onOptFixChange() {
+  const v = document.getElementById('optFixFleet').value;
+  document.getElementById('optFixedNamesWrap').style.display = v === 'names' ? 'flex' : 'none';
+  const inc = document.getElementById('optInclude');
+  inc.disabled = !!v;
+  if (v) inc.value = '';
+}
+function optimizeCustomFleet() {
+  const ids = CUSTOM_FLEET.filter((x) => x.rosterId > 0).map((x) => x.rosterId);
+  if (!ids.length) return alert('自定义配队为空');
+  OPT_FIXED_ROSTER_IDS = ids;
+  document.getElementById('optFixFleet').value = 'custom';
+  onOptFixChange();
+  document.getElementById('optLockOrder').checked = document.getElementById('customLockOrder').checked;
+  const simMap = document.getElementById('simMap').value;
+  if (simMap) document.getElementById('optMap').value = simMap;
+  switchTab('opt');
+  runOptimize();
+}
+
+function onOptAvailChange(el) {
+  // 「仅可用舰」与「包含远征中 / 入渠中」互斥（与后端 onlyHealthy 冲突校验一致）
+  const healthy = document.getElementById('optHealthy');
+  const incExp = document.getElementById('optIncludeExp');
+  const incDock = document.getElementById('optIncludeDock');
+  if (el === healthy && healthy.checked) { incExp.checked = false; incDock.checked = false; }
+  if ((el === incExp || el === incDock) && el.checked) healthy.checked = false;
+}
+
+async function fetchJsonSafe(url) {
+  try {
+    const res = await fetch(url);
+    let data = null;
+    try { data = await res.json(); } catch (_) { data = null; }
+    if (!res.ok || !data || data.error) {
+      return { ok: false, error: (data && data.error) || ('HTTP ' + res.status) };
+    }
+    return { ok: true, data };
+  } catch (e) {
+    return { ok: false, error: e.message || String(e) };
+  }
+}
+
+function switchTab(id) {
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === id));
+  ['opt', 'custom', 'intel', 'pvp'].forEach((k) => document.getElementById('tab-' + k).classList.toggle('hidden', k !== id));
+}
+
+// Wave 28 (Phase C, C5b): practice battle tab
+async function loadPvpLog() {
+  const st = document.getElementById('pvpStatus');
+  try {
+    const r = await fetch('/api/pvp?preview=1');
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    document.getElementById('pvpEnemy').value = d.opponents.map((o) => `${o.name}@${o.lv}[${o.equips.join(',')}]`).join(',');
+    document.getElementById('pvpUseLog').checked = true;
+    st.textContent = `已读取 ${d.file}（${d.opponents.length} 艘）`;
+  } catch (e) {
+    st.textContent = '读取失败: ' + e.message;
+  }
+}
+async function runPvp() {
+  const btn = document.getElementById('btnPvp');
+  const st = document.getElementById('pvpStatus');
+  btn.disabled = true;
+  st.textContent = '演习模拟中...';
+  try {
+    const body = {
+      fleetNo: Number(document.getElementById('pvpFleet').value),
+      formation: Number(document.getElementById('pvpForm').value),
+      enemyFormation: document.getElementById('pvpEnemyForm').value,
+      night: document.getElementById('pvpNight').value,
+      trials: Number(document.getElementById('pvpTrials').value || 5000),
+      fullHp: document.getElementById('pvpFullHp').checked,
+    };
+    if (document.getElementById('pvpUseLog').checked) body.enemyLog = 'latest';
+    else body.enemy = document.getElementById('pvpEnemy').value.trim();
+    const r = await fetch('/api/pvp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    const x = d.result;
+    const FN = { 1: '单纵', 2: '复纵', 3: '轮型', 4: '梯形', 5: '单横', 6: '警戒' };
+    const side = (label, s) => (s ? `<div class="kpi"><div class="k">${esc(label)}</div><div class="v v-green">S ${esc(s.ranks.S)}%</div><div class="sub">[${esc(s.sCi95[0])}–${esc(s.sCi95[1])}] · A ${esc(s.ranks.A)}% · B ${esc(s.ranks.B)}% · C ${esc(s.ranks.C)}% · D/E ${esc((s.ranks.D + s.ranks.E).toFixed(1))}% · 胜利 ${esc(s.winRate)}% · 敌旗舰击沉 ${esc(s.enemyFlagSunk)}% · 我方新增大破 ${esc(s.allyTaihaOrSunkJudged)}%${label.includes('不进') ? '' : ` · 实际进夜战 ${esc(s.nightRate)}%`}</div></div>` : '');
+    const nc = x.nightCompare ? `<div style="font-size:12px;margin-top:6px;">进夜战相对不进夜战: S ${x.nightCompare.deltaSPct >= 0 ? '+' : ''}${esc(x.nightCompare.deltaSPct)}pp ± ${esc(x.nightCompare.ci95SPct)} (配对 z=${esc(x.nightCompare.z)})</div>` : '';
+    document.getElementById('pvpResults').innerHTML = `<div class="card"><div class="card-head"><div>⚔️ 演习: 第${esc(body.fleetNo)}舰队 vs ${esc(x.opponents.map((o) => o.name + ' Lv' + o.lv).join(' / '))}</div><div style="font-size:12px;color:var(--muted);">${esc(x.trials)} 场 · seed=${esc(x.seed)} · 我方${esc(FN[x.allyFormation] || x.allyFormation)} / 敌${esc(FN[x.enemyFormation] || x.enemyFormation)}（${esc(x.enemyFormationRule)}）</div></div>
+      <div class="kpi-row">${side('不进夜战', x.dayOnly)}${side('进夜战', x.withNight)}</div>${nc}
+      <div style="font-size:12px;color:var(--muted);margin-top:6px;">对手: ${x.opponents.map((o) => `${esc(o.name)} Lv${esc(o.lv)} HP${esc(o.maxHp)} [${esc(o.equips.join(', ') || '无装备')}]`).join(' | ')}</div>
+      ${(d.warnings || []).map((w) => `<div style="font-size:12px;color:var(--amber);">⚠️ ${esc(w)}</div>`).join('')}
+      <div style="font-size:12px;color:var(--muted);margin-top:4px;">演习不沉、不消耗损管。假设: ${esc((x.assumptions || []).join('；'))}。未模拟: ${esc(x.notModelled.join('；'))}</div></div>`;
+    st.textContent = `完成 (${(d.elapsedMs / 1000).toFixed(2)}s)`;
+  } catch (e) {
+    st.textContent = '错误: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function loadAllData() {
+  const [pRes, mRes] = await Promise.all([fetchJsonSafe('/api/port'), fetchJsonSafe('/api/maps')]);
+  // /api/port failure must NOT blank the map intel tab: fall back to an empty port and show the error banner
+  PORT = pRes.ok ? { ...EMPTY_PORT, ...pRes.data } : { ...EMPTY_PORT, error: pRes.error };
+  if (!Array.isArray(PORT.ships)) PORT.ships = [];
+  if (!Array.isArray(PORT.warehouse)) PORT.warehouse = [];
+  if (!Array.isArray(PORT.fleets)) PORT.fleets = [];
+  MAPS = mRes.ok && Array.isArray(mRes.data.maps) ? mRes.data.maps : [];
+  // Phase D maps are registered after the legacy ones: list maps in natural id order (4-4 before 7-1, 7-2-1 before 7-3-1)
+  const mapKey = (id) => String(id).split('-').map((x) => Number(x) || 0);
+  MAPS = MAPS.slice().sort((a, b) => { const x = mapKey(a.id), y = mapKey(b.id); for (let i = 0; i < 3; i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; });
+  MAPS_BY_ID = Object.fromEntries(MAPS.map((m) => [m.id, m]));
+
+  const r = PORT.resources || {};
+  const bucketCount = r.bucket ?? r.buckets; // claude-bridge snapshot field is resources.bucket
+  const portHq = PORT.admiral?.level || 65;
+  if (!document.getElementById('optHq').value) document.getElementById('optHq').placeholder = `当前(${portHq})`;
+  if (!document.getElementById('simHq').value) document.getElementById('simHq').placeholder = `当前(${portHq})`;
+  document.getElementById('portInfo').innerHTML =
+    `<span class="res-pill">司令部 Lv${esc(PORT.admiral?.level || '?')}</span>` +
+    `<span class="res-pill">⛽${esc(r.fuel ?? '-')} 💣${esc(r.ammo ?? '-')} 🔩${esc(r.steel ?? '-')} ✈️${esc(r.bauxite ?? '-')} 🪣${esc(bucketCount ?? '-')}</span>`;
+  const banner = document.getElementById('snapshotBanner');
+  if (PORT.error || !mRes.ok) {
+    banner.textContent = PORT.error ? `⚠️ 港区快照加载失败: ${PORT.error}` : `⚠️ 海域数据加载失败: ${mRes.error}`;
+    banner.classList.remove('hidden');
+  } else if (PORT.snapshotStale || (PORT.warnings && PORT.warnings.length)) {
+    const msgs = [];
+    if (PORT.snapshotStale) msgs.push(`港区快照已过期（约 ${PORT.snapshotAgeHours ?? '>24'} 小时未更新），请先在游戏中刷新 poi 快照。`);
+    for (const w of (PORT.warnings || [])) { if (!msgs.includes(w)) msgs.push(w); }
+    banner.textContent = `⚠️ ${msgs.join(' | ')}`;
+    banner.classList.remove('hidden');
+  } else {
+    banner.classList.add('hidden');
+  }
+
+  const fillMapSelect = (selId, defVal) => {
+    const sel = document.getElementById(selId);
+    const prev = sel.value || defVal;
+    sel.innerHTML = MAPS.map((m) => `<option value="${esc(m.id)}">${esc(m.name)} (空优${esc(m.targetAirAS)}/空确${esc(m.targetAirASPlus)}${m.losReq ? ' 索敌≥' + esc(m.losReq) : ''})</option>`).join('');
+    if (MAPS_BY_ID[prev]) sel.value = prev;
+  };
+  fillMapSelect('optMap', '3-4');
+  fillMapSelect('simMap', '3-4');
+  fillMapSelect('intelMap', '3-4');
+  renderRouteChoiceSelectors('opt');
+  renderRouteChoiceSelectors('sim');
+  // Phase L: land-based-eligible planes (warehouse + held in bases) and the port bases for the LBAS panels
+  await loadLbasData();
+  renderLbasPanel('opt');
+  renderLbasPanel('sim');
+  updateGaugeLeftInput('opt');
+  updateGaugeLeftInput('sim');
+
+  if (!CUSTOM_FLEET.length) importPortFleet(0);
+  else renderCustomFleet();
+  renderIntel();
+}
+
+function importPortFleet(idx) {
+  const f = PORT?.fleets?.[idx];
+  CUSTOM_NODE_FORMATIONS = {};
+  CUSTOM_FLEET = [];
+  for (let i = 0; i < 6; i++) {
+    const rid = f?.shipRosterIds?.[i] || 0;
+    const ship = rid ? PORT.ships.find((s) => s.rosterId === rid) : null;
+    CUSTOM_FLEET.push({
+      rosterId: rid,
+      equips: ship ? ship.equips.map((e) => (e ? { id: e.id, lv: e.lv || 0, alv: e.alv || 0 } : null)) : [],
+      exEquip: ship?.exEquip ? { ...ship.exEquip } : null,
+      exEquipAdded: false,
+    });
+  }
+  renderCustomFleet();
+}
+
+function onSimMapChange() {
+  CUSTOM_NODE_FORMATIONS = {};
+  renderRouteChoiceSelectors('sim');
+  renderLbasPanel('sim');
+  updateGaugeLeftInput('sim');
+  updateCustomPreview();
+}
+
+// Wave 33d: 剩余击沉数 (gaugeLeft) input: enabled only on maps with a modelled kill gauge (/api/maps gauge.kills >= 2), max = kills; a value
+// sets the phase select (1 -> final, >= 2 -> pre) so the request never contradicts itself (the API answers 400 otherwise)
+function updateGaugeLeftInput(prefix) {
+  const inp = document.getElementById(prefix + 'GaugeLeft');
+  if (!inp) return;
+  const m = MAPS_BY_ID[document.getElementById(prefix + 'Map').value];
+  const kills = m && m.gauge && Number.isInteger(m.gauge.kills) && m.gauge.kills >= 2 && !m.gauge.clearRank ? m.gauge.kills : 0; // not 5-1 / 6-1 (B-rank clear)
+  inp.disabled = !kills;
+  inp.max = kills ? String(kills) : '';
+  inp.placeholder = kills ? `1~${kills}` : '未建模血条';
+  if (!kills || (inp.value !== '' && Number(inp.value) > kills)) inp.value = '';
+}
+function onGaugeLeftInput(prefix) {
+  const inp = document.getElementById(prefix + 'GaugeLeft');
+  const v = inp && inp.value !== '' ? Number(inp.value) : null;
+  if (v == null || !Number.isInteger(v) || v < 1) return;
+  const sel = document.getElementById(prefix + 'Phase');
+  if (sel) sel.value = v === 1 ? 'final' : 'pre';
+}
+// request field: { gaugeLeft } when the input holds a value (the server validates it), {} otherwise
+function gaugeLeftField(prefix) {
+  const inp = document.getElementById(prefix + 'GaugeLeft');
+  if (!inp || inp.disabled || inp.value === '') return {};
+  const v = Number(inp.value);
+  return { gaugeLeft: Number.isFinite(v) ? v : inp.value };
+}
+const gaugeLeftText = (data) => (data && data.gaugeLeft != null ? `（剩余击沉 ${data.gaugeLeft}）` : '');
+// result-card title tag (sim / opt cards) when the run set gaugeLeft
+const glCardTag = (res) => (res && res.gaugeLeft != null ? ` <span class="pill" style="margin-left:6px;">剩余击沉 ${esc(res.gaugeLeft)}</span>` : '');
+
+function clearCustomNodeFormations() {
+  CUSTOM_NODE_FORMATIONS = {};
+  updateCustomPreview();
+}
+
+function clearShipExEquip(slotIdx) {
+  if (!CUSTOM_FLEET[slotIdx]) return;
+  CUSTOM_FLEET[slotIdx].exEquip = null;
+  CUSTOM_FLEET[slotIdx].exEquipAdded = false;
+  renderCustomFleet();
+}
+
+function renderCustomFleet() {
+  const wrap = document.getElementById('fleetSlots');
+  const shipOpts = '<option value="0">-- 空位 --</option>' +
+    PORT.ships.map((s) => `<option value="${esc(s.rosterId)}">${esc(s.name)} (${esc(s.typeName)} Lv${esc(s.lv)} HP${esc(s.hp)}/${esc(s.maxHp)}${s.inExpedition ? ' [远征中]' : ''}${s.inDock ? ' [入渠中]' : ''})</option>`).join('');
+  const eqTag = (e) => `${e.lv ? ' ★' + esc(e.lv) : ''}${e.alv ? ' 熟练' + esc(e.alv) : ''}`;
+  const whKeys = new Set(PORT.warehouse.map((e) => e.key));
+  const eqOpts = '<option value="">-- 空装备 --</option>' +
+    PORT.warehouse.map((e) => `<option value="${esc(e.key)}">${esc(e.name)}${eqTag(e)} (×${esc(e.count)})</option>`).join('');
+  // PORT.warehouse already excludes gear locked on expedition ships: merge the ship's OWN current gear back into its
+  // dropdowns so an expedition ship's equipment is not rendered as「空装备」
+  const eqNameById = (id) => (PORT.warehouse.find((w) => w.id === id) || {}).name;
+  const ownEqOpts = (ship, slot) => {
+    const own = [];
+    const seen = new Set();
+    const cands = [...(slot.equips || []), ...((ship && ship.equips) || [])];
+    for (const e of cands) {
+      if (!e || !e.id) continue;
+      const key = `${e.id}:${e.lv || 0}:${e.alv || 0}`;
+      if (whKeys.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      const nm = e.name || (((ship && ship.equips) || []).find((x) => x && x.id === e.id) || {}).name || eqNameById(e.id) || `#${e.id}`;
+      own.push(`<option value="${esc(key)}">${esc(nm)}${eqTag(e)} (本舰已装)</option>`);
+    }
+    return own.join('');
+  };
+
+  wrap.innerHTML = CUSTOM_FLEET.map((slot, i) => {
+    const ship = slot.rosterId ? PORT.ships.find((s) => s.rosterId === slot.rosterId) : null;
+    const slotCount = ship ? ship.slotCount : 0;
+    let eqHtml = '';
+    const ownOpts = ship ? ownEqOpts(ship, slot) : '';
+    for (let k = 0; k < slotCount; k++) {
+      const planeInfo = ship.slotPlanes[k] > 0 ? `[${ship.slotPlanes[k]}机]` : '';
+      const cur = slot.equips[k];
+      const curKey = cur ? `${cur.id}:${cur.lv || 0}:${cur.alv || 0}` : '';
+      eqHtml += `<div style="display:flex;align-items:center;gap:4px;">
+        <span style="font-size:11px;color:var(--muted);min-width:34px;">格${k + 1}${planeInfo}</span>
+        <select onchange="onEquipChange(${i},${k},this.value)" data-cur="${esc(curKey)}">${eqOpts}${ownOpts}</select>
+      </div>`;
+    }
+    const exHtml = ship && slot.exEquip
+      ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;margin-top:2px;padding:3px 6px;border-radius:6px;background:rgba(52,211,153,0.1);border:1px solid rgba(52,211,153,0.35);font-size:11px;color:var(--green);">
+          <span>${slot.exEquipAdded ? '增设新增' : '补强增设'}: ${esc(slot.exEquip.name)}${slot.exEquip.lv ? ' ★' + esc(slot.exEquip.lv) : ''}</span>
+          <button type="button" onclick="clearShipExEquip(${i})" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:12px;padding:0 2px;" title="清空本次模拟的增设装备">×</button>
+        </div>`
+      : '';
+    return `<div class="ship-editor">
+      <div class="ship-meta"><b>${i === 0 ? '★ 旗舰' : '僚舰 ' + (i + 1)}</b><span>${ship ? `火${esc(ship.baseFp)} 雷${esc(ship.baseTorp)} 甲${esc(ship.baseArmor)} 避${esc(ship.baseEva)}` : ''}</span></div>
+      <select onchange="onShipChange(${i}, this.value)" id="shipSel_${i}">${shipOpts}</select>
+      ${eqHtml}
+      ${exHtml}
+    </div>`;
+  }).join('');
+
+  // Set selected values
+  CUSTOM_FLEET.forEach((slot, i) => {
+    document.getElementById('shipSel_' + i).value = String(slot.rosterId || 0);
+    const card = wrap.children[i];
+    card.querySelectorAll('select[data-cur]').forEach((sel) => {
+      const val = sel.dataset.cur;
+      if (val && [...sel.options].some((o) => o.value === val)) sel.value = val;
+    });
+  });
+  updateCustomPreview();
+}
+
+function onShipChange(slotIdx, val) {
+  const rid = Number(val);
+  const ship = rid ? PORT.ships.find((s) => s.rosterId === rid) : null;
+  CUSTOM_FLEET[slotIdx] = {
+    rosterId: rid,
+    equips: ship ? ship.equips.map((e) => (e ? { id: e.id, lv: e.lv || 0, alv: e.alv || 0 } : null)) : [],
+    exEquip: ship?.exEquip ? { ...ship.exEquip } : null,
+    exEquipAdded: false,
+  };
+  renderCustomFleet();
+}
+
+function onEquipChange(slotIdx, eqIdx, key) {
+  if (!key) {
+    CUSTOM_FLEET[slotIdx].equips[eqIdx] = null;
+  } else {
+    const [id, lv, alv] = key.split(':').map(Number);
+    CUSTOM_FLEET[slotIdx].equips[eqIdx] = { id, lv, alv };
+  }
+  updateCustomPreview();
+}
+
+function updateCustomPreview() {
+  const m = MAPS_BY_ID[document.getElementById('simMap').value];
+  const active = CUSTOM_FLEET.filter((x) => x.rosterId > 0);
+  const ships = active.map((x) => PORT.ships.find((s) => s.rosterId === x.rosterId)).filter(Boolean);
+  const minSpd = ships.length ? Math.min(...ships.map((s) => s.speed)) : 0;
+  const nfEntries = Object.entries(CUSTOM_NODE_FORMATIONS || {});
+  const nfBadge = nfEntries.length
+    ? ` <span class="pill" style="margin-left:8px;border-color:var(--accent);color:var(--accent);">道中特化阵型: ${nfEntries.map(([n, f]) => `${esc(n)}:${esc(FORM_NAMES[f] || f)}`).join(' ')} <button type="button" onclick="clearCustomNodeFormations()" style="background:none;border:none;color:var(--red);cursor:pointer;margin-left:4px;">清除</button></span>`
+    : '';
+  document.getElementById('customPreview').innerHTML =
+    `已选 ${ships.length} 舰 | 航速: ${minSpd >= 10 ? '高速' : '低速'} | ${m ? `${esc(m.name)} 空优线 ${esc(m.targetAirAS)} / 空确线 ${esc(m.targetAirASPlus)}${m.losReq ? ` / 33式索敌(Cn${esc(m.losCn)}) ≥ ${esc(m.losReq)}` : ''}` : ''}${nfBadge}`;
+}
+
+async function autoEquipCurrent(aimASPlus, ddAACI) {
+  const rosterIds = CUSTOM_FLEET.map((x) => x.rosterId).filter((x) => x > 0);
+  if (!rosterIds.length) return;
+  const res = await fetch('/api/auto-equip', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mapId: document.getElementById('simMap').value,
+      rosterIds,
+      aimASPlus,
+      ddAACI,
+      keepExSlot: !!(document.getElementById('simKeepEx') && document.getElementById('simKeepEx').checked), // Wave 35
+      hqLevel: document.getElementById('simHq').value || undefined,
+      gaugePhase: document.getElementById('simPhase').value || 'pre',
+      ...gaugeLeftField('sim'), // Wave 33d: air target from that level's comp pools
+    }),
+  });
+  const data = await res.json();
+  if (data.error) return alert(data.error);
+  let k = 0;
+  for (let i = 0; i < 6; i++) {
+    if (CUSTOM_FLEET[i].rosterId > 0 && data.fleet[k]) {
+      CUSTOM_FLEET[i].equips = data.fleet[k].equips;
+      // Wave 35: one-click equip also allocates the opened reinforcement slot (the port item may move / be replaced)
+      if ('exEquip' in data.fleet[k]) {
+        CUSTOM_FLEET[i].exEquip = data.fleet[k].exEquip;
+        CUSTOM_FLEET[i].exEquipAdded = !!data.fleet[k].exEquipAdded;
+      }
+      k++;
+    }
+  }
+  renderCustomFleet();
+  document.getElementById('customPreview').textContent =
+    `✅ 一键配装完成 | 制空: ${data.airPower} | 航速: ${data.speed} | 33式索敌 Cn1=${data.los.cn1} / Cn4=${data.los.cn4}`;
+}
+
+// Ship special attack: the optimizer's plan (formation check) and/or simulated trigger statistics; '' when neither exists
+function specialAttackHtml(res, plan) {
+  const st = res && res.specialAttacks;
+  if (!plan && !st) return '';
+  const fn = (f) => FORM_NAMES[f] || f;
+  const parts = [];
+  if (plan) {
+    const need = plan.formations.map(fn).join('或');
+    parts.push(plan.bossOk == null
+      ? `${esc(plan.label)}（需${esc(need)}；本图没有 Boss 战，${plan.routeOk ? '道中阵形满足，会在道中发动' : '道中阵形不满足，不会发动'}）`
+      : plan.bossOk
+      ? `${esc(plan.label)}（需${esc(need)}；Boss ${esc(fn(plan.bossFormation))}已满足，单回合发动率约 ${esc(plan.rate)}%${plan.routeOk ? '；道中阵形也满足，可能在道中提前用掉' : ''}）`
+      : `排序满足 ${esc(plan.label)}，但 Boss 阵形为${esc(fn(plan.bossFormation))}（需${esc(need)}）${plan.routeOk ? '，只会在道中发动' : '，不会发动'}`);
+  }
+  if (st) {
+    const sim = [];
+    if (st.touchRate > 0) sim.push(`每次出击发动 ${esc(st.touchRate)}%（Boss 处 ${esc(st.touchAtBossRate)}%，道中 ${esc(st.touchBeforeBossRate)}%）`);
+    if (st.kongouPerSortie > 0) sim.push(`金刚型夜战突击 场均 ${esc(st.kongouPerSortie)} 次（Boss 处 ${esc(st.kongouAtBossPerSortie)} 次）`);
+    // Wave 51: submarine fleet attack (only with the subFleetSupplies request field)
+    if (st.subSuppliesPerSortie > 0) sim.push(`潜水艦隊攻撃 发动出击 ${esc(st.subFleetRate)}%，场均消耗潜水艦補給物資 ${esc(st.subSuppliesPerSortie)} 个`);
+    if (sim.length) parts.push(`模拟: ${sim.join('；')}`);
+  }
+  return `<div style="margin-top:6px;font-size:12px;color:var(--accent);">⚔️ 特殊攻击: ${parts.join(' | ')}</div>`;
+}
+
+// Wave 27 (Phase B): resource weights / bucket threshold controls. Request fields are sent only when non-default.
+const RW_UI = [['fuel', 'WFuel', '油', 1], ['ammo', 'WAmmo', '弹', 1], ['steel', 'WSteel', '钢', 1], ['bauxite', 'WBaux', '铝', 3]];
+// Preview only (same formula as src/engine/costModel.js deriveAutoResourceWeights); the server echo (costModel) is authoritative
+function previewAutoRW() {
+  const raw = PORT.resources || {};
+  const num = (v) => (typeof v === 'number' ? v : (typeof v === 'string' && /^\s*\d+(?:\.\d+)?\s*$/.test(v) ? Number(v) : NaN));
+  const r = {};
+  for (const k of ['fuel', 'ammo', 'steel', 'bauxite', 'naturalRegenCap']) r[k] = num(raw[k]);
+  if (RW_UI.some(([k]) => !Number.isFinite(r[k]))) return null;
+  const hq = (PORT.admiral && PORT.admiral.level) || 1;
+  const cap = Number.isFinite(r.naturalRegenCap) && r.naturalRegenCap > 0 ? r.naturalRegenCap : 750 + 250 * hq;
+  const mult = RW_UI.map(([k]) => Math.min(4, Math.max(0.25, Math.sqrt(cap / Math.max(1, r[k])))));
+  const gm = Math.exp(mult.reduce((a, m) => a + Math.log(m), 0) / mult.length);
+  return { cap, w: RW_UI.map(([k, , , base], i) => Math.round(base * mult[i] / gm * 100) / 100), ratio: RW_UI.map(([k]) => Math.round(r[k] / cap * 100)) };
+}
+function onAutoRWChange(prefix) {
+  const on = document.getElementById(prefix + 'AutoRW').checked;
+  for (const [, id] of RW_UI) document.getElementById(prefix + id).disabled = on;
+  const pv = document.getElementById(prefix + 'AutoRWPreview');
+  if (!on) { pv.style.display = 'none'; return; }
+  const a = previewAutoRW();
+  pv.style.display = 'block';
+  pv.textContent = a
+    ? `预览自动权重: ${RW_UI.map(([, , zh], i) => zh + a.w[i]).join(' ')} · 库存/软上限${a.cap}: ${RW_UI.map(([, , zh], i) => zh + a.ratio[i] + '%').join(' ')}（以计算结果回显为准）`
+    : '⚠️ 港区快照缺少资源数据，无法自动定权（请在 poi 返回母港刷新快照）';
+}
+function costPayload(prefix) {
+  const out = {};
+  if (document.getElementById(prefix + 'AutoRW').checked) {
+    out.autoResourceWeights = true;
+  } else {
+    const w = {};
+    let nonDefault = false;
+    for (const [k, id, , def] of RW_UI) {
+      const v = document.getElementById(prefix + id).value;
+      w[k] = v !== '' ? Number(v) : def;
+      if (w[k] !== def) nonDefault = true;
+    }
+    if (nonDefault) out.resourceWeights = w;
+  }
+  // Wave 37: bucket rule (time = default; the legacy-only fields are sent only with the legacy rule)
+  if (document.getElementById(prefix + 'BucketRule').value === 'legacy') {
+    out.bucketRule = 'legacy';
+    const bm = document.getElementById(prefix + 'BucketMinMin').value;
+    if (bm !== '' && Number(bm) > 0) {
+      out.bucketMinMinutes = Number(bm);
+      if (document.getElementById(prefix + 'BucketCv').checked) out.bucketCvChuuha = true;
+    }
+  } else {
+    const bt = document.getElementById(prefix + 'BucketMinutes').value;
+    if (bt !== '') out.bucketMinutes = Number(bt);
+  }
+  return out;
+}
+function onBucketRuleChange(prefix) {
+  const legacy = document.getElementById(prefix + 'BucketRule').value === 'legacy';
+  for (const el of document.querySelectorAll('.' + prefix + '-bucket-legacy')) el.style.display = legacy ? '' : 'none';
+  for (const el of document.querySelectorAll('.' + prefix + '-bucket-time')) el.style.display = legacy ? 'none' : '';
+}
+// Wave 37: bucket rule text of an echo / result costWeights ("桶=300·修理>60分, ≤60分 5/分" or the legacy rule)
+function bucketRuleText(cw) {
+  if (cw && cw.bucketRule === 'time') {
+    const r = cw.repairMinuteCost != null ? `${Math.round(cw.repairMinuteCost * 100) / 100}/分` : '-';
+    return `桶=${esc(cw.bucketCost)}·修理&gt;${esc(cw.bucketMinutes)}分, ≤${esc(cw.bucketMinutes)}分 ${esc(r)}`;
+  }
+  return `桶=${esc(cw.bucketCost)},修=${esc(cw.repairMinuteCost)}/分`; // legacy rule (no bucketRule key)
+}
+const rwText = (w) => RW_UI.map(([k, , zh]) => zh + w[k]).join('/');
+// Wave 37: status-line tag of the bucket rule (+ the server hint when an explicit repair-minute price jumps at the threshold)
+function costRuleStatus(data) {
+  const cw = data && data.costWeights;
+  if (!cw) return '';
+  const rule = data.bucketRule === 'legacy' ? ' · 旧桶规则' : (cw.bucketRule === 'time' ? ` · 桶: 修理>${cw.bucketMinutes}分` : '');
+  return rule + (data.costHint ? ` · ⚠️ ${data.costHint}` : '');
+}
+// --compare-sparkle block of one TOP entry
+function sparkleHtml(sc) {
+  if (!sc) return '';
+  const sg = (x) => ((x ?? 0) >= 0 ? '+' : '');
+  const r = (o, label) => (o ? `${label} ${esc(o.low)}%→${esc(o.high)}% (${sg(o.deltaPct)}${esc(o.deltaPct)}pp${o.ci95Pct != null ? ' ±' + esc(o.ci95Pct) : ''})` : '');
+  const toC = sc.optimizedCond === sc.condLow ? sc.condHigh : sc.condLow;
+  const parts = [r(sc.bossS, 'Boss S'), r(sc.bossFlagKill, '斩杀'), r(sc.retreat, '劝退'),
+    sc.buckets ? `场均桶 ${esc(sc.buckets.low)}→${esc(sc.buckets.high)} (${sg(sc.buckets.delta)}${esc(sc.buckets.delta)})` : '',
+    sc.costPerBossS ? `每S综合 ${esc(sc.costPerBossS.low ?? '-')}→${esc(sc.costPerBossS.high ?? '-')}` : '',
+    // Wave 31: target count + cost per target unit (only with metric targets)
+    ...[['targetNodeWins', '目标节点胜', '次', '每次胜'], ['targetKills', '目标击沉', '艘', '每艘']].map(([k, label, unit, cpl]) => (sc[k]
+      ? `${label} ${esc(sc[k].low)}→${esc(sc[k].high)} ${unit} (${sg(sc[k].delta)}${esc(sc[k].delta)} ±${esc(sc[k].ci95)}) · ${cpl}综合 ${esc(sc[k].costPerLow ?? '-')}→${esc(sc[k].costPerHigh ?? '-')}`
+      : ''))].filter(Boolean);
+  return `<div style="margin-top:6px;font-size:12px;color:var(--accent);">✨ 刷闪对照（同一种子 ${esc(sc.trials)} 场，方案不变，士气 ${esc(sc.optimizedCond)}→${esc(toC)}）: ${parts.join(' · ')}</div>`;
+}
+
+// Wave 28 (Phase C): target KPI (nodeS / kills), per-node table and mean kills
+const KILL_STYPE_ZH = { 1: '海防', 2: '驱逐', 3: '轻巡', 4: '雷巡', 5: '重巡', 6: '航巡', 7: '轻母', 8: '战巡', 9: '战舰', 10: '航战', 11: '正航', 12: '战舰', 13: '潜艇', 14: '潜母', 15: '补给', 16: '水母', 17: '扬陆', 18: '装母' };
+function targetKpiHtml(res) {
+  const tm = res.targetMetrics;
+  if (!tm) return '';
+  const cards = [];
+  if (tm.nodeWins) {
+    const per = Object.entries(tm.nodeWins.byNode || {}).map(([n, x]) => `${esc(n)} ${esc(x)}`).join(' · ');
+    // Wave 52: reach targets (minRank 'reach' = 到达; non-battle nodes such as 7-4 O)
+    const nReach = tm.spec.nodes.filter((t) => t.minRank === 'reach').length;
+    const noun = !nReach ? '胜' : nReach === tm.spec.nodes.length ? '到达' : '胜或到达';
+    cards.push(`<div class="kpi"><div class="k">目标节点${noun} (${esc(tm.spec.nodes.map((t) => t.node + (t.minRank !== 'S' ? ':' + (t.minRank === 'reach' ? '到达' : t.minRank) : '')).join(','))})</div><div class="v v-green">${esc(tm.nodeWins.mean)} 次/出击</div><div class="sub">95% CI ±${esc(tm.nodeWins.ci95)}${per ? ' · ' + per : ''}${costPerSub(tm.nodeWins, '每次' + noun)}</div></div>`);
+  }
+  if (tm.kills) cards.push(`<div class="kpi"><div class="k">目标击沉 (${esc(tm.spec.stypes.map((s) => KILL_STYPE_ZH[s] || s).join('/'))})</div><div class="v v-amber">${esc(tm.kills.mean)} 艘/出击</div><div class="sub">95% CI ±${esc(tm.kills.ci95)} · 道中 ${esc(tm.kills.route)} · Boss ${esc(tm.kills.boss)}${costPerSub(tm.kills, '每艘')}</div></div>`);
+  return `<div class="kpi-row">${cards.join('')}</div>`;
+}
+// Wave 31 (C2b): composite cost per target unit (engine targetMetrics.<x>.costPer / costPerCI95)
+const COST_PER_LABEL = { costPerNodeS: '每次目标胜', costPerKill: '每艘目标击沉', nodeS: '每次目标胜', kills: '每艘目标击沉' };
+const isCostCountObj = (o) => o === 'costPerNodeS' || o === 'costPerKill';
+const fmtCp = (x) => (x == null || !Number.isFinite(x) ? '-' : (Math.abs(x) >= 1000 ? String(Math.round(x)) : x.toFixed(1)));
+function costPerSub(x, label) {
+  if (!x || x.costPer == null) return '';
+  return ` · ${label}综合 ${esc(fmtCp(x.costPer))}${Array.isArray(x.costPerCI95) ? ` [${esc(fmtCp(x.costPerCI95[0]))}–${esc(fmtCp(x.costPerCI95[1]))}]` : ''}`;
+}
+function costPerDiff(metric, d, ci, z) {
+  return `${COST_PER_LABEL[metric] || '每单位'}综合 ${d != null ? (d >= 0 ? '+' : '') + esc(fmtCp(d)) : '-'}${ci != null ? ' ± ' + esc(fmtCp(ci)) : ''} (z=${esc(z ?? '-')})`;
+}
+function nodeStatsHtml(res) {
+  const ns = res.nodeStats;
+  if (!ns || !Object.keys(ns).length) return '';
+  const rows = Object.entries(ns).filter(([, v]) => v.reach >= 0.5).map(([n, v]) => (v.nonBattle
+    ? `<span class="pill">${esc(n)} 到达 ${esc(v.reach)}%（非战斗点）</span>` // Wave 52: non-battle reach target
+    : `<span class="pill">${esc(n)}${v.boss ? '★' : ''} 到达 ${esc(v.reach)}% · S ${esc(v.s)}% · A+ ${esc(v.a)}%</span>`)).join('');
+  const k = res.kills;
+  const killView = (v) => {
+    if (!v) return '';
+    const parts = Object.entries(v.byStype || {}).filter(([st, x]) => x > 0 && ![15, 13, 14, 7, 11, 18].includes(Number(st))).map(([st, x]) => `${esc(KILL_STYPE_ZH[st] || st)}${esc(x)}`);
+    parts.push(`补给${esc(v.AP)}`, `潜艇${esc(v.SS)}`, `空母${esc(v.CV)}`);
+    return parts.join(' ');
+  };
+  const killHtml = k && k.all.total > 0 ? `<div style="margin-top:4px;font-size:12px;color:var(--muted);">场均击沉: 道中 ${killView(k.route)}${k.boss.total > 0 ? ' | Boss ' + killView(k.boss) : ''}</div>` : '';
+  return `<div style="margin-top:6px;font-size:12px;color:var(--muted);">节点 (到达 / S / A+，占出击%)</div><div class="pill-list">${rows}</div>${killHtml}`;
+}
+function onOptObjChange() {
+  const v = document.getElementById('optObj').value;
+  document.getElementById('optMinSWrap').style.display = v === 'costPerS' ? 'flex' : 'none';
+  document.getElementById('optMinRateWrap').style.display = isCostCountObj(v) ? 'flex' : 'none';
+  document.getElementById('optTargetNodesWrap').style.display = v === 'nodeS' || v === 'costPerNodeS' ? 'flex' : 'none';
+  document.getElementById('optTargetStypeWrap').style.display = v === 'kills' || v === 'costPerKill' ? 'flex' : 'none';
+  updateBattleNodesHint();
+}
+function updateBattleNodesHint() {
+  const el = document.getElementById('optBattleNodesHint');
+  if (!el || !Array.isArray(MAPS)) return;
+  const m = MAPS.find((x) => x.id === document.getElementById('optMap').value);
+  el.textContent = m && m.battleNodes ? `战斗点: ${m.battleNodes.join(' ')}${m.reachNodes && m.reachNodes.length ? ' · 非战斗点(计到达): ' + m.reachNodes.join(' ') : ''}${m.sanmaNodes ? ' · 渔点: ' + m.sanmaNodes.map((t) => t.node + '(' + t.minRank + ')').join(' ') : ''}` : '';
+}
+function onSanmaToggle() {
+  const on = document.getElementById('optSanma').checked;
+  document.getElementById('optSanmaWrap').style.display = on ? 'flex' : 'none';
+  const ov = document.getElementById('optObj').value;
+  // Wave 31 (review P3-6): keep the per-cost choice (costPerS / costPerKill -> costPerNodeS)
+  if (on && ov !== 'nodeS' && ov !== 'costPerNodeS') { document.getElementById('optObj').value = (ov === 'costPerS' || ov === 'costPerKill') ? 'costPerNodeS' : 'nodeS'; onOptObjChange(); }
+}
+function phaseCPayload() {
+  const out = {};
+  const obj = document.getElementById('optObj').value;
+  const tn = document.getElementById('optTargetNodes').value.trim();
+  if ((obj === 'nodeS' || obj === 'costPerNodeS') && tn) out.targetNodes = tn;
+  if (obj === 'kills' || obj === 'costPerKill') { out.targetStype = document.getElementById('optTargetStype').value; out.killScope = document.getElementById('optKillScope').value; }
+  if (isCostCountObj(obj) && document.getElementById('optMinRate').value !== '') out.minRate = Number(document.getElementById('optMinRate').value);
+  const ban = document.getElementById('optBanEquip').value.trim();
+  const req = document.getElementById('optRequireEquip').value.trim();
+  if (ban) out.banEquip = ban;
+  if (req) out.requireEquip = req;
+  if (document.getElementById('optSanma').checked) {
+    out.preset = 'sanma';
+    const fg = document.getElementById('optFishGear').value.trim();
+    if (fg) out.fishGear = fg;
+    if (document.getElementById('optAllowDc').checked) out.allowDc = true;
+  }
+  return out;
+}
+
+// Wave 42: 「阵形: 默认复纵 | E:单横(纯潜自动) F:轮型」 = formations the engine actually used on the visited nodes ('' for old results)
+function effFormHtml(res) {
+  const t = res && res.effectiveFormations && res.effectiveFormations.text;
+  return t ? `<div style="margin-top:6px;font-size:12px;color:var(--muted);">阵形: ${esc(t)}</div>` : '';
+}
+
+function renderResultBlock(res, titleHtml, extraHtml = '', plan = null) {
+  const r = res.rates;
+  const ci = res.ci95 || {};
+  const cib = res.ci95Bounds || {};
+  const fmtCi = (k) => (Array.isArray(cib[k]) ? `[${cib[k][0]}–${cib[k][1]}%]` : `±${ci[k] ?? 0}%`);
+  const fs = res.fleetSummary;
+  const air = res.bossAirStates;
+  const airText = res.bossPureSub
+    ? '无航空战 (纯潜艇)'
+    : (air ? `确${air.ASPlus}% / 优${air.AS}% / 均${air.AP}% / 劣${air.AD}% / 丧${air.AI ?? 0}%` : '-');
+  const empList = (res.empiricalCompNodes || []).join(',');
+  const fbList = (res.fallbackCompNodes || []).join(',');
+  // Wave 20: smooth model = [mainly empirical nodes] / [few effective samples -> mainly wiki equal weights]
+  // Wave 33b: maps whose comps carry measured rates (res.compPrior 'rates') shrink towards those rates, not equal weights
+  const rates = res.compPrior === 'rates';
+  const pri = rates ? 'Wiki/KCNav出现率' : 'Wiki等权';
+  const weightText = res.compModel === 'smooth'
+    ? (res.compWeightMode === 'empirical'
+      ? (fbList ? `经验平滑[${empList}] / 主要${rates ? '先验' : '等权'}[${fbList}]` : `经验平滑[${empList}]`)
+      : (fbList ? `${pri}(样本少[${fbList}])` : pri))
+    : (res.compWeightMode === 'empirical'
+      ? (fbList ? `经验HQ权重[${empList}] / 回退${rates ? '先验' : '等权'}[${fbList}]` : `经验HQ权重[${empList}]`)
+      : (fbList ? `${pri}(回退[${fbList}])` : pri));
+  const compNoticeHtml = res.empiricalCompNotice
+    ? `<div style="margin-top:6px;font-size:12px;color:var(--amber);">ℹ️ ${esc(res.empiricalCompNotice)}</div>`
+    : '';
+  // Wave 20: data fingerprint of the empirical comp table actually used (source / battles / cut-off / hash / model)
+  const cd = res.compData;
+  const fmtTs = (ts) => (ts ? new Date(ts).toISOString().slice(0, 16).replace('T', ' ') + 'Z' : '-');
+  const compDataHtml = cd
+    ? `<div style="margin-top:4px;font-size:11.5px;color:var(--muted, #94a3b8);">📊 经验编成数据: ${esc(cd.source)} · ${esc(cd.nBattles)}场 · 截止 ${esc(cd.asOf != null ? fmtTs(cd.asOf) : '实时')}${cd.source === 'seed' && cd.asOf != null && cd.asOf === cd.seedAsOf ? '(种子表)' : ''} · 数据至 ${esc(fmtTs(cd.scannedMaxTs))} · hash ${esc(cd.hash || '-')} · ${esc(cd.model || '')}${res.compDataNotice ? `<br>ℹ️ ${esc(res.compDataNotice)}` : ''}</div>`
+    : '';
+  const cost = res.avgCost || {};
+  const cw = cost.costWeights || { bucketCost: 300, repairMinuteCost: 1.5 };
+  const cwRw = cw.resourceWeights ? `,权=${rwText(cw.resourceWeights)}` : '';
+  const bb = cost.bucketBreakdown;
+  const bbText = bb && bb.rule === 'time'
+    ? ` · 用桶 大破${bb.taiha}+中破${bb.chuuha}+小破${bb.shouhai} · 自然入渠${bb.naturalShips}艘/${bb.naturalMinutes}分(≤${esc(bb.thresholdMinutes)}分) · 用桶省时${bb.bucketedMinutes}分`
+    : bb ? ` · 大破${bb.taiha}+中破${bb.chuuha} · 自然入渠${bb.naturalChuuha}艘(&lt;${esc(bb.thresholdMinutes)}分)` : '';
+  const costCiText = Array.isArray(cost.costPerBossSCI95) ? ` [${cost.costPerBossSCI95[0]}–${cost.costPerBossSCI95[1]}]` : '';
+  const gainText = (cost.resourceGain && cost.resourceGain.totalValue > 0) ? ` · 资源点+${cost.resourceGain.totalValue}(净${cost.netCompositeCost})` : '';
+  const sunkWarn = r.anySunk > 0 ? `<div style="margin-top:6px;font-size:12px;color:var(--red);">⚠️ 轰沉风险: ${r.anySunk}% (场均沉船 ${r.avgSunkShips} 艘)</div>` : '';
+  // Phase L (addendum A5): boss battle not simulated -> rank rates null
+  const unsupHtml = res.unsupportedWarning ? `<div style="margin-top:6px;font-size:12px;color:var(--amber);">⚠️ ${esc(res.unsupportedWarning)}</div>` : '';
+  return `
+    <div class="card">
+      <div class="card-head">
+        <div>${titleHtml}</div>
+        <div style="font-size:12px;color:var(--muted);">制空 <b>${esc(fs.airPower)}</b> · ${esc(fs.speed)} · 33索敌 Cn1=<b>${esc(fs.los.cn1)}</b> / Cn4=<b>${esc(fs.los.cn4)}</b> · Boss制空: ${esc(airText)} · 敌编成: ${esc(weightText)}${res.gaugeLeft != null ? ` · 剩余击沉 <b>${esc(res.gaugeLeft)}</b>` : ''}</div>
+      </div>
+      <div class="kpi-row">
+        <div class="kpi"><div class="k">Boss 到达率</div><div class="v v-blue">${r.bossReach}%</div><div class="sub">95% CI ${fmtCi('bossReach')} · 劝退 ${r.retreat}% / 沟 ${r.offRoute}%</div></div>
+        <div class="kpi"><div class="k">Boss S 胜率</div><div class="v v-green">${fmtRate(r.bossS)}</div><div class="sub">95% CI ${fmtCi('bossS')} · 进Boss后S: ${fmtRate(r.bossSGivenReach)}</div></div>
+        <div class="kpi"><div class="k">Boss A 胜+</div><div class="v v-blue">${fmtRate(r.bossA)}</div><div class="sub">95% CI ${fmtCi('bossA')} · B胜+: ${fmtRate(r.bossB)}</div></div>
+        <div class="kpi"><div class="k">Boss 旗舰斩杀</div><div class="v v-amber">${fmtRate(r.bossFlagKill)}</div><div class="sub">95% CI ${fmtCi('bossFlagKill')} · EO削血/斩杀</div></div>
+        <div class="kpi"><div class="k">场均桶耗 / 综合成本</div><div class="v">${cost.buckets} 🪣</div><div class="sub">油${cost.fuel ?? '-'} 弹${cost.ammo ?? '-'} 钢${cost.steel ?? '-'} 铝${cost.bauxite} · 每S综合 ${cost.costPerBossS ?? '-'}${costCiText}${gainText} (${bucketRuleText(cw)}${esc(cwRw)})${bbText}</div></div>
+      </div>
+      ${res.routeChoices && Object.keys(res.routeChoices).length ? `<div style="margin-top:6px;font-size:12px;">🧭 能動分岐(选路): <b>${esc(routeChoicesText(res.routeChoices))}</b></div>` : ''}${targetKpiHtml(res)}${nodeStatsHtml(res)}
+      ${compNoticeHtml}${compDataHtml}${sunkWarn}${unsupHtml}${res.formationNotice ? `<div style="margin-top:6px;font-size:12px;color:var(--amber);">⚠️ 阵形提示: ${esc(res.formationNotice)}</div>` : ''}${specialAttackHtml(res, plan)}${lbasResultHtml(res.lbas)}
+      <div class="grid-2">
+        <div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">各舰大破率 (劝退元凶定位)</div>
+          ${fs.ships.map((s) => `
+            <div style="margin-bottom:6px;font-size:12px;">
+              <div style="display:flex;justify-content:space-between;"><span>${esc(s.slot)}. ${esc(s.name)} Lv${esc(s.lv)}</span><span style="color:${s.taihaRate >= 25 ? 'var(--red)' : s.taihaRate >= 12 ? 'var(--amber)' : 'var(--green)'}">${s.taihaRate}%</span></div>
+              <div class="bar-wrap"><div class="bar-fill" style="width:${Math.min(100, s.taihaRate)}%;background:${s.taihaRate >= 25 ? 'var(--red)' : s.taihaRate >= 12 ? 'var(--amber)' : 'var(--green)'};"></div></div>
+            </div>
+          `).join('')}
+        </div>
+        <div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">劝退点分布</div>
+          <div class="pill-list">
+            ${res.retreatByNode.length ? res.retreatByNode.map((x) => `<span class="pill" style="border-color:rgba(248,113,113,0.4);color:#fca5a5;">${esc(x.node)}点: ${esc(x.rate)}%</span>`).join('') : '<span class="pill" style="color:var(--green);">无劝退</span>'}
+          </div>
+          <div style="font-size:12px;color:var(--muted);margin:10px 0 4px;">主要路线分布 (${res.trials}场)</div>
+          <div class="pill-list">
+            ${res.topPaths.map((p) => `<span class="pill">${esc(p.path)} <b>${esc(p.rate)}%</b></span>`).join('')}
+          </div>
+        </div>
+      </div>
+      ${extraHtml}
+    </div>`;
+}
+
+async function runCustomSim() {
+  const btn = document.getElementById('btnSim');
+  const st = document.getElementById('simStatus');
+  btn.disabled = true;
+  st.textContent = '模拟计算中...';
+  try {
+    const fleet = CUSTOM_FLEET.filter((x) => x.rosterId > 0).map((x) => ({
+      rosterId: x.rosterId,
+      equips: x.equips || [],
+      exEquip: x.exEquip !== undefined ? x.exEquip : undefined,
+    }));
+    const payload = {
+      mapId: document.getElementById('simMap').value,
+      fleet,
+      hqLevel: document.getElementById('simHq').value || undefined,
+      gaugePhase: document.getElementById('simPhase').value || 'pre',
+      ...gaugeLeftField('sim'), // Wave 33d
+      assumeHqSub: document.getElementById('simAssumeHqSub').checked,
+      bucketCost: document.getElementById('simBucketCost').value !== '' ? Number(document.getElementById('simBucketCost').value) : undefined,
+      repairMinuteCost: document.getElementById('simRepairMinCost').value !== '' ? Number(document.getElementById('simRepairMinCost').value) : undefined,
+      formation: Number(document.getElementById('simForm').value),
+      bossFormation: Number(document.getElementById('simBossForm').value),
+      trials: Number(document.getElementById('simTrials').value),
+      condOverride: document.getElementById('simCond').value,
+      seed: document.getElementById('simSeed').value !== '' ? Number(document.getElementById('simSeed').value) : undefined,
+      nightOnBoss: document.getElementById('simNight').checked,
+      fullHpStart: document.getElementById('simFullHp').checked,
+      noEmpirical: document.getElementById('simNoEmpirical').checked,
+      compAsOf: document.getElementById('simCompAsOf').value.trim() || undefined,
+      ...costPayload('sim'),
+    };
+    if (CUSTOM_NODE_FORMATIONS && Object.keys(CUSTOM_NODE_FORMATIONS).length) {
+      payload.nodeFormations = CUSTOM_NODE_FORMATIONS;
+    }
+    const simRc = collectRouteChoices('sim');
+    if (simRc) payload.routeChoices = simRc;
+    const simLbas = lbasPayload('sim'); // Phase L
+    if (simLbas) payload.lbas = simLbas;
+    const res = await fetch('/api/sim', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+    const qSimInfo = (data.queueWaitMs >= 200) ? ` · 排队 ${(data.queueWaitMs / 1000).toFixed(2)}s / 总耗时 ${((data.totalElapsedMs ?? data.elapsedMs) / 1000).toFixed(2)}s` : '';
+    const cmSim = (data.costModel && data.costModel.auto ? ` · 权重 ${rwText(data.costModel.resourceWeights)}(自动)` : '') + costRuleStatus(data);
+    st.textContent = `完成 (${data.elapsedMs}ms${qSimInfo})${cmSim}${data.gaugeLeft != null ? ` · phase=${data.gaugePhase}${gaugeLeftText(data)}` : ''}`;
+    document.getElementById('simResult').innerHTML = mapWarnHtml(data.mapWarnings) + lbasRequestHtml(data) + renderResultBlock(
+      data.result,
+      `<span class="rank-tag">${esc(data.result.mapId)} 自定义模拟结果</span>${glCardTag(data.result)}`,
+      effFormHtml(data.result) // Wave 42
+    );
+  } catch (e) {
+    st.textContent = '错误: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+let LAST_OPT_TOP = [];
+let LAST_OPT_PARETO = null;
+let LAST_OPT_MAP = '';
+async function runOptimize() {
+  const btn = document.getElementById('btnOpt');
+  const st = document.getElementById('optStatus');
+  btn.disabled = true;
+  st.textContent = '正在搜索阵容、配装与阵型组合...';
+  try {
+    const mode = document.getElementById('optMode').value;
+    const flagVal = document.getElementById('optFlag').value;
+    const incVal = document.getElementById('optInclude').value;
+    // Wave 26: fixed roster / exclusion / task constraints
+    const splitList = (v) => (v || '').split(/[,，]+/).map((x) => x.trim()).filter(Boolean);
+    const fixSel = document.getElementById('optFixFleet').value;
+    const phaseA = {};
+    if (/^[1-4]$/.test(fixSel)) phaseA.fixFleet = Number(fixSel);
+    else if (fixSel === 'names') phaseA.fixedShipNames = splitList(document.getElementById('optFixedNames').value);
+    else if (fixSel === 'custom') {
+      // only set by the 「固定此阵容去寻优」 button on the custom tab; never send an empty roster
+      if (!OPT_FIXED_ROSTER_IDS.length) {
+        st.textContent = '请先在「自定义配队模拟」页编好舰队并点击「固定此阵容去寻优」，或改选第N舰队 / 指定舰名。';
+        return;
+      }
+      phaseA.fixedRosterIds = OPT_FIXED_ROSTER_IDS.slice();
+    }
+    if (fixSel && document.getElementById('optLockOrder').checked) phaseA.lockOrder = true;
+    const exVal = splitList(document.getElementById('optExclude').value);
+    if (exVal.length) phaseA.exclude = exVal;
+    const minShipsV = document.getElementById('optMinShips').value;
+    const maxShipsV = document.getElementById('optMaxShips').value;
+    if (minShipsV !== '') phaseA.minShips = Number(minShipsV);
+    if (maxShipsV !== '') phaseA.maxShips = Number(maxShipsV);
+    const rsV = document.getElementById('optRequireStype').value.trim();
+    if (rsV) phaseA.requireStype = rsV;
+    const rgV = document.getElementById('optRequireGroups').value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    if (rgV.length) phaseA.requireGroups = rgV;
+    const rfV = splitList(document.getElementById('optRequireFlagShip').value);
+    if (rfV.length) phaseA.requireFlagShip = rfV;
+    st.textContent = mode === 'global' ? '全局寻优中（全舰种路由普查 + 局部邻域微调 + 独立精测）...' : '正在搜索预设模板与配装...';
+    const res = await fetch('/api/optimize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode,
+        mapId: document.getElementById('optMap').value,
+        hqLevel: document.getElementById('optHq').value || undefined,
+        gaugePhase: document.getElementById('optPhase').value || 'pre',
+        ...gaugeLeftField('opt'), // Wave 33d
+        assumeHqSub: document.getElementById('optAssumeHqSub').checked,
+        bucketCost: document.getElementById('optBucketCost').value !== '' ? Number(document.getElementById('optBucketCost').value) : undefined,
+        repairMinuteCost: document.getElementById('optRepairMinCost').value !== '' ? Number(document.getElementById('optRepairMinCost').value) : undefined,
+        objective: document.getElementById('optObj').value,
+        // Wave 31: minS only for the non-count objectives (costPerNodeS / costPerKill use minRate; the server rejects minS there)
+        minS: isCostCountObj(document.getElementById('optObj').value) ? undefined : Number(document.getElementById('optMinS').value || 80),
+        routeChoices: collectRouteChoices('opt'),
+        flagshipCodes: flagVal ? flagVal.split(',') : [],
+        mustInclude: (incVal && !fixSel) ? incVal.split(/[,，\s]+/).filter(Boolean) : [],
+        onlyHealthy: document.getElementById('optHealthy').checked,
+        includeExpedition: document.getElementById('optIncludeExp').checked,
+        includeDock: document.getElementById('optIncludeDock').checked,
+        minLv: document.getElementById('optMinLv').value !== '' ? Number(document.getElementById('optMinLv').value) : 10,
+        budgetMs: document.getElementById('optBudget').value !== '' ? Math.round(Number(document.getElementById('optBudget').value) * 1000) : 6500,
+        useSnapshotCond: document.getElementById('optCond').value === 'snapshot',
+        condOverride: document.getElementById('optCond').value === 'snapshot' ? 'snapshot' : Number(document.getElementById('optCond').value || 49),
+        seed: document.getElementById('optSeed').value !== '' ? Number(document.getElementById('optSeed').value) : undefined,
+        allowVanguard: document.getElementById('optVanguard').checked,
+        allowDamcon: document.getElementById('optDamcon').checked,
+        keepExSlot: document.getElementById('optKeepEx').checked,
+        noEmpirical: document.getElementById('optNoEmpirical').checked,
+        compAsOf: document.getElementById('optCompAsOf').value.trim() || undefined,
+        finalTrials: Number(document.getElementById('optTrials').value),
+        ...phaseA,
+        ...costPayload('opt'),
+        ...(document.getElementById('optCompareSparkle').checked ? { compareSparkle: true } : {}),
+        ...(document.getElementById('optPareto').checked ? { pareto: true } : {}),
+        ...phaseCPayload(),
+        ...(lbasPayload('opt') ? { lbas: lbasPayload('opt') } : {}),
+      }),
+    });
+    const data = await res.json();
+    if (data.error) {
+      // Wave 26: 422 NO_FEASIBLE_FLEET carries details.reasons -> list them
+      const reasons = data.details && Array.isArray(data.details.reasons) ? data.details.reasons : [];
+      document.getElementById('optResults').innerHTML = reasons.length
+        ? `<div class="panel" style="border-color:rgba(248,113,113,0.65);background:rgba(248,113,113,0.10);color:#fca5a5;padding:10px 14px;font-size:13px;">⛔ ${esc(data.error)}<ul style="margin:6px 0 0 18px;">${reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul></div>`
+        : '';
+      throw new Error(data.error);
+    }
+    LAST_OPT_TOP = data.top || [];
+    LAST_OPT_PARETO = data.paretoAlt || null;
+    LAST_OPT_MAP = data.mapId || document.getElementById('optMap').value || '';
+    const statInfo = data.stats ? ` · 普查 ${data.stats.rawSkeletons}${data.stats.truncatedSkeletons ? '(已截断)' : ''} 骨架 / 评估 ${data.stats.evaluatedConfigs} 方案 / ${data.stats.totalSimSorties.toLocaleString()} 场` : '';
+    const condInfo = data.condUsed === 'snapshot' ? '快照士气' : `士气=${data.condUsed ?? 49}`;
+    const weightInfo = (data.compWeightMode === 'empirical' ? '经验编成权重' : (data.compPrior === 'rates' ? 'Wiki/KCNav出现率' : 'Wiki等权'))
+      + (data.compData ? ` · 数据 ${data.compData.source}/${data.compData.nBattles}场${data.compData.asOf != null ? '/截止 ' + new Date(data.compData.asOf).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : ''}` : '');
+    const queueInfo = (data.queueWaitMs >= 200)
+      ? `（计算 ${(data.elapsedMs / 1000).toFixed(2)}s + 排队 ${(data.queueWaitMs / 1000).toFixed(2)}s，总耗时 ${((data.totalElapsedMs ?? data.elapsedMs) / 1000).toFixed(2)}s）`
+      : ` ${(data.elapsedMs / 1000).toFixed(2)}s`;
+    const cmInfo = (data.costModel && (data.costModel.auto || !data.costModel.resourceWeightsDefault) ? ` · 权重 ${rwText(data.costModel.resourceWeights)}${data.costModel.auto ? '(自动)' : ''}` : '') + costRuleStatus(data);
+    st.textContent = `完成! 耗时${queueInfo} (Lv${data.hqLevel}, phase=${data.gaugePhase || 'pre'}${gaugeLeftText(data)}, ${condInfo}, ${weightInfo}${statInfo}${cmInfo})`;
+    const ignoredHtml = (Array.isArray(data.ignoredOptions) && data.ignoredOptions.length)
+      ? `<div class="panel" style="border-color:rgba(56,189,248,0.45);color:var(--accent);padding:8px 14px;font-size:12.5px;">ℹ️ 快速预设模板模式忽略了仅全局模式生效的参数: ${esc(data.ignoredOptions.join(', '))}</div>`
+      : '';
+    if (!LAST_OPT_TOP.length) {
+      document.getElementById('optResults').innerHTML = '<div class="panel">没有找到满足当前约束条件的阵容，请放宽限制条件重试。</div>' + ignoredHtml;
+      return;
+    }
+    // Wave 36: human-readable stage names (server truncatedStageNames), raw tags as fallback
+    const truncStageText = (data.truncatedStageNames || data.stats?.truncatedStages || []).join('、') || '-';
+    const incompleteBanner = data.searchIncomplete
+      ? `<div class="panel" style="border-color:rgba(248,113,113,0.65);background:rgba(248,113,113,0.10);color:#fca5a5;padding:10px 14px;font-size:13px;">⛔ <b>搜索未完成：</b>路线普查阶段被墙钟截断（截断阶段: ${esc(truncStageText)}），以下 TOP 可能遗漏更优编成，请稍后重试或增大搜索强度。</div>`
+      : '';
+    const truncBanner = data.severelyTruncated
+      ? `<div class="panel" style="border-color:rgba(248,113,113,0.65);background:rgba(248,113,113,0.10);color:#fca5a5;padding:10px 14px;font-size:13px;">⚠️ <b>严重截断提示：</b>受总墙钟配额限制（含排队 ${((data.queueWaitMs || 0) / 1000).toFixed(1)}s），最终独立复验被压缩至 <b>${data.stats?.effectiveFinalTrials ?? '?'}</b> 场（截断阶段: ${esc(truncStageText)}），TOP 方案间排序差异不可靠。建议错峰并发或在机器空闲时重新运行。</div>`
+      : (data.truncatedByWallClock && data.truncationMild
+        // Wave 36: only an optional search was cut (main search + final re-check complete) -> mild note
+        ? `<div class="panel" style="border-color:rgba(148,163,184,0.45);background:rgba(148,163,184,0.08);padding:10px 14px;font-size:13px;">ℹ️ 提示：可选附加对比因时间预算未完整执行（${esc(truncStageText)}），不影响 TOP 方案与最终复验；可在机器空闲时重试以补全。</div>`
+        : (data.truncatedByWallClock
+          ? `<div class="panel" style="border-color:rgba(251,191,36,0.55);background:rgba(251,191,36,0.08);color:var(--amber);padding:10px 14px;font-size:13px;">⚠️ 提示：本次全局寻优触及时间预算上限并提前收敛（实际复验 ${data.stats?.effectiveFinalTrials ?? '?'} 场，截断阶段: ${esc(truncStageText)}），结果依赖机器负载；如需完整精搜可增大搜索强度、错峰并发或在机器空闲时重试（命令行可用 --max-wall 0 取消墙钟上限）。</div>`
+          : ''));
+    // Wave 36: template baseline lowered / skipped by the clock (affects search starting points and vsBaseline)
+    const tplCutBanner = data.templateBaselineNotice
+      ? `<div class="panel" style="border-color:rgba(251,191,36,0.55);background:rgba(251,191,36,0.08);color:var(--amber);padding:10px 14px;font-size:13px;">⚠️ ${esc(data.templateBaselineNotice)}</div>`
+      : '';
+    const fr = data.fixedRoster;
+    const tc = data.taskConstraints;
+    const cur = fr && fr.current;
+    const presetBanner = data.preset
+      ? `<div class="panel" style="border-color:rgba(56,189,248,0.45);padding:8px 14px;font-size:12.5px;">🐟 预设 ${esc(data.preset.name)}:${esc(data.preset.year)}${data.preset.nodes ? ' 渔点 ' + esc(data.preset.nodes.map((t) => t.node + '(' + t.minRank + ')').join(' ')) : ''}${(data.preset.notes || []).map((n) => `<div style="color:var(--muted);">ℹ️ ${esc(n)}</div>`).join('')}<div style="color:var(--muted);">${esc(data.preset.info || '')}</div></div>`
+      : '';
+    const phaseABanner = (fr || tc)
+      ? `<div class="panel" style="border-color:rgba(56,189,248,0.45);padding:8px 14px;font-size:12.5px;">${fr ? `<div>固定阵容（${fr.source === 'fleet' ? '第' + esc(fr.fleetNo) + '舰队' : (fr.source === 'rosterIds' ? '自定义配队' : '指定舰名')}${fr.lockOrder ? '，锁定站位' : ''}）：只寻优配装/格位/${fr.lockOrder ? '' : '站位/'}阵型</div>` : ''}${cur ? (cur.kind === 'costCount' ? `<div style="color:${(cur.top1DeltaCostPer ?? 0) <= 0 ? 'var(--green)' : 'var(--amber)'};">相对当前配装: 成本 <b>${esc(fmtCp(cur.costPer))} → ${esc(fmtCp(cur.top1CostPer))}</b> (${cur.top1DeltaCostPer != null ? (cur.top1DeltaCostPer >= 0 ? '+' : '') + esc(fmtCp(cur.top1DeltaCostPer)) : '-'}${cur.ci95CostPer != null ? ' ± ' + esc(fmtCp(cur.ci95CostPer)) : ''}, z=${esc(cur.costPerZ ?? '-')}) · 计数 ${cur.top1Delta >= 0 ? '+' : ''}${esc(cur.top1Delta)} ± ${esc(cur.ci95)} (配对 z=${esc(cur.z)}) · 当前配装 ${esc(cur.metric)} ${esc(cur.value)}/出击${cur.notice ? ' · ' + esc(cur.notice) : ''}</div>` : cur.kind === 'count' ? `<div style="color:${cur.top1Delta >= 0 ? 'var(--green)' : 'var(--amber)'};">相对当前配装: <b>${cur.top1Delta >= 0 ? '+' : ''}${esc(cur.top1Delta)} ± ${esc(cur.ci95)}</b> (95%CI, 配对 z=${esc(cur.z)}) · 当前配装 ${esc(cur.metric)} ${esc(cur.value)}/出击${cur.notice ? ' · ' + esc(cur.notice) : ''}</div>` : `<div style="color:${cur.top1DeltaPct >= 0 ? 'var(--green)' : 'var(--amber)'};">相对当前配装: <b>${cur.top1DeltaPct >= 0 ? '+' : ''}${esc(cur.top1DeltaPct)}% ± ${esc(cur.ci95Pct)}%</b> (95%CI, 配对 z=${esc(cur.z)}) · 当前配装 ${esc(cur.metric)} ${esc(cur.rates[cur.metric])}%${cur.notice ? ' · ' + esc(cur.notice) : ''}</div>`) : ''}${fr && fr.exemptions && fr.exemptions.length ? `<div style="color:var(--amber);">${fr.exemptions.map(esc).join(' | ')}</div>` : ''}${tc ? `<div>任务约束: ${esc(tc.text)}${tc.dpFallback ? '（约束状态过多，已回退为逐个过滤）' : ''}${(tc.warnings || []).length ? ' · ' + tc.warnings.map(esc).join(' | ') : ''}</div>` : ''}</div>`
+      : '';
+    document.getElementById('optResults').innerHTML = incompleteBanner + truncBanner + tplCutBanner + ignoredHtml + presetBanner + phaseABanner + mapWarnHtml(data.mapWarnings) + lbasRequestHtml(data) + LAST_OPT_TOP.map((item, idx) => {
+      const vb = item.vsBaseline;
+      // costPerS (Wave 19 P2-25): vsTop1 delta/CI/z describe cost per S (z > 0 = cheaper); S-rate diff is deltaSPct/ci95SPct
+      const vt = item.vsTop1;
+      const vtDiff = vt ? (vt.metric === 'costPerS'
+        ? `每S ${vt.deltaCostPerS != null ? (vt.deltaCostPerS >= 0 ? '+' : '') + vt.deltaCostPerS : '-'} ± ${vt.ci95CostPerS ?? '-'} 95%CI, z=${vt.z ?? '-'} · S率 ${(vt.deltaSPct ?? 0) >= 0 ? '+' : ''}${vt.deltaSPct}% ± ${vt.ci95SPct}%`
+        : vt.kind === 'costCount' // Wave 31: cost per target unit (z > 0 = cheaper than #1)
+          ? `${costPerDiff(vt.metric, vt.deltaCostPer, vt.ci95CostPer, vt.z)} · 计数 ${vt.delta >= 0 ? '+' : ''}${vt.delta} ± ${vt.ci95} (z=${vt.zCount ?? '-'})`
+        : vt.kind === 'count'
+          ? `${vt.delta >= 0 ? '+' : ''}${vt.delta} ${vt.metric === 'kills' ? '艘' : '次'} ± ${vt.ci95} 95%CI, z=${vt.z}`
+          : `${vt.deltaPct >= 0 ? '+' : ''}${vt.deltaPct}% ± ${vt.ci95Pct}% 95%CI, z=${vt.z}`) : '';
+      // Wave 31 (review P3-5b): cost-count, neither tied nor better -> informational line with both numbers
+      const tiedHtml = (vt && vt.kind === 'costCount' && !vt.tied && !vt.better) ? `<div style="margin-top:6px;font-size:12px;color:var(--muted);">ℹ️ 与 #1 对比 (${esc(vtDiff)})${vt.feasible === false ? '（低于最低目标速率）' : ''}</div>` : (vt && vt.tied) ? `<div style="margin-top:6px;font-size:12px;color:var(--accent);">≈ 与 #1 统计上无显著差异 (${esc(vtDiff)})，可按铝耗/桶耗/练度自选</div>` : ((vt && vt.better) ? `<div style="margin-top:6px;font-size:12px;color:var(--amber);">⬆️ 独立复验中显著优于 #1 (${esc(vtDiff)})：排名沿用排序样本以避免赢家诅咒，实际可能比 #1 更好，可考虑选用</div>` : '');
+      const vbHtml = vb
+        ? (vb.kind === 'costCount'
+          ? `<div style="margin-top:8px;font-size:12px;color:${(vb.deltaCostPer ?? 0) <= 0 ? 'var(--green)' : 'var(--amber)'};">📊 相对模板基线成本 (${esc(vb.baselineLabel)}, ${esc(COST_PER_LABEL[vb.metric] || '')}=${esc(fmtCp(vb.baselineCostPer))}): <b>${costPerDiff(vb.metric, vb.deltaCostPer, vb.ci95CostPer, vb.z)}</b> · 单次节省 ${vb.sortieCostSaving >= 0 ? '+' : ''}${esc(vb.sortieCostSaving)} ± ${esc(vb.sortieCostCi95)} (配对 z=${esc(vb.sortieCostZ)}) · 计数 ${vb.delta >= 0 ? '+' : ''}${esc(vb.delta)} ± ${esc(vb.ci95)} (基线 ${esc(vb.baselineValue)}/出击, z=${esc(vb.zCount ?? '-')}) · Boss S率 ${(vb.deltaSPct ?? 0) >= 0 ? '+' : ''}${esc(vb.deltaSPct)}%</div>`
+          : vb.kind === 'count'
+          ? `<div style="margin-top:8px;font-size:12px;color:${vb.delta >= 0 ? 'var(--green)' : 'var(--amber)'};">📊 相对模板基线 (${esc(vb.baselineLabel)}, ${esc(vb.baselineValue)} ${vb.metric === 'kills' ? '艘' : '次'}/出击): <b>${vb.delta >= 0 ? '+' : ''}${esc(vb.delta)} ± ${esc(vb.ci95)}</b> (95%CI, 配对 z=${esc(vb.z)}) · Boss S率 ${(vb.deltaSPct ?? 0) >= 0 ? '+' : ''}${esc(vb.deltaSPct)}%</div>`
+          : vb.metric === 'costPerS'
+          ? (() => {
+            const sv = vb.sortieCostSaving != null ? vb.sortieCostSaving : (vb.sortieCostDelta != null ? -vb.sortieCostDelta : null);
+            const svStr = sv != null ? `${sv >= 0 ? '+' : ''}${sv} ± ${vb.sortieCostCi95}` : '-';
+            const zStr = vb.sortieCostZ != null ? `${vb.sortieCostZ >= 0 ? '+' : ''}${vb.sortieCostZ}` : '-';
+            return `<div style="margin-top:8px;font-size:12px;color:${(vb.deltaCostPerS ?? 0) <= 0 ? 'var(--green)' : 'var(--amber)'};">📊 相对模板基线成本 (${esc(vb.baselineLabel)}, 每S=${esc(vb.baselineCostPerS ?? '-')}): 每S <b>${vb.deltaCostPerS != null ? (vb.deltaCostPerS >= 0 ? '+' : '') + vb.deltaCostPerS : '-'}</b>${vb.ci95CostPerS != null ? ' ± ' + esc(vb.ci95CostPerS) : ''} (z=${esc(vb.z ?? '-')}) · 单次节省 ${svStr} (配对 z=${zStr}) · S率 ${(vb.deltaSPct ?? 0) >= 0 ? '+' : ''}${esc(vb.deltaSPct)}% ± ${esc(vb.ci95SPct)}%</div>`;
+          })()
+          : `<div style="margin-top:8px;font-size:12px;color:${vb.deltaPct >= 0 ? 'var(--green)' : 'var(--amber)'};">📊 相对模板基线 (${esc(vb.baselineLabel)}, ${esc(vb.baselineRate)}%): <b>${vb.deltaPct >= 0 ? '+' : ''}${vb.deltaPct}% ± ${vb.ci95Pct}%</b> (95%CI, 配对 z=${vb.z})</div>`)
+        : '';
+      // audit18 P3-3: entries rebuilt from the third-seed tie-break sample after a Pass B reversal
+      const tb = item.reorderedByTiebreak;
+      const tbHtml = item.reportedFromTiebreak
+        ? `<div style="margin-top:6px;font-size:12px;color:var(--accent);">🔁 已按加赛样本重排：${tb && tb.kind === 'bossSTieBreak'
+          ? `原 #${esc(tb.challengerRank)} 的 A胜与原 #1 持平（非劣），S胜在独立复验中显著更高；加赛（第三种子 ${esc(tb.tiebreakTrials)} 场）S胜 ${esc(tb.bossS.top1)}% → ${esc(tb.bossS.challenger)}%，A胜 Δ=${tb.deltaPct >= 0 ? '+' : ''}${esc(tb.deltaPct)}% ± ${esc(tb.ci95Pct)}% 后升为 #1`
+          : tb
+          ? `原 #${esc(tb.challengerRank)} 在独立复验中显著领先原 #1，加赛（第三种子 ${esc(tb.tiebreakTrials)} 场）Δ=${tb.kind === 'costCount' ? `${costPerDiff(tb.metric, tb.deltaCostPer, tb.ci95CostPer, tb.costPerZ)} · 计数 ${tb.delta >= 0 ? '+' : ''}${esc(tb.delta)} ± ${esc(tb.ci95)} (目标数 z=${esc(tb.zCount ?? '-')})` : `${tb.kind === 'count' ? `${tb.delta >= 0 ? '+' : ''}${esc(tb.delta)} ± ${esc(tb.ci95)}` : `${tb.deltaPct >= 0 ? '+' : ''}${esc(tb.deltaPct)}% ± ${esc(tb.ci95Pct)}%`} (z=${esc(tb.z)})`} 后升为 #1`
+          : '本方案为被加赛胜者取代的原 #1'}，数值来自加赛样本</div>`
+        : '';
+      const movesHtml = (item.moves && item.moves.length) ? `<div style="margin-top:6px;font-size:12px;color:var(--accent);">🔧 局部微调: ${item.moves.map((m) => `<span class="eq-chip">${esc(m)}</span>`).join('')}</div>` : '';
+      const warnHtml = (item.warnings && item.warnings.length) ? `<div style="margin-top:6px;font-size:12px;color:var(--amber);">⚠️ ${esc(item.warnings.join(' | '))}</div>` : '';
+      const nfText = Object.entries(item.nodeFormations || {}).filter(([, f]) => f && f !== item.formation).map(([n, f]) => `${esc(n)}:${esc(FORM_NAMES[f] || f)}`).join(' ');
+      // Wave 42: server text of the formations actually fought on the visited nodes (pure-sub auto 单横 etc.); old results: requested ones
+      const formHtml = effFormHtml(item.result) || (item.formation != null ? `<div style="margin-top:6px;font-size:12px;color:var(--muted);">阵形: 默认${esc(FORM_NAMES[item.formation] || item.formation)}${nfText ? ' | ' + nfText : ''}</div>` : '');
+      // Wave 40: same-fleet variants folded into this entry (server-built text: count + metric range on the ranking sample)
+      const variantsHtml = item.variants ? `<div style="margin-top:6px;font-size:12px;color:var(--muted);">🔀 ${esc(item.variants.text)}</div>` : '';
+      const shipTable = `
+        ${formHtml}${variantsHtml}${tbHtml}${tiedHtml}${vbHtml}${sparkleHtml(item.sparkleCompare)}${movesHtml}${warnHtml}${optItemLbasHtml(item.lbas)}
+        <table class="ship-table">
+          <thead><tr><th>位次</th><th>舰娘</th><th>装备配置</th></tr></thead>
+          <tbody>
+            ${item.ships.map((s) => `
+              <tr>
+                <td>${s.slot === 1 ? '★旗舰' : esc(s.slot)}</td>
+                <td><b>${esc(s.name)}</b> <span style="color:var(--muted)">(${esc(s.typeName)} Lv${esc(s.lv)})</span>${s.inExpedition ? ' <span class="eq-chip" style="border-color:var(--amber);color:var(--amber);">远征中</span>' : ''}${s.inDock ? ' <span class="eq-chip" style="border-color:var(--amber);color:var(--amber);">入渠中</span>' : ''}</td>
+                <td>${s.equips.map((e) => `<span class="eq-chip">${esc(e)}</span>`).join('')}${s.exEquip ? `<span class="eq-chip" style="border-color:var(--green);color:var(--green);">${s.exEquipAdded ? '增设新增: ' : '增设: '}${esc(s.exEquip)}</span>` : ''}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>${item.auxNote ? `<div style="margin-top:6px;font-size:12px;color:var(--muted);">🔧 ${esc(item.auxNote)}</div>` : ''}
+        <div style="margin-top:10px;display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+          <button class="btn-sec" onclick="pushOptToPoi(${idx}, this, false)" title="写入 poi/brainoff/plan.json，替换当前方案并开启游戏内筛选与阵型提示">推送到 POI</button>
+          <button class="btn-sec" onclick="pushOptToPoi(${idx}, this, true)" title="追加到 POI 多套方案集，可在插件顶部下拉切换">+ 追加方案</button>
+          <button class="btn-sec" onclick="loadOptIntoCustom(${idx})">📥 载入到自定义模拟微调</button>
+        </div>`;
+      return renderResultBlock(
+        item.result,
+        `<span class="rank-tag">#${idx + 1}</span> <b style="margin-left:6px;font-size:14px;">${esc(item.label)}</b> <span style="font-size:12px;color:var(--muted);margin-left:6px;">${esc(item.profName || '')}</span>${glCardTag(item.result)}`,
+        shipTable,
+        item.specialAttack || null
+      );
+    }).join('') + paretoHtml(data) + (data.finalTrialsReduced ? `<div class="panel" style="border-color:rgba(251,191,36,0.55);background:rgba(251,191,36,0.08);color:var(--amber);padding:8px 14px;font-size:12.5px;">⚠️ ${esc(data.finalTrialsReduced.notice || '最终复验场次因剩余时间不足被压缩')}</div>` : '') + ((data.sparkleCompareSkipped || data.templateStats?.sparkleCompareSkipped) ? `<div class="panel" style="color:var(--amber);padding:8px 14px;font-size:12.5px;">⚠️ 刷闪对照已跳过：${esc(data.sparkleCompareSkipped || data.templateStats.sparkleCompareSkipped)}</div>` : '');
+  } catch (e) {
+    st.textContent = '错误: ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// Wave 27 --pareto card (global mode)
+function paretoHtml(data) {
+  const pa = data.paretoAlt;
+  if (!pa) return '';
+  if (pa.kind === 'count') return paretoCountHtml(pa, data.objective);
+  if (pa.sameAsTop1) return `<div class="panel" style="padding:8px 14px;font-size:12.5px;">💰 省资备选: #1 已是 S 率 ${esc(pa.gapPct)}pp 以内每S综合成本最低的方案</div>`;
+  if (pa.skipped) return `<div class="panel" style="padding:8px 14px;font-size:12.5px;color:var(--muted);">ℹ️ 省资备选已跳过: ${esc(pa.skipped)}</div>`;
+  const sg = (x) => ((x ?? 0) >= 0 ? '+' : '');
+  if (!pa.cheaper) {
+    return `<div class="panel" style="padding:8px 14px;font-size:12.5px;color:var(--amber);">⚠️ 省资备选：排序样本中最省的方案（${esc(pa.label)}）在复核样本上并不更省（每S ${pa.deltaCostPerS != null ? sg(pa.deltaCostPerS) + esc(pa.deltaCostPerS) : '-'}${pa.ci95CostPerS != null ? ' ± ' + esc(pa.ci95CostPerS) : ''}），可能是排序样本的偶然，本次不推荐省资备选</div>`;
+  }
+  const head = `💰 省资备选（S 率不低于 #1 −${esc(pa.gapPct)}pp、每S综合成本最低；复验与 #1 同种子 ${esc(pa.trials)} 场）: S率 ${sg(pa.deltaSPct)}${esc(pa.deltaSPct)}% ± ${esc(pa.ci95SPct)}% (z=${esc(pa.zS)}) · 每S综合 ${pa.deltaCostPerS != null ? sg(pa.deltaCostPerS) + esc(pa.deltaCostPerS) : '-'}${pa.ci95CostPerS != null ? ' ± ' + esc(pa.ci95CostPerS) : ''} (z=${esc(pa.costPerSZ ?? '-')}) · 场均桶 ${sg(pa.deltaBuckets)}${esc(pa.deltaBuckets)}${pa.cheaperSignificant ? '' : ' · 复验中节省不显著'}${pa.withinGap ? '' : ' · ⚠️ 复验中超出门槛，仅供参考'}${pa.selectionNote ? ' · ℹ️ ' + esc(pa.selectionNote) : ''}${pa.variantOfRank ? ` · ℹ️ 即 #${esc(pa.variantOfRank)} 的同阵容变体` : ''}`;
+  const ships = `<table class="ship-table"><thead><tr><th>位次</th><th>舰娘</th><th>装备配置</th></tr></thead><tbody>${pa.ships.map((s) => `<tr><td>${s.slot === 1 ? '★旗舰' : esc(s.slot)}</td><td><b>${esc(s.name)}</b> <span style="color:var(--muted)">(${esc(s.typeName)} Lv${esc(s.lv)})</span></td><td>${s.equips.map((e) => `<span class="eq-chip">${esc(e)}</span>`).join('')}${s.exEquip ? `<span class="eq-chip" style="border-color:var(--green);color:var(--green);">增设: ${esc(s.exEquip)}</span>` : ''}</td></tr>`).join('')}</tbody></table><div style="margin-top:10px;display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;"><button class="btn-sec" onclick="pushParetoToPoi(this, false)">推送省资备选到 POI</button><button class="btn-sec" onclick="pushParetoToPoi(this, true)">+ 追加方案</button></div>`;
+  return renderResultBlock(pa.result, `<span class="rank-tag">省资备选</span> <b style="margin-left:6px;font-size:14px;">${esc(pa.label)}</b>`,
+    `<div style="margin-top:6px;font-size:12px;color:var(--green);">${head}</div>${ships}`, pa.specialAttack || null);
+}
+
+// Wave 31 (C2b): --pareto card of the count objectives (cost per target unit; gap relative to #1's count)
+function paretoCountHtml(pa, objective) {
+  const lbl = COST_PER_LABEL[objective] || '每单位';
+  if (pa.sameAsTop1) return `<div class="panel" style="padding:8px 14px;font-size:12.5px;">💰 省资备选: #1 已是目标计数不低于 #1 −${esc(pa.gapPct)}% 的方案中${esc(lbl)}综合成本最低的方案</div>`;
+  if (pa.skipped) return `<div class="panel" style="padding:8px 14px;font-size:12.5px;color:var(--muted);">ℹ️ 省资备选已跳过: ${esc(pa.skipped)}</div>`;
+  const diff = costPerDiff(objective, pa.deltaCostPer, pa.ci95CostPer, pa.costPerZ);
+  if (!pa.cheaper) {
+    return `<div class="panel" style="padding:8px 14px;font-size:12.5px;color:var(--amber);">⚠️ 省资备选：排序样本中最省的方案（${esc(pa.label)}）在复核样本上并不更省（${diff}），可能是排序样本的偶然，本次不推荐省资备选</div>`;
+  }
+  const head = `💰 省资备选（目标计数不低于 #1 −${esc(pa.gapPct)}%、${esc(lbl)}综合成本最低；复验与 #1 同种子 ${esc(pa.trials)} 场）: 计数 ${pa.delta >= 0 ? '+' : ''}${esc(pa.delta)} ± ${esc(pa.ci95)} (${pa.deltaRelPct != null ? esc(pa.deltaRelPct) + '%, ' : ''}z=${esc(pa.zCount ?? '-')}) · ${diff} · 场均桶 ${pa.deltaBuckets >= 0 ? '+' : ''}${esc(pa.deltaBuckets)}${pa.cheaperSignificant ? '' : ' · 复验中节省不显著'}${pa.withinGap ? '' : ' · ⚠️ 复验中超出门槛，仅供参考'}${pa.selectionNote ? ' · ℹ️ ' + esc(pa.selectionNote) : ''}${pa.variantOfRank ? ` · ℹ️ 即 #${esc(pa.variantOfRank)} 的同阵容变体` : ''}`;
+  const ships = `<table class="ship-table"><thead><tr><th>位次</th><th>舰娘</th><th>装备配置</th></tr></thead><tbody>${pa.ships.map((s) => `<tr><td>${s.slot === 1 ? '★旗舰' : esc(s.slot)}</td><td><b>${esc(s.name)}</b> <span style="color:var(--muted)">(${esc(s.typeName)} Lv${esc(s.lv)})</span></td><td>${s.equips.map((e) => `<span class="eq-chip">${esc(e)}</span>`).join('')}${s.exEquip ? `<span class="eq-chip" style="border-color:var(--green);color:var(--green);">增设: ${esc(s.exEquip)}</span>` : ''}</td></tr>`).join('')}</tbody></table><div style="margin-top:10px;display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;"><button class="btn-sec" onclick="pushParetoToPoi(this, false)">推送省资备选到 POI</button><button class="btn-sec" onclick="pushParetoToPoi(this, true)">+ 追加方案</button></div>`;
+  return renderResultBlock(pa.result, `<span class="rank-tag">省资备选</span> <b style="margin-left:6px;font-size:14px;">${esc(pa.label)}</b>`,
+    `<div style="margin-top:6px;font-size:12px;color:var(--green);">${head}</div>${ships}`, pa.specialAttack || null);
+}
+
+function buildPlanNoteFromOpt(item) {
+  const parts = [];
+  const topPath = item && item.result && Array.isArray(item.result.topPaths) && item.result.topPaths[0];
+  if (topPath && topPath.path) parts.push(`主路线 ${topPath.path}(${topPath.rate}%)`);
+  const ef = item && item.result && item.result.effectiveFormations;
+  if (ef && typeof ef === 'object') {
+    const defName = FORM_NAMES[ef.default] || ef.default || '';
+    const ov = Object.entries(ef.nodes || {}).filter(([, f]) => f && f !== ef.default).map(([n, f]) => `${n}:${FORM_NAMES[f] || f}`);
+    if (defName || ov.length) parts.push(`阵形 ${defName ? '默认' + defName : ''}${ov.length ? (defName ? ' · ' : '') + ov.join(' ') : ''}`);
+  } else if (item && item.formation) {
+    const ov = Object.entries(item.nodeFormations || {}).filter(([, f]) => f && f !== item.formation).map(([n, f]) => `${n}:${FORM_NAMES[f] || f}`);
+    parts.push(`阵形 默认${FORM_NAMES[item.formation] || item.formation}${ov.length ? ' · ' + ov.join(' ') : ''}`);
+  }
+  const rc = (item && item.routeChoices) || (item && item.result && item.result.routeChoices);
+  if (rc && typeof rc === 'object' && Object.keys(rc).length) {
+    parts.push(`分歧 ${Object.entries(rc).map(([a, b]) => `${a}→${b}`).join(',')}`);
+  }
+  return parts.join(' | ');
+}
+
+async function pushPlanPayloadToPoi(payload, btn) {
+  const origText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '推送中...';
+  }
+  try {
+    const r = await fetch('/api/plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const d = await r.json();
+    if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+    if (btn) {
+      const cnt = Array.isArray(d.plans) ? d.plans.length : 1;
+      btn.textContent = payload.append ? `✓ 已追加 (共${cnt}套)` : '✓ 已推送到 POI';
+      btn.style.borderColor = 'var(--green)';
+      btn.style.color = 'var(--green)';
+      setTimeout(() => {
+        btn.textContent = origText;
+        btn.style.borderColor = '';
+        btn.style.color = '';
+        btn.disabled = false;
+      }, 2400);
+    }
+  } catch (e) {
+    if (btn) {
+      btn.textContent = '✗ ' + (e.message || '推送失败');
+      btn.style.borderColor = 'var(--red)';
+      btn.style.color = 'var(--red)';
+      setTimeout(() => {
+        btn.textContent = origText;
+        btn.style.borderColor = '';
+        btn.style.color = '';
+        btn.disabled = false;
+      }, 3000);
+    }
+  }
+}
+
+function pushOptItemToPoi(item, mapId, btn, append) {
+  if (!item || !Array.isArray(item.ships) || !item.ships.length) return;
+  const titleParts = [mapId, item.label];
+  if (item.profName && (!item.label || !item.label.includes(item.profName))) titleParts.push(item.profName);
+  const title = titleParts.filter(Boolean).join(' · ');
+  const ef = item.result && item.result.effectiveFormations;
+  const formations = ef && typeof ef === 'object'
+    ? { default: ef.default, nodes: ef.nodes }
+    : (item.formation ? { default: item.formation, nodes: item.nodeFormations || {} } : undefined);
+  const routeChoices = (item.routeChoices || (item.result && item.result.routeChoices)) || undefined;
+  const mapObj = (MAPS || []).find((m) => m.id === mapId);
+  const nightNodes = {};
+  if (Array.isArray(item.nightNodes)) item.nightNodes.forEach((n) => { nightNodes[n] = true; });
+  const bossNight = item.nightOnBoss !== false;
+  if (mapObj && mapObj.bossNode) nightNodes[mapObj.bossNode] = bossNight;
+  pushPlanPayloadToPoi({
+    map: mapId,
+    title,
+    fleetIndex: 1,
+    append: Boolean(append),
+    formations,
+    routeChoices,
+    nightNodes: Object.keys(nightNodes).length ? nightNodes : undefined,
+    bossNight,
+    note: buildPlanNoteFromOpt(item),
+    ships: item.ships.map((s) => ({
+      rosterId: s.rosterId,
+      name: s.name,
+      slots: s.equipItems || [],
+      exSlot: s.exEquipItem || null,
+    })),
+  }, btn);
+}
+
+function pushOptToPoi(idx, btn, append) {
+  pushOptItemToPoi(LAST_OPT_TOP[idx], LAST_OPT_MAP || document.getElementById('optMap').value, btn, append);
+}
+
+function pushParetoToPoi(btn, append) {
+  pushOptItemToPoi(LAST_OPT_PARETO, LAST_OPT_MAP || document.getElementById('optMap').value, btn, append);
+}
+
+function pushCustomToPoi(btn, append) {
+  const active = CUSTOM_FLEET.filter((x) => x.rosterId > 0);
+  if (!active.length) {
+    document.getElementById('simStatus').textContent = '请先添加至少 1 艘舰娘再推送到 POI';
+    return;
+  }
+  const mapId = document.getElementById('simMap').value || '';
+  const fm = Number(document.getElementById('simForm').value || 1);
+  const bfm = Number(document.getElementById('simBossForm').value || fm);
+  const mapObj = (MAPS || []).find((m) => m.id === mapId);
+  const fNodes = {};
+  if (mapObj && mapObj.bossNode && bfm !== fm) fNodes[mapObj.bossNode] = bfm;
+  const nightOnBoss = !document.getElementById('simNoNight')?.checked;
+  const nightNodes = mapObj && mapObj.bossNode ? { [mapObj.bossNode]: nightOnBoss } : undefined;
+  const ships = active.map((x) => {
+    const ps = PORT.ships.find((s) => s.rosterId === x.rosterId);
+    return {
+      rosterId: x.rosterId,
+      name: ps ? ps.name : `#${x.rosterId}`,
+      slots: x.equips || [],
+      exSlot: x.exEquip || null,
+    };
+  });
+  pushPlanPayloadToPoi({
+    map: mapId,
+    title: `${mapId || '自定义'} 手动配队`,
+    fleetIndex: 1,
+    append: Boolean(append),
+    formations: { default: fm, nodes: fNodes },
+    nightNodes,
+    bossNight: nightOnBoss,
+    note: `阵形 默认${FORM_NAMES[fm] || fm}${bfm !== fm ? ` · Boss:${FORM_NAMES[bfm] || bfm}` : ''}`,
+    ships,
+  }, btn);
+}
+
+function loadOptIntoCustom(idx) {
+  const item = LAST_OPT_TOP[idx];
+  if (!item) return;
+  document.getElementById('simMap').value = document.getElementById('optMap').value;
+  document.getElementById('simForm').value = String(item.formation || 1);
+  document.getElementById('simBossForm').value = String(item.bossFormation || item.formation || 1);
+  CUSTOM_NODE_FORMATIONS = item.nodeFormations ? { ...item.nodeFormations } : {};
+  renderRouteChoiceSelectors('sim');
+  setRouteChoices('sim', item.routeChoices || (item.result && item.result.routeChoices) || null);
+  CUSTOM_FLEET = [];
+  for (let i = 0; i < 6; i++) {
+    const s = item.ships[i];
+    if (s) {
+      const portShip = PORT.ships.find((ps) => ps.rosterId === s.rosterId);
+      const exItem = s.exEquipItem !== undefined ? s.exEquipItem : (portShip?.exEquip ? { ...portShip.exEquip } : null);
+      CUSTOM_FLEET.push({
+        rosterId: s.rosterId,
+        equips: s.equipItems || [],
+        exEquip: exItem ? { ...exItem } : null,
+        exEquipAdded: !!s.exEquipAdded,
+      });
+    } else {
+      CUSTOM_FLEET.push({ rosterId: 0, equips: [], exEquip: null, exEquipAdded: false });
+    }
+  }
+  renderCustomFleet();
+  switchTab('custom');
+}
+
+function renderIntel() {
+  const m = MAPS_BY_ID[document.getElementById('intelMap').value];
+  if (!m) return;
+  document.getElementById('intelSummary').innerHTML =
+    `空优制空: <b style="color:var(--accent)">${esc(m.targetAirAS)}</b> · 空确制空: <b style="color:var(--green)">${esc(m.targetAirASPlus)}</b>` +
+    (m.losReq ? ` · 33式索敌 (Cn${esc(m.losCn)}): <b style="color:var(--amber)">≥ ${esc(m.losReq)}</b>` : ' · 无索敌分歧') +
+    mapWarnHtml(m.mapWarnings);
+  const wrap = document.getElementById('intelNodes');
+  wrap.innerHTML = Object.entries(m.nodes).sort(([a], [b]) => a.localeCompare(b)).map(([k, n]) => {
+    const cls = n.type === 'boss' ? 'nb-boss' : (n.type === 'air_raid' || n.type === 'aerial_battle') ? 'nb-air' : n.type === 'battle' || n.type === 'night_start' ? 'nb-battle' : 'nb-other';
+    const typeLabel = { boss: 'BOSS', battle: '战斗', air_raid: '空袭', aerial_battle: '双轮航空战', night_start: '夜战', whirlpool: '漩涡(' + (n.resource || '油') + ')', resource: '资源', empty: n.isGoal ? '终点' : '空点' }[n.type] || n.type;
+    const compsHtml = (n.comps || []).map((c, ci) => {
+      const hqTag = (c.minHq != null || c.maxHq != null)
+        ? ` · HQ:${c.minHq != null ? '≥' + c.minHq : ''}${c.minHq != null && c.maxHq != null ? '~' : ''}${c.maxHq != null ? '≤' + c.maxHq : ''}`
+        : (c.phaseHq ? ` · 阶段HQ(${Object.entries(c.phaseHq).map(([p, b]) => `${p}:${b && b.minHq != null ? '≥' + b.minHq : ''}${b && b.maxHq != null ? '≤' + b.maxHq : ''}` || `${p}:全HQ`).join(',')})` : '');
+      const optPh = c.optionalPhaseHq ? Object.entries(c.optionalPhaseHq).map(([p, b]) => `${p}:${b.minHq != null ? '≥' + b.minHq : ''}${b.maxHq != null ? '≤' + b.maxHq : ''}`).join(',') : '';
+      const optHqTag = (c.optionalMinHq != null ? ` · 可选HQ≥${c.optionalMinHq}` : '') + (c.optionalMaxHq != null ? ` · 可选HQ≤${c.optionalMaxHq}` : '') + (optPh ? ` · 可选阶段HQ(${optPh})` : '');
+      const wTag = c.weightByPhase ? ` · 权重 ${c.weight != null ? c.weight : 1}${Object.entries(c.weightByPhase).map(([p, w]) => ` / ${p}:${w}`).join('')}` : '';
+      // Wave 33b: per-HQ-band draw weights / formation shares (KCNav); bands override weight / formationWeights in the engine
+      const whTag = Array.isArray(c.weightByHq) ? ` · 按HQ权重 ${c.weightByHq.map((b) => `≤${b.maxHq}:${b.weight}${b.weightByPhase ? '(' + Object.entries(b.weightByPhase).map(([p, w]) => p + ' ' + w).join(',') + ')' : ''}`).join(' / ')}`
+        : (c.weight != null && c.weight !== 1 && !c.weightByPhase ? ` · 权重 ${c.weight}` : '');
+      const fwhTag = (Array.isArray(c.formationWeightsByHq) ? ` · 阵型按HQ ${c.formationWeightsByHq.map((b) => `≤${b.maxHq} ${b.formationWeights.join(':')}`).join(' / ')}` : '')
+        + (c.formationWeightsByPhase ? ` · 阵型分阶段 ${Object.entries(c.formationWeightsByPhase).map(([p, w]) => `${p} ${w.join(':')}`).join(' / ')}` : '');
+      const phaseTag = Array.isArray(c.phases) && c.phases.length ? ` · 阶段:${c.phases.join('/')}` : '';
+      const srcHtml = c.source ? `<div style="font-size:11px;color:var(--muted);opacity:0.8;margin-bottom:3px;word-break:break-all;">出处: ${esc(c.source)}</div>` : '';
+      return `
+      <div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(37,52,86,0.6);font-size:12px;">
+        <div style="color:var(--muted);margin-bottom:4px;">配置 ${ci + 1} · 阵型: ${esc(c.formations.map((f, fi) => (FORM_NAMES[f] || f) + (Array.isArray(c.formationWeights) && !c.formationWeightsByHq ? `(${c.formationWeights[fi]})` : '')).join('/'))}${esc(fwhTag)}${esc(hqTag)}${esc(optHqTag)}${esc(phaseTag)}${esc(wTag)}${esc(whTag)}</div>
+        ${srcHtml}
+        ${c.ships.map((e) => `<div style="margin-bottom:2px;"><b>${esc(e.name)}</b> <span style="color:var(--muted)">HP${esc(e.hp)} 火${esc(e.fp)} 雷${esc(e.torp)} 甲${esc(e.armor)} 避${esc(e.eva)}</span></div>`).join('')}
+      </div>`;
+    }).join('');
+    return `<div class="node-card">
+      <div><span class="node-badge ${cls}">${esc(k)} 点 · ${esc(typeLabel)}</span>${n.isDeadEnd ? '<span style="font-size:11px;color:var(--red)">[死路/沟]</span>' : ''}</div>
+      ${compsHtml || '<div style="font-size:12px;color:var(--muted);margin-top:6px;">非战斗点</div>'}
+    </div>`;
+  }).join('');
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Phase L (LBAS, wave L5; design_lbas.md §6.3): 基地航空队 panel for the sim and optimize forms (shown only for maps that
+// declare `lbas` in /api/maps), plane pickers from the port's land-based-eligible planes (warehouse + planes held in
+// bases, /api/lbas/planes), target selects from the map's distance table with a live radius check (/api/lbas/preview),
+// and the LBAS result block (result.lbas). Default mode = 关闭 (D30: LBAS is opt-in).
+// ---------------------------------------------------------------------------------------------------------------------
+let LBAS_PLANES = [];     // owned eligible planes grouped by id / ★ / 熟练: { key, id, name, type2, radius, lv, alv, free, held, heldBy }
+let LBAS_BASES = [];      // every port base (summaries: radius computed vs game, FP, planes)
+let LBAS_MASTERS = null;  // deployable masters for virtual planes (loaded on demand)
+const LBAS_PREVIEW_TIMERS = {};
+const LBAS_T2_NAMES = { 6: '舰战', 7: '舰爆', 8: '舰攻', 9: '舰侦', 10: '水侦', 11: '水爆', 25: '旋翼机', 26: '对潜哨戒机', 41: '大型飞行艇', 45: '水战', 47: '陆攻', 48: '局战/陆战', 49: '陆侦', 53: '大型陆上机', 56: '喷式战斗机', 57: '喷式战斗轰炸机', 58: '喷式攻击机', 59: '喷式侦察机' };
+const lbasTag = (lv, alv) => `${lv ? ' ★' + lv : ''}${alv ? ' 熟练' + alv : ''}`;
+const fmtRate = (x) => (x == null ? '-' : `${x}%`);
+
+async function loadLbasData() {
+  const r = await fetchJsonSafe('/api/lbas/planes');
+  LBAS_PLANES = r.ok && Array.isArray(r.data.planes) ? r.data.planes : [];
+  LBAS_BASES = r.ok && Array.isArray(r.data.bases) ? r.data.bases : [];
+}
+async function ensureLbasMasters() {
+  if (LBAS_MASTERS) return;
+  const r = await fetchJsonSafe('/api/lbas/planes?virtual=1');
+  LBAS_MASTERS = r.ok && Array.isArray(r.data.masters) ? r.data.masters : [];
+}
+
+function lbasPlaneOptionsHtml(virtual) {
+  const groups = {};
+  for (const p of LBAS_PLANES) (groups[p.type2] || (groups[p.type2] = [])).push(p);
+  let html = '<option value="">-- 空 --</option>';
+  for (const t of Object.keys(groups).map(Number).sort((a, b) => a - b)) {
+    html += `<optgroup label="${esc(LBAS_T2_NAMES[t] || ('type ' + t))}">` + groups[t].map((p) =>
+      `<option value="${esc(p.id + ':' + p.lv + ':' + p.alv)}"${p.free + p.held > 0 ? '' : ' disabled'}>${esc(p.name)}${esc(lbasTag(p.lv, p.alv))} · 半径${esc(p.radius)} (仓库${esc(p.free)}${p.held ? ' / 基地' + esc(p.held) + ' ' + esc(p.heldBy.join(',')) : ''}${p.relocating ? ' / 配置转换中' + esc(p.relocating) + '(不可用)' : ''})</option>`).join('') + '</optgroup>';
+  }
+  if (virtual && LBAS_MASTERS && LBAS_MASTERS.length) {
+    html += '<optgroup label="虚拟机体（港区未持有，默认熟练7）">' + LBAS_MASTERS.map((m) =>
+      `<option value="v:${esc(m.id)}">${esc(m.name)} · ${esc(LBAS_T2_NAMES[m.type2] || m.type2)} · 半径${esc(m.radius)}</option>`).join('') + '</optgroup>';
+  }
+  return html;
+}
+
+function lbasTargetOptionsHtml(m, wave) {
+  const d = (m.lbas && m.lbas.distances) || {};
+  const typeZh = { boss: 'Boss', battle: '', air_raid: '空袭', aerial_battle: '航空战', night_start: '夜战', empty: '空点' };
+  const first = wave === 0 ? '默认（Boss，够不到取最远）' : '同第1波（集中）';
+  return `<option value="">${esc(first)}</option>` + Object.keys(d).sort().map((n) => {
+    const t = m.nodes && m.nodes[n] ? m.nodes[n].type : '';
+    return `<option value="${esc(n)}" data-need="${esc(d[n])}">${esc(n)}${typeZh[t] ? ' ' + esc(typeZh[t]) : ''} (半径≥${esc(d[n])})</option>`;
+  }).join('');
+}
+
+function lbasAreaBases(m) {
+  return LBAS_BASES.filter((b) => m && m.lbas && Number(b.area) === Number(m.lbas.area));
+}
+
+function renderLbasPanel(prefix) {
+  const wrap = document.getElementById(prefix + 'LbasWrap');
+  if (!wrap) return;
+  const m = MAPS_BY_ID[(document.getElementById(prefix + 'Map') || {}).value];
+  if (!m || !m.lbas) { wrap.innerHTML = ''; wrap.classList.add('hidden'); return; }
+  const prevMode = (document.getElementById(prefix + 'LbasMode') || {}).value || 'off';
+  wrap.classList.remove('hidden');
+  const L = m.lbas;
+  const nSq = L.sortieSquadrons || 1;
+  const bases = lbasAreaBases(m);
+  const p = prefix;
+  const baseRows = bases.length
+    ? bases.map((b) => `<div>${esc(b.key)} ${esc(b.name)} [${esc(b.actionName || b.action)}] 半径 <b>${esc(b.radius)}</b>${b.distance && b.distance.total != null ? ` (游戏 ${esc(b.distance.total)}${b.radiusMatchesGame === false ? ' ✗' : ''})` : ''} · 出击制空 ${esc(b.fpSortie)} · 防空制空 ${esc(b.fpDefense)} · ${b.planes.map((x) => `<span class="eq-chip">${x ? esc(x.name + lbasTag(x.lv, x.alv) + ' ' + x.count + '/' + x.max) + (Number(x.state) === 2 ? ' [配置转换中]' : '') : '空'}</span>`).join('')}</div>`).join('')
+    : `<div style="color:var(--amber);">港区快照中没有 ${esc(L.area)} 区的基地航空队（需要「关闭大脑」poi 插件并在游戏中打开一次基地航空队画面）；可用「手动」模式指定仓库机体或虚拟机体。</div>`;
+  const sqCard = (i) => `
+    <div class="lbas-sq">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+        <b>第${i + 1}航空队</b>
+        ${i > 0 ? `<label class="check lbas-manual-only" style="padding:0;"><input type="checkbox" id="${p}LbasSqOn${i}" checked onchange="onLbasChange('${p}')" /> 出击</label>` : ''}
+        <span class="lbas-port-only" style="font-size:11.5px;color:var(--muted);">= 港区第 ${i + 1} 个「出撃」基地</span>
+      </div>
+      <div class="lbas-manual-only">
+        ${[0, 1, 2, 3].map((j) => `<div class="lbas-slot"><select id="${p}LbasP${i}_${j}" onchange="onLbasChange('${p}')">${lbasPlaneOptionsHtml(false)}</select><input id="${p}LbasC${i}_${j}" type="number" min="1" max="18" placeholder="满" title="机数（空 = 满编：陆攻等 18、侦察 4、大型陆上机 9）" onchange="onLbasChange('${p}')" /></div>`).join('')}
+      </div>
+      <div class="lbas-targets lbas-hide-auto-none" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px;">
+        目标 第1波 <select id="${p}LbasT${i}_0" onchange="onLbasChange('${p}')">${lbasTargetOptionsHtml(m, 0)}</select>
+        第2波 <select id="${p}LbasT${i}_1" onchange="onLbasChange('${p}')">${lbasTargetOptionsHtml(m, 1)}</select>
+      </div>
+      <div id="${p}LbasInfo${i}" class="lbas-info"></div>
+    </div>`;
+  wrap.innerHTML = `
+    <div class="lbas-head">🛩 基地航空队 · ${esc(m.id)}：可出击 ${esc(nSq)} 队（${esc(L.area)} 区）${L.raid ? ' · 有基地空袭（近似模型）' : ''} <span style="font-size:11.5px;color:var(--muted);font-weight:400;">默认关闭；开启后结果含陆航制空 / 伤害 / 击沉 / 消耗</span></div>
+    <div class="controls">
+      <div class="field" style="min-width:120px"><label>模式</label>
+        <select id="${p}LbasMode" onchange="onLbasChange('${p}', true)">
+          <option value="off">关闭</option><option value="port">港区（快照）</option><option value="manual">手动</option>${p === 'opt' ? '<option value="auto">自动编成（寻优）</option>' : ''}
+        </select></div>
+      <div class="field lbas-on-only" style="min-width:120px"><label>陆航士气</label><select id="${p}LbasCond" onchange="onLbasChange('${p}')"><option value="fresh">满状态 (fresh)</option><option value="asIs">按快照 (asIs)</option></select></div>
+      <div class="field lbas-on-only" style="min-width:120px"><label>机数</label><select id="${p}LbasCount" onchange="onLbasChange('${p}')"><option value="full">满编 (full)</option><option value="asIs">按快照 (asIs)</option></select></div>
+      ${L.raid ? `<div class="field lbas-on-only" style="min-width:120px"><label>基地空袭</label><select id="${p}LbasRaid" onchange="onLbasChange('${p}')"><option value="auto">按阶段概率 (auto)</option><option value="on">必定发生 (on)</option><option value="off">不发生 (off)</option></select></div>` : ''}
+      ${L.raid ? `<div class="field lbas-manual-only" style="min-width:130px"><label>防空基地</label><select id="${p}LbasDefense" onchange="onLbasChange('${p}')"><option value="none">无</option><option value="port">港区防空基地</option></select></div>` : ''}
+      <label class="check lbas-manual-only" title="允许选择港区没有的机体（假设测试，结果标注虚拟）"><input type="checkbox" id="${p}LbasVirtual" onchange="onLbasVirtual('${p}')" /> 虚拟机体</label>
+      <label class="check" title="默认基地中的机体只给陆航（舰娘装备了基地中的机体会报错）；勾选后舰娘也可以使用它们（模式「关闭」时同样有效）"><input type="checkbox" id="${p}LbasRelease" onchange="onLbasChange('${p}')" /> 允许舰娘使用陆航机体</label>
+    </div>
+    <div class="lbas-body">
+      <div class="lbas-port-only lbas-bases">${baseRows}</div>
+      <div class="lbas-auto-only" style="font-size:12px;color:var(--muted);margin:6px 0;">自动编成：寻优器用仓库 + 基地机体编成航空队并选择目标（也可在下方固定目标）。</div>
+      <div class="grid-2" style="margin-top:8px;">${Array.from({ length: nSq }, (_, i) => sqCard(i)).join('')}</div>
+      <div id="${p}LbasPreview" class="lbas-preview"></div>
+    </div>`;
+  const modeEl = document.getElementById(p + 'LbasMode');
+  if ([...modeEl.options].some((o) => o.value === prevMode)) modeEl.value = prevMode;
+  onLbasChange(p, true);
+}
+
+function onLbasVirtual(prefix) {
+  const on = document.getElementById(prefix + 'LbasVirtual').checked;
+  const apply = () => {
+    document.querySelectorAll(`select[id^="${prefix}LbasP"]`).forEach((sel) => {
+      const v = sel.value;
+      sel.innerHTML = lbasPlaneOptionsHtml(on);
+      if ([...sel.options].some((o) => o.value === v)) sel.value = v;
+    });
+    onLbasChange(prefix);
+  };
+  if (on) ensureLbasMasters().then(apply); else apply();
+}
+
+// Manual mode starts from the port's sortie-mode bases of the area (if every slot is still empty)
+function prefillLbasManual(prefix, m) {
+  const sels = [...document.querySelectorAll(`select[id^="${prefix}LbasP"]`)];
+  if (sels.some((s) => s.value)) return;
+  const sortie = lbasAreaBases(m).filter((b) => Number(b.action) === 1);
+  sortie.slice(0, m.lbas.sortieSquadrons || 1).forEach((b, i) => {
+    b.planes.forEach((x, j) => {
+      const sel = document.getElementById(`${prefix}LbasP${i}_${j}`);
+      if (!sel || !x) return;
+      const v = `${x.id}:${x.lv || 0}:${x.alv || 0}`;
+      if ([...sel.options].some((o) => o.value === v)) sel.value = v;
+    });
+  });
+}
+
+function onLbasChange(prefix, modeChanged) {
+  const wrap = document.getElementById(prefix + 'LbasWrap');
+  const modeEl = document.getElementById(prefix + 'LbasMode');
+  if (!wrap || !modeEl) return;
+  const m = MAPS_BY_ID[(document.getElementById(prefix + 'Map') || {}).value];
+  wrap.dataset.mode = modeEl.value;
+  if (modeChanged && modeEl.value === 'manual' && m) prefillLbasManual(prefix, m);
+  clearTimeout(LBAS_PREVIEW_TIMERS[prefix]);
+  LBAS_PREVIEW_TIMERS[prefix] = setTimeout(() => runLbasPreview(prefix), 250);
+}
+
+// body.lbas for /api/sim, /api/optimize, /api/lbas/preview (undefined = LBAS off)
+function lbasPayload(prefix) {
+  const modeEl = document.getElementById(prefix + 'LbasMode');
+  const m = MAPS_BY_ID[(document.getElementById(prefix + 'Map') || {}).value];
+  if (!modeEl || !m || !m.lbas) return undefined;
+  // review (release gaps): mode off + release -> { mode: 'off', release: true } (ships may use planes sitting in bases)
+  if (modeEl.value === 'off') { const rel = document.getElementById(prefix + 'LbasRelease'); return rel && rel.checked ? { mode: 'off', release: true } : undefined; }
+  const mode = modeEl.value;
+  const nSq = m.lbas.sortieSquadrons || 1;
+  const val = (id) => { const el = document.getElementById(id); return el ? el.value : ''; };
+  const checked = (id) => { const el = document.getElementById(id); return !!(el && el.checked); };
+  const sqOn = (i) => i === 0 || mode !== 'manual' || checked(`${prefix}LbasSqOn${i}`);
+  const out = { mode, condPolicy: val(prefix + 'LbasCond') || 'fresh', countPolicy: val(prefix + 'LbasCount') || 'full' };
+  if (m.lbas.raid) out.raid = val(prefix + 'LbasRaid') || 'auto';
+  const tgOf = (i) => { const a = val(`${prefix}LbasT${i}_0`); const b = val(`${prefix}LbasT${i}_1`); return a ? (b ? [a, b] : [a]) : null; };
+  if (mode === 'manual') {
+    out.squadrons = [];
+    for (let i = 0; i < nSq; i++) {
+      if (!sqOn(i)) continue;
+      const planes = [0, 1, 2, 3].map((j) => {
+        const v = val(`${prefix}LbasP${i}_${j}`);
+        if (!v) return null;
+        const o = v.startsWith('v:') ? { id: Number(v.slice(2)) } : (([id, lv, alv]) => ({ id: Number(id), lv: Number(lv), alv: Number(alv) }))(v.split(':'));
+        const c = val(`${prefix}LbasC${i}_${j}`);
+        if (c !== '') o.count = Number(c);
+        return o;
+      });
+      if (!planes.some(Boolean)) continue;
+      const tg = tgOf(i);
+      out.squadrons.push({ planes, ...(tg ? { targets: tg } : {}) });
+    }
+    if (checked(prefix + 'LbasVirtual')) out.virtual = true;
+    if (m.lbas.raid && val(prefix + 'LbasDefense') === 'port') out.defense = 'port';
+  } else {
+    const tgs = Array.from({ length: nSq }, (_, i) => tgOf(i));
+    if (tgs.some(Boolean)) {
+      const boss = m.bossNode;
+      out.targets = tgs.map((t) => t || (boss ? [boss] : tgs.find(Boolean)));
+    }
+  }
+  if (checked(prefix + 'LbasRelease')) out.release = true;
+  return out;
+}
+
+function simFleetPayload() {
+  return CUSTOM_FLEET.filter((x) => x.rosterId > 0).map((x) => ({ rosterId: x.rosterId, equips: x.equips || [], exEquip: x.exEquip !== undefined ? x.exEquip : undefined }));
+}
+
+async function runLbasPreview(prefix) {
+  const box = document.getElementById(prefix + 'LbasPreview');
+  const m = MAPS_BY_ID[(document.getElementById(prefix + 'Map') || {}).value];
+  if (!box || !m || !m.lbas) return;
+  const nSq = m.lbas.sortieSquadrons || 1;
+  const resetTargets = () => document.querySelectorAll(`select[id^="${prefix}LbasT"] option`).forEach((o) => { o.disabled = false; });
+  for (let i = 0; i < nSq; i++) { const el = document.getElementById(`${prefix}LbasInfo${i}`); if (el) el.innerHTML = ''; }
+  const lbas = lbasPayload(prefix);
+  if (!lbas || lbas.mode === 'off') { box.innerHTML = ''; resetTargets(); return; }
+  if (lbas.mode === 'auto') { box.innerHTML = ''; resetTargets(); return; }
+  if (lbas.mode === 'manual' && !lbas.squadrons.length) { box.innerHTML = '<div style="color:var(--amber);">请至少为第1航空队选择 1 架机体</div>'; resetTargets(); return; }
+  const body = { mapId: m.id, lbas, kind: prefix, gaugePhase: (document.getElementById(prefix + 'Phase') || {}).value || 'pre', ...gaugeLeftField(prefix) };
+  if (prefix === 'sim') body.fleet = simFleetPayload();
+  let data;
+  try {
+    const r = await fetch('/api/lbas/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    data = await r.json();
+  } catch (e) {
+    box.innerHTML = `<div style="color:var(--red);">预览失败: ${esc(e.message)}</div>`;
+    return;
+  }
+  if (JSON.stringify(lbasPayload(prefix)) !== JSON.stringify(lbas)) return; // stale response
+  if (!data || data.squadrons === undefined) {
+    box.innerHTML = `<div style="color:var(--red);">⛔ ${esc((data && data.error) || '预览失败')}</div>`;
+    resetTargets();
+    return;
+  }
+  // per-squadron radius / FP + target options outside the radius disabled
+  const sqIdx = [];
+  for (let i = 0; i < nSq; i++) if (lbas.mode !== 'manual' || i === 0 || (document.getElementById(`${prefix}LbasSqOn${i}`) || {}).checked) sqIdx.push(i);
+  resetTargets();
+  data.squadrons.forEach((sq, k) => {
+    const i = lbas.mode === 'manual' ? sqIdx[k] : k;
+    const info = document.getElementById(`${prefix}LbasInfo${i}`);
+    const reach = Object.fromEntries((sq.nodes || []).map((n) => [n.node, n]));
+    let bad = [];
+    for (const w of [0, 1]) {
+      const sel = document.getElementById(`${prefix}LbasT${i}_${w}`);
+      if (!sel) continue;
+      for (const o of sel.options) if (o.value && reach[o.value] && !reach[o.value].reachable) o.disabled = true;
+      if (sel.value && reach[sel.value] && !reach[sel.value].reachable) bad.push(sel.value);
+    }
+    bad = [...new Set(bad)];
+    if (info) {
+      info.innerHTML = `半径 <b>${esc(sq.radius)}</b>${sq.bonus ? ` (${esc(sq.rMin)}+${esc(sq.bonus)})` : ''}${sq.rotorBlocked ? ' [旋翼机: 无延伸]' : ''} · 出击制空 <b>${esc(sq.fpSortie)}</b> · 目标 ${esc((sq.targets || []).join(',') || '-')}${sq.name && lbas.mode === 'port' ? ' · ' + esc(sq.name) : ''}`
+        + (bad.length ? `<div style="color:var(--red);">⛔ 目标 ${esc(bad.join(','))} 超出半径</div>` : '');
+    }
+  });
+  const lines = (data.lines || []).slice(1).map((l) => `<div>${esc(l.trim())}</div>`).join('');
+  const warns = (data.warnings || []).map((w) => `<div style="color:var(--amber);">⚠️ ${esc(w)}</div>`).join('');
+  const def = (data.defense || []).map((d) => `<div>防空 ${esc(d.name)} · 防空制空 ${esc(d.dfp)}</div>`).join('');
+  box.innerHTML = `${lines}${def}${data.raid ? `<div>基地空袭概率 ${esc(Math.round(data.raid.probability * 100))}%（${esc(data.raid.phase)}，近似模型）</div>` : ''}${warns}${data.error ? `<div style="color:var(--red);">⛔ ${esc(data.error)}</div>` : ''}`;
+}
+
+// Request echo + D30 hint (/api/sim, /api/optimize)
+function lbasRequestHtml(data) {
+  const parts = [];
+  const lr = data && data.lbasRequest;
+  if (lr) {
+    parts.push(...(lr.lines || []).map((l) => `<div>${esc(l)}</div>`));
+    parts.push(...(lr.warnings || []).map((w) => `<div style="color:var(--amber);">⚠️ ${esc(w)}</div>`));
+    if ('lbasMode' in data && !data.lbasMode && !(data.top || []).some((t) => t && (t.lbas || (t.result && t.result.lbas)))) {
+      parts.push('<div style="color:var(--amber);">⚠️ 寻优器未返回基地航空队结果（该版本寻优器尚未支持陆航约束），以下方案未计入陆航</div>');
+    } else if (data.lbasMode) parts.push(`<div>陆航模式: ${esc(data.lbasMode)}</div>`);
+  }
+  if (data && data.lbasHint) parts.push(`<div style="color:var(--accent);">ℹ️ ${esc(data.lbasHint)}（在上方「基地航空队」中开启）</div>`);
+  return parts.length ? `<div class="panel" style="border-color:rgba(56,189,248,0.45);padding:8px 14px;font-size:12.5px;">${parts.join('')}</div>` : '';
+}
+
+// Optimizer entry `lbas` (human-readable; shape defensive)
+function optItemLbasHtml(x) {
+  if (x == null) return '';
+  const lines = [];
+  if (typeof x === 'string') lines.push(x);
+  else if (Array.isArray(x)) lines.push(...x.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))));
+  else if (typeof x === 'object') {
+    if (typeof x.text === 'string') lines.push(x.text);
+    if (Array.isArray(x.lines)) lines.push(...x.lines);
+    if (!lines.length && Array.isArray(x.squadrons)) {
+      x.squadrons.forEach((sq, i) => {
+        const org = Array.isArray(sq.origins) ? [...new Set(sq.origins.filter(Boolean))] : [];
+        lines.push(`${sq.name || `第${i + 1}航空队`}${sq.key ? ` (${sq.key})` : ''}: [${(sq.planes || []).map((p) => (p == null ? '空' : typeof p === 'string' ? p : `${p.name || '#' + p.id}${lbasTag(p.lv, p.alv)}${p.count != null ? ' ×' + p.count : ''}`)).join(' | ')}] → ${Array.isArray(sq.targets) ? sq.targets.join(',') : (sq.targets || '-')}${sq.radius != null ? ` · 半径 ${sq.radius}` : ''}${sq.fpSortie != null ? ` · 出击制空 ${sq.fpSortie}` : ''}${org.length ? ` · 来源 ${org.join('/')}` : ''}`);
+      });
+      if (x.deployBauxite) lines.push(`配置铝（一次性）${x.deployBauxite}`);
+    }
+    for (const k of ['notes', 'warnings', 'crossArea']) if (Array.isArray(x[k])) lines.push(...x[k].map((n) => `ℹ️ ${typeof n === 'string' ? n : JSON.stringify(n)}`));
+  }
+  return lines.length ? `<div style="margin-top:6px;font-size:12px;">${lines.map((l) => `<div>🛩 ${esc(l)}</div>`).join('')}</div>` : '';
+}
+
+// result.lbas (design §2.9) -> card section
+function lbasResultHtml(lb) {
+  if (!lb) return '';
+  const st = (a) => (a ? `确${a.ASPlus}% 优${a.AS}% 均${a.AP}% 劣${a.AD}% 丧${a.AI}%` : '-');
+  const cfg = (lb.config || []).map((c) => `<div>🛩 <b>${esc(c.name)}</b>${c.key ? ' (' + esc(c.key) + ')' : ''}: ${(c.planes || []).map((x) => `<span class="eq-chip">${esc(x)}</span>`).join('')} 半径 <b>${esc(c.radius.radius)}</b>${c.radius.bonus ? ` (${esc(c.radius.rMin)}+${esc(c.radius.bonus)})` : ''} · 出击制空 <b>${esc(c.fpSortie)}</b> → ${esc(c.focus ? c.targets[0] + ' 集中' : (c.targets || []).join(','))}${(c.deployBauxiteMoved != null ? c.deployBauxiteMoved : c.deployBauxite) ? ` · 配置铝 ${esc(c.deployBauxiteMoved != null ? c.deployBauxiteMoved : c.deployBauxite)}（调入的机体，一次性）` : ''}</div>`).join('');
+  const def = (lb.defense || []).map((d) => `<div>🛡️ 防空 ${esc(d.name)}${d.key ? ' (' + esc(d.key) + ')' : ''}: 防空制空 <b>${esc(d.dfp)}</b></div>`).join('');
+  const rows = (lb.waves || []).map((w) => {
+    const nr = [w.stoppedRate ? `敌全灭停止 ${w.stoppedRate}%` : '', w.pureSubSkipRate ? `纯潜跳过 ${w.pureSubSkipRate}%` : '', w.wastedRate ? `浪费 ${w.wastedRate}%` : ''].filter(Boolean).join(' ');
+    return `<tr><td>${esc(w.squadron)}-${esc(w.wave)}</td><td><b>${esc(w.node)}</b></td><td>${esc(w.executedRate)}%${nr ? `<div style="font-size:11px;color:var(--muted);">${esc(nr)}</div>` : ''}</td><td>${w.executedRate > 0 ? esc(st(w.airStates)) : '-'}</td><td>${w.executedRate > 0 ? `${esc(w.avgFp)} vs ${esc(w.avgEnemyFpBefore)}→${esc(w.avgEnemyFpAfter)}` : '-'}</td><td>${w.executedRate > 0 ? `${esc(w.avgLost.stage1)} / ${esc(w.avgLost.stage2)}` : '-'}</td><td>${w.executedRate > 0 ? esc(w.avgDamage) : '-'}</td><td>${w.executedRate > 0 ? `${esc(w.avgKills)} (旗舰 ${esc(w.flagKillRate)}%)` : '-'}</td><td>${w.executedRate > 0 ? esc(w.contactRate) + '%' : '-'}</td></tr>`;
+  }).join('');
+  const ja = Object.entries(lb.jetAssault || {}).map(([n, j]) => `<span class="pill">喷气强袭 ${esc(n)}: 执行 ${esc(j.executedRate)}% · 伤害 ${esc(j.avgDamage)} · 击沉 ${esc(j.avgKills)} · 损失 ${esc(j.avgLost)}</span>`).join('');
+  const nodes = Object.entries(lb.nodes || {}).map(([n, x]) => `<span class="pill">${esc(n)}: 到达 ${esc(x.reachRate)}% · 敌制空 ${esc(x.avgEnemyFpBefore)}→${esc(x.avgEnemyFpAfter)} · 伤害 ${esc(x.avgDamage)} · 击沉 ${esc(x.avgKills)}</span>`).join('');
+  const r = lb.raid;
+  const raid = r ? `<div>🏚️ 基地空袭（近似）: 发生率 <b>${esc(r.rate)}%</b>（设定 ${esc(Math.round(r.probability * 1000) / 10)}%）${r.rate > 0 ? ` · 防空 ${esc(st(r.airStates))} · 地上击破 ${esc(r.avgGroundLost)} · 基地损伤 ${esc(r.avgDamage)} · 防空损失 ${esc(r.avgDefenseLost)} · 资源损失 油${esc(r.avgFuelLoss)} 铝${esc(r.avgBauxLoss)}` : ''}</div>` : '';
+  const c = lb.cost;
+  const cost = c ? `<div>⛽ 陆航消耗 /次: 油 ${esc(c.fuel)} · 弹 ${esc(c.ammo)} · 钢 ${esc(c.steel)} · 铝 ${esc(c.bauxite)}（已计入资源成本 / 每S综合）· 疲劳 ${esc((lb.moralePerSortie || []).join(' / '))} · 士气 ${esc(lb.condPolicy)} · 机数 ${esc(lb.countPolicy)}</div>` : '';
+  const ret = Array.isArray(lb.returnPlanes) && lb.returnPlanes.length ? `<div style="color:var(--muted);">返航机数: ${lb.returnPlanes.map((cs, i) => `第${i + 1}队 [${cs.map(esc).join(', ')}]`).join(' · ')}</div>` : '';
+  const warns = (lb.warnings || []).map((w) => `<div style="color:var(--amber);">⚠️ ${esc(w)}</div>`).join('');
+  return `<div class="lbas-result">
+    <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">基地航空队</div>
+    ${cfg}${def}
+    <table class="ship-table"><thead><tr><th>队-波</th><th>目标</th><th>执行率</th><th>制空状态</th><th>制空 vs 敌(前→后)</th><th>损失 击坠/对空</th><th>伤害</th><th>击沉</th><th>触接</th></tr></thead><tbody>${rows}</tbody></table>
+    ${ja || nodes ? `<div class="pill-list">${ja}${nodes}</div>` : ''}
+    ${raid}${cost}${ret}${warns}
+  </div>`;
+}
+
+loadAllData();
+// Wave 37: a form restored by the browser (back/forward, autofill) may already have the legacy rule selected
+function syncBucketRuleInputs() { for (const px of ['sim', 'opt']) onBucketRuleChange(px); }
+syncBucketRuleInputs();
+window.addEventListener('pageshow', syncBucketRuleInputs);
+window.addEventListener('DOMContentLoaded', syncBucketRuleInputs);
+</script>
+</body>
+</html>

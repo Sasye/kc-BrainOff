@@ -1,0 +1,52 @@
+{
+  "name": "poi-plugin-brainoff",
+  "version": "1.0.0",
+  "description": "关闭大脑 (BrainOff) — 舰队 Collection（KanColle）二期离线出击模拟器、4 阶段全局配队寻优器、港区快照导出与游戏内编成/改装一键筛选 POI 插件",
+  "main": "plugin/index.js",
+  "bin": {
+    "brainoff": "src/cli.js"
+  },
+  "keywords": [
+    "poi-plugin",
+    "kancolle",
+    "kantai-collection",
+    "sortie-simulator",
+    "fleet-optimizer",
+    "brainoff"
+  ],
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "server": "node src/server.js",
+    "sim": "node src/cli.js"
+  },
+  "poiPlugin": {
+    "title": "关闭大脑",
+    "description": "二期全40图离线出击模拟、自动寻优配队配装、导出港区快照，并在游戏内编成/改装界面一键筛选推荐舰船与装备",
+    "icon": "fa/compass",
+    "priority": 100
+  },
+  "files": [
+    "plugin/index.js",
+    "plugin/plan-filter-runtime.js",
+    "plugin/sortie-matcher.js",
+    "plugin/webview-exec.js",
+    "src/",
+    "public/",
+    "SKILL.md",
+    "README.md",
+    "LICENSE",
+    "data/api_start2.json",
+    "data/enemies.json",
+    "data/enemy_flags.json",
+    "data/empirical_calibration.json",
+    "data/empirical_comp_weights.json",
+    "data/fit_gun.json",
+    "data/map_nodes.json",
+    "data/noro6_bonus.json",
+    "data/presets/",
+    "data/wctf/"
+  ]
+}
