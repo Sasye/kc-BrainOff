@@ -1,6 +1,6 @@
 {
   "name": "poi-plugin-brainoff",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "关闭大脑 (BrainOff) — 舰队 Collection（KanColle）二期离线出击模拟器、4 阶段全局配队寻优器、港区快照导出与游戏内编成/改装一键筛选 POI 插件",
   "main": "plugin/index.js",
   "bin": {
@@ -15,7 +15,11 @@
     "brainoff"
   ],
   "license": "AGPL-3.0-only",
-  "author": "Sasye",
+  "author": {
+    "name": "Sasye",
+    "link": "https://github.com/Sasye",
+    "url": "https://github.com/Sasye"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Sasye/kc-BrainOff.git"

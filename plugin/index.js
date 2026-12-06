@@ -23,7 +23,7 @@ const {
   buildSortieAdvice,
 } = require('./sortie-matcher')
 
-const PLUGIN_VERSION = '1.0.0'
+const PLUGIN_VERSION = '1.0.1'
 const PKG_ROOT = path.resolve(__dirname, '..')
 const SIM_SERVER_FILE = path.join(PKG_ROOT, 'src', 'server.js')
 const SIM_CLI_FILE = path.join(PKG_ROOT, 'src', 'cli.js')
