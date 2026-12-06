@@ -45,7 +45,7 @@
 2. 输入包名：`poi-plugin-brainoff` 并点击安装
 3. 安装完成后，在 POI 扩展栏打开 **「关闭大脑」** 面板
 
-> **注意**：通过 POI 安装无需单独配置 Node.js，后续发布新版本时 POI 会自动提示更新。
+> **注意**：通过 POI 安装无需单独配置 Node.js，后续发布新版本时 POI 会自动提示更新。离线环境也可以在 [Releases](https://github.com/Sasye/kc-BrainOff/releases) 下载 `.tgz` 安装包，在 POI 扩展管理中选择本地文件安装。
 
 ### 可选：命令行全局安装
 

@@ -15,6 +15,15 @@
     "brainoff"
   ],
   "license": "AGPL-3.0-only",
+  "author": "Sasye",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Sasye/kc-BrainOff.git"
+  },
+  "homepage": "https://github.com/Sasye/kc-BrainOff#readme",
+  "bugs": {
+    "url": "https://github.com/Sasye/kc-BrainOff/issues"
+  },
   "engines": {
     "node": ">=18"
   },
