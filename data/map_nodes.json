@@ -12983,6 +12983,1714 @@
    }
   }
  },
+ "5-6": {
+  "id": "5-6",
+  "nodes": {
+   "A1": {
+    "type": "battle",
+    "comps": [
+     {
+      "ships": [
+       1554,
+       1591,
+       1576,
+       1576,
+       1530,
+       1530
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       4
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1518,
+       1591,
+       1576,
+       1576,
+       1530,
+       1530
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       4
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1591,
+       1576,
+       1576,
+       1501,
+       1530,
+       1530
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       4
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "A2": {
+    "type": "battle",
+    "comps": [
+     {
+      "ships": [
+       1555,
+       1591,
+       1576,
+       1576,
+       1531,
+       1530
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       4
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1554,
+       1591,
+       1576,
+       1576,
+       1530,
+       1530
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       4
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1518,
+       1591,
+       1576,
+       1576,
+       1530,
+       1530
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       4
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "A": {
+    "type": "battle",
+    "comps": [
+     {
+      "ships": [
+       1555,
+       1591,
+       1576,
+       1576,
+       1575,
+       1530
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2,
+       4
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1554,
+       1591,
+       1576,
+       1576,
+       1575,
+       1530
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2,
+       4
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1591,
+       1576,
+       1576,
+       1576,
+       1575,
+       1575
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2,
+       4
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "B": {
+    "type": "battle",
+    "comps": [
+     {
+      "ships": [
+       1535,
+       1533,
+       1532,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1535,
+       1532,
+       1532,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1533,
+       1532,
+       1532,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1533,
+       1532,
+       1530,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "C1": {
+    "type": "air_raid",
+    "comps": [
+     {
+      "ships": [
+       1650,
+       2094,
+       2094,
+       1889
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1650,
+       2094,
+       1889
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       2094,
+       2094,
+       1889
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       2094,
+       1889
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       2094,
+       2094
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       2094
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "C2": {
+    "type": "battle",
+    "comps": [
+     {
+      "ships": [
+       1640,
+       1640,
+       1639,
+       1638,
+       1637,
+       1637
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       4
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1640,
+       1639,
+       1638,
+       1637,
+       1637,
+       1637
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       4
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1640,
+       1639,
+       1638,
+       1637,
+       1637
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       4
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "C": {
+    "type": "air_raid",
+    "comps": [
+     {
+      "ships": [
+       1650,
+       2094,
+       2094,
+       1889
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1650,
+       2094,
+       1889
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       2094,
+       2094,
+       1889
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       2094,
+       1889
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       2094,
+       2094
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       2094
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "D": {
+    "type": "air_raid",
+    "comps": [
+     {
+      "ships": [
+       1650,
+       2094,
+       2094,
+       1889
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1650,
+       2094,
+       1889
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       2094,
+       2094,
+       1889
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       2094,
+       1889
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       2094,
+       2094
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       2094
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "G": {
+    "type": "boss",
+    "comps": [
+     {
+      "ships": [
+       1548,
+       1559,
+       1559,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2,
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1548,
+       1762,
+       1591,
+       1577,
+       1577,
+       1577
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2,
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1764,
+       1558,
+       1559,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "H": {
+    "type": "battle",
+    "comps": [
+     {
+      "ships": [
+       1535,
+       1533,
+       1532,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1535,
+       1532,
+       1532,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1533,
+       1532,
+       1532,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1533,
+       1532,
+       1530,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "J": {
+    "type": "battle",
+    "comps": [
+     {
+      "ships": [
+       1555,
+       1591,
+       1577,
+       1576,
+       1576,
+       1531
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2,
+       4
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1554,
+       1591,
+       1577,
+       1576,
+       1576,
+       1530
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2,
+       4
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1591,
+       1577,
+       1577,
+       1576,
+       1576,
+       1575
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2,
+       4
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1535,
+       1533,
+       1532,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "K": {
+    "type": "battle",
+    "comps": [
+     {
+      "ships": [
+       1535,
+       1533,
+       1532,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1535,
+       1532,
+       1532,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1533,
+       1532,
+       1532,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1533,
+       1532,
+       1530,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "K2": {
+    "type": "air_raid",
+    "comps": [
+     {
+      "ships": [
+       1616,
+       1561,
+       1591,
+       1577,
+       1577,
+       1577
+      ],
+      "formation": 2,
+      "formations": [
+       2,
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1616,
+       1616,
+       1561,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 2,
+      "formations": [
+       2,
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1616,
+       1616,
+       1762,
+       1562,
+       1577,
+       1577
+      ],
+      "formation": 2,
+      "formations": [
+       2,
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1616,
+       1762,
+       1561,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 2,
+      "formations": [
+       2,
+       3
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "L": {
+    "type": "battle",
+    "comps": [
+     {
+      "ships": [
+       1616,
+       1616,
+       1527,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 2,
+      "formations": [
+       2,
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1616,
+       1527,
+       1591,
+       1577,
+       1577,
+       1577
+      ],
+      "formation": 2,
+      "formations": [
+       2,
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1616,
+       1762,
+       1527,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 2,
+      "formations": [
+       2,
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1762,
+       1762,
+       1527,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 2,
+      "formations": [
+       2,
+       3
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "N": {
+    "type": "boss",
+    "comps": [
+     {
+      "ships": [
+       1616,
+       1561,
+       1594,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1616,
+       1561,
+       1591,
+       1577,
+       1577,
+       1577
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1616,
+       1616,
+       1562,
+       1592,
+       1577,
+       1577
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1616,
+       1616,
+       1561,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       3
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "P": {
+    "type": "battle",
+    "comps": [
+     {
+      "ships": [
+       1594,
+       1594,
+       1591,
+       1577,
+       1576,
+       1576
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1555,
+       1595,
+       1595,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 4,
+      "formations": [
+       4
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1554,
+       1594,
+       1594,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "Q": {
+    "type": "battle",
+    "comps": [
+     {
+      "ships": [
+       1594,
+       1591,
+       1577,
+       1577,
+       1576,
+       1576
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2,
+       4
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1555,
+       1595,
+       1591,
+       1577,
+       1577,
+       1531
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2,
+       4
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1554,
+       1594,
+       1591,
+       1577,
+       1577,
+       1531
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2,
+       4
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "Q1": {
+    "type": "air_raid",
+    "comps": [
+     {
+      "ships": [
+       1616,
+       1616,
+       1592,
+       1623,
+       1623,
+       1533
+      ],
+      "formation": 2,
+      "formations": [
+       2
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1616,
+       1762,
+       1561,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 2,
+      "formations": [
+       2,
+       3
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "Q2": {
+    "type": "battle",
+    "comps": [
+     {
+      "ships": [
+       1535,
+       1535,
+       1533,
+       1533,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1535,
+       1533,
+       1533,
+       1533,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1535,
+       1533,
+       1533,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1533,
+       1533,
+       1533,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "T": {
+    "type": "battle",
+    "comps": [
+     {
+      "ships": [
+       1558,
+       1558,
+       1558,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1558,
+       1558,
+       1591,
+       1577,
+       1576,
+       1576
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1526,
+       1526,
+       1591,
+       1577,
+       1576,
+       1576
+      ],
+      "formation": 2,
+      "formations": [
+       2
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "U": {
+    "type": "battle",
+    "comps": [
+     {
+      "ships": [
+       1543,
+       1543,
+       1594,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1543,
+       1543,
+       1594,
+       1577,
+       1577,
+       1577
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1543,
+       1543,
+       1591,
+       1577,
+       1577,
+       1577
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1543,
+       1543,
+       1577,
+       1577,
+       1577,
+       1577
+      ],
+      "formation": 1,
+      "formations": [
+       1,
+       2
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1543,
+       1543,
+       1577,
+       1577,
+       1575,
+       1575
+      ],
+      "formation": 1,
+      "formations": [
+       1
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "V": {
+    "type": "battle",
+    "comps": [
+     {
+      "ships": [
+       1616,
+       1616,
+       1592,
+       1623,
+       1623,
+       1533
+      ],
+      "formation": 2,
+      "formations": [
+       2,
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1616,
+       1616,
+       1592,
+       1577,
+       1577,
+       1531
+      ],
+      "formation": 2,
+      "formations": [
+       2,
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1616,
+       1762,
+       1561,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 2,
+      "formations": [
+       2,
+       3
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "W": {
+    "type": "battle",
+    "comps": [
+     {
+      "ships": [
+       1535,
+       1535,
+       1533,
+       1533,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1535,
+       1533,
+       1533,
+       1533,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1535,
+       1533,
+       1533,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1533,
+       1533,
+       1533,
+       1530,
+       1530
+      ],
+      "formation": 4,
+      "formations": [
+       4,
+       5
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "X": {
+    "type": "air_raid",
+    "comps": [
+     {
+      "ships": [
+       1974,
+       1616,
+       1562,
+       1562,
+       1623,
+       1623
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1971,
+       1616,
+       1562,
+       1592,
+       1577,
+       1577
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1971,
+       1616,
+       1561,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1974,
+       1616,
+       1616,
+       1562,
+       1623,
+       1623
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1974,
+       1616,
+       1616,
+       1862,
+       1623,
+       1623
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1971,
+       1616,
+       1594,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1971,
+       1616,
+       1591,
+       1577,
+       1577,
+       1577
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1971,
+       1763,
+       1594,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1971,
+       1591,
+       1577,
+       1577,
+       1577,
+       1577
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     }
+    ]
+   },
+   "Z": {
+    "type": "boss",
+    "comps": [
+     {
+      "ships": [
+       1974,
+       1616,
+       1562,
+       1562,
+       1623,
+       1623
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1971,
+       1616,
+       1562,
+       1592,
+       1577,
+       1577
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1971,
+       1616,
+       1562,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1971,
+       1616,
+       1561,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1974,
+       1616,
+       1616,
+       1562,
+       1623,
+       1623
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1974,
+       1616,
+       1616,
+       1862,
+       1623,
+       1623
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1971,
+       1616,
+       1594,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1971,
+       1763,
+       1594,
+       1591,
+       1577,
+       1577
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     },
+     {
+      "ships": [
+       1971,
+       1594,
+       1591,
+       1577,
+       1577,
+       1577
+      ],
+      "formation": 3,
+      "formations": [
+       3
+      ],
+      "weight": 1
+     }
+    ]
+   }
+  }
+ },
  "6-1": {
   "id": "6-1",
   "nodes": {

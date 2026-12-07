@@ -1,6 +1,6 @@
 ---
 name: brainoff
-description: Use the local KanColle sortie simulator & optimizer (`poi-plugin-brainoff` / 「关闭大脑」) to simulate fleets, optimize fleet compositions & equipment loadouts across all 40 Phase 2 normal maps (1-1 to 7-5), calculate practice (演习) odds, saury-event fishing routes, weekly kill quests, Land-Based Air Squadrons (基地航空队), and push recommended loadouts directly to POI's in-game one-click fleet & equipment filter (`plan.json`). Trigger whenever the user asks how to compose/equip a fleet, estimate Boss reach / S-rate / retreat / resource cost, or plan a sortie/practice in KanColle.
+description: Use the local KanColle sortie simulator & optimizer (`poi-plugin-brainoff` / 「关闭大脑」) to simulate fleets, optimize fleet compositions & equipment loadouts across all 37 Phase 2 normal maps (1-1 to 7-5, incl. 5-6; 43 map ids with gauge splits), calculate practice (演习) odds, saury-event fishing routes, weekly kill quests, Land-Based Air Squadrons (基地航空队), and push recommended loadouts directly to POI's in-game one-click fleet & equipment filter (`plan.json`). Trigger whenever the user asks how to compose/equip a fleet, estimate Boss reach / S-rate / retreat / resource cost, or plan a sortie/practice in KanColle.
 ---
 <!-- managed-by: {{PKG_NAME}}@{{PKG_VERSION}} -->
 
@@ -39,6 +39,8 @@ description: Use the local KanColle sortie simulator & optimizer (`poi-plugin-br
 | 固定现有阵容，只优化配装 / 站位 / 阵型 | `node "{{CLI_PATH}}" opt X --global --fix-fleet N` 或 `--ships "名1,名2,..."`（加 `--lock-order` 锁定顺位） |
 | 追求每 Boss S 胜综合资源成本最低 | `node "{{CLI_PATH}}" opt X --global --obj costPerS [--min-s 80]` |
 | 追求 Boss A 胜（兼顾 S 胜非劣） | `node "{{CLI_PATH}}" opt X --global --obj bossA [--s-guard]` |
+| 5-6 第一段运输条：清空 TP 的期望出击次数最少 | `node "{{CLI_PATH}}" opt 5-6-1 --global --obj tp [--tp-left N]` |
+| 5-6 第一段运输条：清空 TP 的期望综合成本最低 | `node "{{CLI_PATH}}" opt 5-6-1 --global --obj costPerTpClear [--max-sorties K]` |
 | 指定节点达成评价或非战斗点到达（如 7-4 O） | `node "{{CLI_PATH}}" opt X --global --obj nodeS --target-nodes H,I,J:A`（到达可写 `O` 或 `J:到达`） |
 | 周常击沉任务（补给 / 潜艇 / 空母） | `node "{{CLI_PATH}}" opt X --global --obj kills --target-stype SS`（`AP`/`CV`/舰种 ID，`--kill-scope route\|boss`） |
 | 秋刀鱼渔点刷取 | `node "{{CLI_PATH}}" opt X --global --preset sanma [--fish-gear 4@spread] [--per-cost]` |
@@ -46,23 +48,23 @@ description: Use the local KanColle sortie simulator & optimizer (`poi-plugin-br
 | 基地航空队（6-4 / 6-5 / 7-4） | `sim X N --lbas port` / `opt X --global --lbas auto` / `lbas [6-4]` |
 | 查看 / 切换 / 清空当前 POI 方案集 | `node "{{CLI_PATH}}" plan show` / `plan use N` / `plan remove N` / `plan clear` |
 
-支持全部 40 张二期常规海域 ID：`1-1`–`1-6`、`2-1`–`2-5`、`3-1`–`3-5`、`4-1`–`4-5`、`5-1`–`5-5`、`6-1`–`6-5`、`7-1`、`7-2-1`、`7-2-2`、`7-3-1`、`7-3-2`、`7-4`、`7-5-1`、`7-5-2`、`7-5-3`。
+支持全部 43 个二期常规海域 ID：`1-1`–`1-6`、`2-1`–`2-5`、`3-1`–`3-5`、`4-1`–`4-5`、`5-1`–`5-5`、`5-6-1`、`5-6-2`、`5-6-3`、`6-1`–`6-5`、`7-1`、`7-2-1`、`7-2-2`、`7-3-1`、`7-3-2`、`7-4`、`7-5-1`、`7-5-2`、`7-5-3`。
 
 ## 常用参数
 
-- **海域阶段与血条**：`--phase pre|final|post|all`；多击沉血条图可用 `--gauge-left N`（1 = 斩杀，≥2 = 磨血；6-5 同时匹配对应剩余击沉数的敌编成与基地空袭）。
-- **状态与阵型**：`--hq N`、`--cond 49|85`（`opt` 中 `--sparkle` = 85、`--use-snapshot-cond` = 按当前士气）、`--current-hp`、`--form 1..6`、`--boss-form 1..6`、`--no-night`、`--no-retreat`、`--night-nodes H,I`。
+- **海域阶段与血条**：`--phase pre|final|post|all`；多击沉血条图可用 `--gauge-left N`（1 = 斩杀，≥2 = 磨血；6-5 同时匹配对应剩余击沉数的敌编成与基地空袭）。5-6 拆为三段：`5-6-1` 运输条（TP 280，`--tp-left N` 指定剩余 TP，`--obj tp` 寻优；机关出击用 `--phase post --target-nodes R`）、`5-6-2`（Boss N，击沉 2 次）、`5-6-3`（Boss Z，击沉 3 次）。
+- **状态与阵型**：`--hq N`、`--cond 49|85`（`opt` 中 `--sparkle` = 85、`--use-snapshot-cond` = 按当前士气）、`--night-nodes H,I`（sim / opt 通用）。**仅 `sim`**：`--current-hp`、`--form 1..6`、`--boss-form 1..6`、`--node-form C=4,D=3`、`--no-night`、`--no-retreat`、`--sub-supplies N`（`opt` 不接受这些选项，阵形与夜战由寻优器决定）。
 - **能动分歧选路**：`--route-choice A=D,C=F`（适用于 4-5 / 5-3 / 5-5 / 7-4；全局寻优在未固定时也会自动搜索最优分歧）。
-- **舰娘与任务约束**：`--include 名`、`--exclude 名`、`--flag CL,DD`、`--require-flag-ship 名`、`--min-lv 10`、`--min-ships` / `--max-ships`、`--require-stype "DD>=4,CV/CVL<=1"`、`--require-group "阳炎|不知火>=2"`、`--healthy`、`--include-exp`、`--include-dock`。舰名按改造链身份匹配，歧义时会提示填写全名。
+- **舰娘与任务约束**：`--include 名`、`--exclude 名`、`--flag CL,DD`、`--require-flag-ship 名`、`--min-lv 10`、`--min-ships` / `--max-ships`、`--require-stype "DD>=4,CV/CVL<=1"`、`--require-group "阳炎|不知火>=2"`、`--healthy`、`--include-exp`、`--include-dock`。舰名按改造链身份匹配，歧义时会提示填写全名。`--include`、`--require-flag-ship`、`--require-group`（仅 `>=` / `=N>0` 条件）点名的舰豁免 `--min-lv`（如大鲸 Lv1 当旗舰不必再加 `--min-lv 1`，结果会注明「…因 --require-flag-ship 点名已放行」）。
 - **装备规则与增设**：`--ban-equip DC,#226,装备名`、`--require-equip "LIGHT>=2,ASONAR>=2"`、`--keep-ex-slot`（默认已开的补强增设与主格联合分配，未开增设不会被使用）。
 - **成本与桶规则**：`--fuel-w/--ammo-w/--steel-w/--baux-w`（默认 1/1/1/3）、`--auto-resource-weights`、`--bucket-cost 300`、`--bucket-minutes 60`（默认按修理时间 > 60 分计 1 桶，`--bucket-rule legacy` 切回中/大破计桶）、`--pareto`（同时寻找省资备选）、`--compare-sparkle`（同种子对比刷闪收益）。
 - **基地航空队（6-4 / 6-5 / 7-4）**：默认关闭；支持 `--lbas port`、`--lbas auto`（仅 `opt`）、`--lbas "<机体,...> @ 节点"`、`--lbas-targets`、`--lbas-raid auto|on|off`、`--lbas-defense`、`--lbas-release`、`--lbas-virtual`。
-- **可复现与速度**：`--seed 42`、`--budget 0.2..60`（默认 6.5）、`--trials N`、`--workers N`、`--max-wall 秒`（0 = 不限时）。
+- **可复现与速度**：`--seed 42`（sim / opt）；以下仅 `opt`：`--budget 0.2..60`（默认 6.5）、`--trials N`（复验场次；`sim` 的场次是第 3 个位置参数，如 `sim 2-5 1 3000`）、`--workers N`、`--max-wall 秒`（0 = 不限时）。
 
 ## 推送方案到 POI 一键筛选与出击阵型提示（`plan.json`）
 
 给出最终推荐的出击配队与配装时，务必推送到 POI（纯前端 UI 过滤与提示，不发任何游戏请求，兼容原版与 `kancolle-chs`）：
-- **最简便方式**：在 `opt` 或 `sim` 命令加上 `--push-plan`（替换全部）或 `--append-plan`（追加到多套方案集），可选 `--push-rank 1..N`、`--push-fleet 1..4`。命令会自动写入结构化的 `formations` / `routeChoices` / `nightNodes`。
+- **最简便方式**：在 `opt` 或 `sim` 命令加上 `--push-plan`（替换全部）或 `--append-plan`（追加到多套方案集），可选 `--push-rank 1..N`（仅 opt）、`--push-fleet 1..4`、`--plan-title 标题`。命令会自动写入结构化的 `formations`（默认阵形 + 模拟中各点实际使用的阵形）/ `routeChoices` / `nightNodes`（Boss 夜战按模拟设定；纯潜 Boss 图如 1-5 为不进夜战）。追加时同一海域的同一支舰队（按舰娘）会更新原方案，不同舰队追加为新方案；给了 `--plan-title` 时按「标题 + 海域」识别同一方案。
 - **多套方案集（适合一个任务需打多张图、配多套不同阵容）**：写入 `version: 2` 的 `plans` 数组，玩家可在 POI 面板点击方案标题下拉一键切换：
 
 ```json
@@ -94,6 +96,7 @@ description: Use the local KanColle sortie simulator & optimizer (`poi-plugin-br
 }
 ```
 
+- **字段约束**（`/api/plan` 会校验，不合法返回 400）：`map` 为海域 id 或基础海域（如 `5-6`），多图用逗号分隔；`fleetIndex` 为 1~4；装备格为 `{ "masterId": 正整数, "name": … }` 或 `null`（空格）；`formations.nodes` 的值为阵形编号 1~6。追加时双方都有 `id` 则按 `id` 判断是否同一方案，否则按「标题 + 海域」。
 - **单套通用阵容打多张图**：可在单套方案内提供 `mapRules`（按海域分别配置 `formations` / `routeChoices` / `nightNodes` / `bossNight`），例如 `"mapRules": { "2-1": { "formations": { "default": 1, "nodes": { "C": 4, "D": 3 } }, "nightNodes": { "H": true } }, "2-2": { "formations": { "default": 1 }, "nightNodes": { "K": true } } }`。
 - **游戏内效果**：
   - **编成 → 舰船选择**：跨舰种分页直接筛出当前激活方案的 1–6 号舰并按顺位排列。
@@ -105,4 +108,4 @@ description: Use the local KanColle sortie simulator & optimizer (`poi-plugin-br
 - **关键指标**：`Boss到达率 / Boss S胜率 [95%CI] / A胜+ / 斩杀率` 均以**全部出击**为分母（`进Boss后S` 为条件概率）；同时关注 `劝退率`、`沟率`、`场均资源 / 每S综合`、`场均桶耗`、`主要路线` 与 `劝退点分布`。
 - **统计显著性**：蒙特卡洛结果带有 95% 置信区间；配对比较看 `z` 值（`|z| ≥ 2` 才具统计意义），接近的方案可加大 `--trials` 或换 `--seed` 复验。
 - **务必转述警告**：如实向玩家转述 `⚠️ 海域提示`（未建模机制或争议阈值）、`⚠️ 截断提示`（全局寻优超时截断时可加 `--max-wall 0` 重跑）以及 `FLEET_LIMIT`（如 1-6 / 6-3 / 6-4 的出击舰种限制）。
-- **模型边界**：不支持支援舰队、活动图临时倍卡、卡特琳娜救援与跨场连续掉士气/熟练度；模拟结果为概率估计，不保证单次实战结果。
+- **模型边界**：不支持支援舰队、活动图临时倍卡、卡特琳娜救援、烟幕（発煙装置，玩家逐点手动开启，各站数值仅为上界或未验证）与跨场连续掉士气/熟练度；模拟结果为概率估计，不保证单次实战结果。

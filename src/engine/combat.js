@@ -144,7 +144,17 @@ const hasInstallationAttackPlane = (s) => {
   const mp = s.maxPlanes || s.planes || [];
   return (s.equips || []).some((e, i) => (mp[i] || 0) > 0 && isInstallAttackEquip(e));
 };
-const isCarrierStyleShelling = (s) => isCarrier(s) || (isAbyssal(s) && !!s.isInstallation && hasInstallationAttackPlane(s));
+// Wave 62 (audit62 D1): 速吸改 (352) carrying a torpedo bomber (type 8) and 山汐丸改 (717) / しまね丸改 (1008) carrying a dive bomber
+// (type 7) shell like carriers (ww「速吸改」「艦攻を1つでも搭載すると計算式が空母の計算式」「中破したり艦攻が全滅すると空母同様に攻撃が不可」;
+// ww「山汐丸改」「昼砲撃戦における艦爆装備・非装備時の挙動は、速吸改が艦攻を搭載した際と同じ」; ww「戦闘について」): carrier formula
+// (incl. the seaplanes' bombing), no shelling at 中破+ or with no bomber plane left (no fallback to surface shelling), carrier
+// installation-targeting rules, no artillery spotting; CVCI stays carrier-only. Without the item they are plain surface ships.
+const AO_CARRIER_SHELL_TYPE = { 352: ETYPE.TORP_BOMBER, 717: ETYPE.DIVE_BOMBER, 1008: ETYPE.DIVE_BOMBER };
+const isAoCarrierStyle = (s) => {
+  const t = AO_CARRIER_SHELL_TYPE[s.masterId || 0];
+  return t != null && !isAbyssal(s) && (s.equips || []).some((e) => e && e.type2 === t);
+};
+const isCarrierStyleShelling = (s) => isCarrier(s) || isAoCarrierStyle(s) || (isAbyssal(s) && !!s.isInstallation && hasInstallationAttackPlane(s));
 const isBB = (s) => s.stype === STYPE.BB || s.stype === STYPE.FBB || s.stype === STYPE.BBV || s.stype === STYPE.XBB;
 const isCVB = (s) => s.stype === STYPE.CVB;
 
@@ -245,6 +255,7 @@ const SPEED_GROUP_RULES = {
   FAST_A: {
     20: [
       { t: 1, n: 1 }, // 涡轮 + 新型1
+      { t: 1, o: 2 }, // 涡轮 + 强化2 (ww「速力」1|0|2 → 最速 / en Fast A T + 2×(+10); zh 表未列此行; Wave 62 audit62 S2)
       { n7: 2 },      // ★7新型2 (无需涡轮)
     ],
     15: [
@@ -343,10 +354,11 @@ const SPEED_GROUP_RULES = {
   SLOW_E: {
     // 凤翔改二战: 单装新型锅炉即可高速，涡轮+新型可达高速+ (zh.kcwiki)；20kt 及涡轮+强化1 依据 wikiwiki.jp/常规低速推论
     20: [
-      { t: 1, n: 2 }, // 涡轮 + 新型2 (依据 wikiwiki.jp「速力」)
+      { t: 1, n: 2 },       // 涡轮 + 新型2 (依据 wikiwiki.jp「速力」)
+      { t: 1, n: 1, o: 2 }, // 涡轮 + 新型1 + 强化2 (ww「速力」1|1|2 → 最速 / en Houshou K2 T + 2×(+10) + (+13) = fast++; Wave 62 audit62 S3)
     ],
     15: [
-      { t: 1, n: 1 }, // 涡轮 + 新型1
+      { t: 1, n: 1 }, // 涡轮 + 新型1 (含 1|1|1 涡轮+新型1+强化1: ww 高速+; en 表记为 fast++ "?"，未验证，按 ww)
     ],
     10: [
       { n: 1 },       // 单装新型1 (无需涡轮，zh.kcwiki 明示)
@@ -502,15 +514,48 @@ function planSpeedUpgradeForShip(shipDef, targetSpeed, pool, used, canEquipFn, c
     while (remB > 0 && usedNPlain < newPlain.length) { mainPids.push(newPlain[usedNPlain++]); remB--; }
     while (remB > 0 && usedN7 < newStar7s.length) { mainPids.push(newStar7s[usedN7++]); remB--; }
 
+    // Wave 62 (audit62 O4): no turbine went to the opened empty ex slot (the rule needs none, e.g. 高速A ★7 新型缶 x1 / x2) ->
+    // a boiler the ex slot accepts takes it and frees a main slot (api_mst_equip_exslot_ship 34 / 87: 島風改, 天津風改 / 改二,
+    // 時雨改三, 吹雪改三 / 改三護 -- canEquipExFn decides). Cheapest kind first (強化型缶, then 新型缶, then ★7 新型缶); the main
+    // slot count, i.e. the plan's rank, is the same whichever boiler moves.
+    let exPid = exTurbPid;
+    if (exPid == null && canUseExTurb && canEquipExFn && mainPids.length) {
+      const exRank = (pid) => (pool[pid].id === ENH_BOILER_ID ? 0 : (pool[pid].lv || 0) >= 7 ? 2 : 1);
+      let k = -1;
+      for (let i = 0; i < mainPids.length; i++) {
+        const e = pool[mainPids[i]];
+        if (e.id === TURBINE_ID || !canEquipExFn(shipDef, e)) continue;
+        if (k < 0 || exRank(mainPids[i]) < exRank(mainPids[k])) k = i;
+      }
+      if (k >= 0) exPid = mainPids.splice(k, 1)[0];
+    }
+
     if (mainPids.length > mainSlotCap) continue;
 
     // Rank: fewest main slots first, then fewest ★7 new boilers, then fewest total new boilers
     const score = mainPids.length * 100 + usedN7 * 15 + usedNPlain * 5;
     if (!best || score < best.score) {
-      best = { ok: true, exTurbPid, mainPids, score };
+      // exTurbPid: the item placed in the ex slot (a turbine, or since Wave 62 possibly a boiler; name kept for the callers)
+      best = { ok: true, exTurbPid: exPid, mainPids, score };
     }
   }
   return best || { ok: false };
+}
+
+// Wave 65: a ship's effective range (engine rule, used by cloneShipForSortie): the larger of the base range (shipDef.range =
+// master api_leng; 1 when unknown) and every equipped item's range, plus the visible fit-bonus range (noro6 bonusData).
+function rangeWithItems(baseRange, items, bonusRange = 0) {
+  let r = baseRange != null ? baseRange : 1;
+  for (const e of items) if (e && (e.range || 0) > r) r = e.range;
+  return r + (bonusRange || 0);
+}
+// Effective range of a player ship with its equipment (main slots + ex slot), or with `items` (main + ex items, nulls ignored)
+// instead -- the optimizer's range-aware equipment checks (Wave 65) use it; same items -> same value as cloneShipForSortie.
+function calcShipRange(shipDef, items = null) {
+  const list = (items || [...(shipDef.equips || []), shipDef.exEquip || null]).filter(Boolean);
+  const meta = getShipMasterMeta(shipDef.masterId);
+  const vb = list.length ? calcVisibleEquipBonus({ ...shipDef, ctype: shipDef.ctype || meta?.ctype || 0, rootId: shipDef.rootId || meta?.rootId || 0 }, list) : null;
+  return rangeWithItems(shipDef.range, list, vb ? vb.range : 0);
 }
 
 // Create battle-ready mutable clone of a ship for one sortie (preserving exact physical slotPlanes indices even when empty slots are null!)
@@ -543,7 +588,7 @@ function cloneShipForSortie(shipDef, isEnemy = false) {
   }
   const planes = maxPlanes.slice();
 
-  let eqFp = 0, eqTorp = 0, eqAa = 0, eqArmor = 0, eqEva = 0, eqAsw = 0, eqLos = 0, eqAcc = 0, eqBomb = 0, improvArmor = 0, maxRange = shipDef.range != null ? shipDef.range : 1;
+  let eqFp = 0, eqTorp = 0, eqAa = 0, eqArmor = 0, eqEva = 0, eqAsw = 0, eqLos = 0, eqAcc = 0, eqBomb = 0, improvArmor = 0;
   for (const e of equips) {
     eqFp += e.fp || 0;
     eqTorp += e.torp || 0;
@@ -558,7 +603,6 @@ function cloneShipForSortie(shipDef, isEnemy = false) {
       if (e.type2 === ETYPE.BULGE_M) improvArmor += 0.2 * e.lv;
       else if (e.type2 === ETYPE.BULGE_L) improvArmor += 0.3 * e.lv;
     }
-    if ((e.range || 0) > maxRange) maxRange = e.range;
   }
 
   // Visible equipment stat bonuses (蓝字加成 from noro6/kc-web bonusData):
@@ -573,9 +617,9 @@ function cloneShipForSortie(shipDef, isEnemy = false) {
   let bonusTorp = 0;
   let bonusAsw = 0;
   let bonusAa = 0;
+  const maxRange = rangeWithItems(shipDef.range, equips, vBonus ? vBonus.range : 0); // (Wave 65: shared with calcShipRange)
   if (vBonus) {
     eqAcc += vBonus.acc || 0;
-    if (vBonus.range) maxRange += vBonus.range;
     if (shipDef.nakedStats) {
       eqFp += vBonus.fp || 0;
       eqTorp += vBonus.torp || 0;
@@ -768,6 +812,37 @@ function calcShipAA(ship) {
 
 // AACI (#1-#53) table, per-ship matching and fleet roll: see ./aaci.js (data-driven rewrite, audit18 spec).
 
+// Wave 62 (audit62 A3): 対空噴進弾幕 (Anti-Air Rocket Barrage, AARB) of 274 12cm30連装噴進砲改二 on BBV / CV / CVB / CVL / CAV / AV
+// (en Aerial_Combat §Anti-Air Rocket Barrage; ww「12cm30連装噴進砲改二」発動率について; zh 航空战 对空喷进弹幕). Rate —
+// Wave 63 (geminireview §41-2, sources re-checked): the additive form of ww + zh (2 of the 3 wikis; noro6 kc-web getHunshinRate too):
+//   AARB = (AdjAA_ship + 0.9 × Luck) / 281 + 0.15 × (min(N_274, 3) − 1) + Ise-class bonus,
+// AdjAA_ship = the ship's adjusted AA incl. 0.75 × visible bonus, even-rounded (calcShipAA = ww 加重対空 / zh 加权对空). N = 3:
+// ww「+30%程度…？」, zh linear「每多1个+15%」, noro6 +0.3 for N >= 3 -> +0.30, N > 3 capped there "?" (zh alone would go on;
+// KC3 caps N at 3 too). Ise-class bonus: ww / zh +25 % (ww: verified on 日向改 only) -> kept for 伊勢改 / 日向改 "?"; 伊勢改二 /
+// 日向改二 (553 / 554) +30 % from KCNav (data/kcnav/aarb_validation.json: 609 targeted K2 ship-phases on 5-6 / 6-4 / 6-5 / 7-4 /
+// 7-5, 7 damaged vs 19.6 expected at +25 % (z −2.9), 10.3 at +30 % (z −1.0); profile maximum +0.33, +0.25 rejected at ΔLL 5.1;
+// same-node K2 with / without 274 without the q model: rate 0.966 (0.93–0.99) at mean S 182 -> +0.28~0.34). Luck uncapped
+// (ww「運キャップの有無は不明」; noro6 caps at 50; KCNav cannot tell). Divergence: en + KC3Kai use kankenRJ's closed form
+// (AdjAA + 0.9 Luck) / (400 − (40 N + 48 + 30 + 70 Ise)) — the same for one item (282 vs 281) but lower for 2 items (−5~9 pp)
+// and the Ise class (−5~13 pp); Wave 62 had used it; KCNav rejects it for the Ise class (z +4.0, ΔLL −5.3 vs the additive form)
+// and fits non-Ise single-item carriers equally (N >= 2 cannot be tested: 28 rows). Can exceed 100 % (en, ww: no cap stated).
+// Our side only (the practice
+// opponent's AARB is not modelled). Rolled once per ship per air-attack phase (each opening-airstrike wave incl. air-raid and
+// aerial-battle nodes; the enemy jet assault would also count but abyssal jets are not modelled); success = that ship takes no
+// airstrike damage in that phase (ww「航空戦の間に限り、航空攻撃のダメージを全て無効化」); shootdowns are unchanged; not in
+// shelling (ww: the carrier's shelling attack is not blocked), LBAS or support.
+const AARB_ITEM_ID = 274;
+const AARB_STYPES = new Set([STYPE.BBV, STYPE.CV, STYPE.CVB, STYPE.CVL, STYPE.CAV, STYPE.AV]);
+const ISE_CLASS_CTYPE = 2; // 伊勢型 (api_ctype)
+const ISE_K2_IDS = new Set([553, 554]); // 伊勢改二 / 日向改二 (Wave 63: KCNav-fitted +30 %)
+function calcAarbRate(ship) {
+  if (!ship || ship.isEnemy || !AARB_STYPES.has(ship.stype)) return 0;
+  const n = (ship.equips || []).filter((e) => e && e.id === AARB_ITEM_ID).length;
+  if (!n) return 0;
+  const iseBonus = ship.ctype !== ISE_CLASS_CTYPE ? 0 : (ISE_K2_IDS.has(ship.masterId || 0) ? 0.30 : 0.25);
+  return (calcShipAA(ship).adjustedAA + 0.9 * (ship.luck || 0)) / 281 + 0.15 * (Math.min(n, 3) - 1) + iseBonus;
+}
+
 // --- Hit, Damage, Overkill Protection & Damcon ---
 // Per zh.kcwiki / en.kancollewiki.net: morale is checked AFTER battle-entry -3 deduction -> Sparkled >= 50!
 function getMoraleAtkMod(cond, isTorp = false) {
@@ -839,6 +914,12 @@ function calcCarrierProfBonuses(ship, cvciType = null) {
       accExpSum += PROF_INTERNAL_MID[alv];
       accCount++;
       critDmgSum += isSlot0 ? PROF_CRIT_BONUS_SLOT1[alv] : PROF_CRIT_BONUS_OTHER[alv];
+    } else if (isAswHayabusa(e)) {
+      // Wave 62 (audit62 A4): 一式戦 隼II型改(20戦隊) / 隼III型改(熟練/20戦隊) — ww「艦載機熟練度」: at max proficiency +16 % in
+      // slot 1, +8 % per other slot (vs 20 / 10 % for bombers) on the crit damage of the airstrike / carrier shelling / aircraft
+      // ASW. Below max: 0.8 × the bomber table "?" (ww gives only the max values). Their effect on crit rate / accuracy (ww *14)
+      // has no formula -> not modelled.
+      critDmgSum += 0.8 * (isSlot0 ? PROF_CRIT_BONUS_SLOT1[alv] : PROF_CRIT_BONUS_OTHER[alv]);
     }
     if (isAtkPlane) {
       critRateSum += Math.floor((isSlot0 ? 0.8 : 0.6) * PROF_CRIT_RANK_CONST[alv]);
@@ -1033,8 +1114,11 @@ function calcPtAccEquipMod(atk) {
   if (c.spb >= 1) m *= 1.5;
   const dbj = Math.max(c.db, c.jet);
   if (dbj >= 1) m *= dbj >= 2 ? 1.38 * 1.2 : 1.38;
-  if (c.boat >= 1) m *= c.boat >= 2 ? 1.45 * 1.3 : 1.45;
-  else if (c.katsu >= 2) m *= 1.3;
+  // Wave 62 (audit62 N5): the 2nd-item factor (×1.3) is shared by the armed boats and the Ka-Tsu (ww「PT小鬼群」: the Ka-Tsu 2-item
+  // bonus「武装大発・装甲艇(AB艇)2積み以上時の補正とは重複せず、片方のみ適用」): (boat ≥ 1 ? 1.45 : 1) × ((boat ≥ 2 || Ka-Tsu ≥ 2) ? 1.3 : 1)
+  // "?" (accuracy side by analogy with the damage table; en Template:Anti-PT_Imp_Setups Ka-Tsu 2nd 1.3). Was: Ka-Tsu only without boats.
+  if (c.boat >= 1) m *= 1.45;
+  if (c.boat >= 2 || c.katsu >= 2) m *= 1.3;
   return m;
 }
 // Damage equipment modifier (zh / ja / en): small gun 1.5 (x1.4), secondary 1.3, AA gun 1.2 (x1.2), lookout 1.1, SPB / SPF 1.2,
@@ -1049,10 +1133,13 @@ function calcPtDmgEquipMod(atk) {
   if (c.spb >= 1) m *= 1.2;
   const dbj = Math.max(c.db, c.jet);
   if (dbj >= 1) m *= dbj >= 2 ? 1.4 * 1.3 : 1.4;
-  if (c.boat >= 1) {
-    m *= c.boat >= 2 ? 1.2 * 1.1 : 1.2;
-    m *= Math.pow(1 + (c.boatStars / c.boat) / 50, Math.min(c.boat, 2));
-  } else if (c.katsu >= 2) m *= 1.1;
+  // Wave 62 (audit62 N5): (boat ≥ 1 ? 1.2 : 1) × ((boat ≥ 2 || Ka-Tsu ≥ 2) ? 1.1 : 1) (ww「PT小鬼群」: 特四式内火艇(改) 1 item ×1.0,
+  // 2+ ×1.1,「武装大発・装甲艇2積み以上時の補正とは重複せず、片方のみ適用」) — was: the Ka-Tsu factor only without armed boats. The
+  // improvement factor (1 + avg★/50)^min(n, 2) is the armed landing craft's / AB boats' only (ww「計算式は(1+★平均/50)^(武装大発・AB艇の
+  // 装備個数)」, at most squared); Ka-Tsu ★ does not count.
+  if (c.boat >= 1) m *= 1.2;
+  if (c.boat >= 2 || c.katsu >= 2) m *= 1.1;
+  if (c.boat >= 1) m *= Math.pow(1 + (c.boatStars / c.boat) / 50, Math.min(c.boat, 2));
   return m;
 }
 // Ship type accuracy modifier: DD / DE 1.0, CL / CLT / CT 0.82, all others 0.7 (zh: CV / CVL "?").
@@ -1068,17 +1155,56 @@ function calcPtHitTerm(accTerm, atk, kind) {
   if (kind === 'torp') return base;
   return Math.floor(base * calcPtAccEquipMod(atk) * getPtShipTypeAccMod(atk) * (kind === 'night' ? 0.7 : 1.0));
 }
-// Post-cap power vs PT (before spotting / CI post-cap multipliers and crit; zh 伤害计算 line A = [post-cap × 对PT补正 × 触接] ×
-// 特殊攻击): shell (0.3P + √P + 10) × equipment; torp the same without equipment; night additionally × 0.6 (zh; ja / en "not
-// verified" -> "?"). ja PT小鬼群 puts the spotting multiplier inside P (losing order).
+// Power vs PT from X: shell (0.3X + √X + 10) × equipment (× the armed-boat improvement); torp the same without equipment; night
+// additionally × 0.6 (zh; ja「夜戦…古い情報のため一旦コメントアウト」/ en "Night Battle data are unclear" -> "?").
+// Wave 62 (audit62 N4): X = floor(capped power) × artillery-spotting / CVCI / day special-attack multiplier × historical bonus
+// (ww「PT小鬼群」: A = (0.3X + √X + 10) × 装備補正 × 改修補正, X = [キャップ後攻撃力] × 弾着観測射撃補正(または空母カットイン補正、昼間特殊砲撃補正)
+// × 海域特効; 雷撃 X = [キャップ後攻撃力] × 海域特効), crit last (floor(A × 1.5 [× proficiency])); the callers pass X and tell applyDamage
+// that the historical bonus is already in (histApplied). Before: the spotting / special multiplier was applied after the PT
+// formula (zh order, now the losing one) and the historical bonus after the crit.
 function calcPtPower(P, atk, kind) {
   const p = Math.max(0, P);
   const base = 0.3 * p + Math.sqrt(p) + 10;
   if (kind === 'torp') return base;
   return base * calcPtDmgEquipMod(atk) * (kind === 'night' ? 0.6 : 1.0);
 }
-// Airstrike / jet assault vs PT: post-cap × 0.5 or 0.8 (zh "0.5 or 0.8", ja「0.5か0.8」, en "Rand[0.5;0.8]"; 50/50 "?").
-const rollPtAirMod = () => (Math.random() < 0.5 ? 0.5 : 0.8);
+// Wave 62 (audit62 D7 / N3): 天霧改二 (903) / 改二丁 (908) vs PT boats (ww「命中と回避について」対PT小鬼群戦 天霧補正 / zh 命中与回避 天雾补正;
+// ww「天霧改二」; en Template:Anti-PT_Imp_Setups gives 65 / 35? = losing values): accuracy +64 for herself, +32 for an adjacent
+// (position ±1) DD / DE, added to the hit term before the formation-multiplier floor (calcHitAndCrit; day, night "?"; not the
+// torpedo phase); targeting: she and those neighbours attack a living PT whenever one exists, before the submarine priority
+// (ww「PTが存在している場合必ずPTを狙う…潜水艦優先攻撃を優越すると見られる」, en「targeting rate is 100%」), uniform among the PTs
+// (vanguard / searchlight weighting not applied "?"), flagship protection still applies (ww / en: a protected PT flagship's
+// protector is hit). Marked per battle on the ally ships as _amagiriAcc (0 / 32 / 64).
+const AMAGIRI_K2_IDS = new Set([903, 908]);
+function markAmagiriPt(fleet) {
+  for (const s of fleet) s._amagiriAcc = 0;
+  fleet.forEach((s, i) => {
+    if (isAbyssal(s) || !AMAGIRI_K2_IDS.has(s.masterId || 0)) return;
+    s._amagiriAcc = 64;
+    for (const n of [fleet[i - 1], fleet[i + 1]]) {
+      if (n && !isAbyssal(n) && (n.stype === STYPE.DD || n.stype === STYPE.DE) && !(n._amagiriAcc > 32)) n._amagiriAcc = 32;
+    }
+  });
+}
+// PT target of an Amagiri-marked attacker, or null (no mark / no living PT)
+function pickAmagiriPtTarget(atk, defenders, formDef) {
+  if (!atk || !(atk._amagiriAcc > 0) || isAbyssal(atk)) return null;
+  const pts = defenders.filter((d) => isAlive(d) && isPtBoat(d));
+  if (!pts.length) return null;
+  const picked = pts[randInt(0, pts.length - 1)];
+  if (picked.isFlagship && !picked.isInstallation) {
+    const protectors = defenders.filter((s) => isAlive(s) && !s.isFlagship && !s.isInstallation && dmgState(s) === 0 && isSub(s) === isSub(picked));
+    if (protectors.length > 0 && Math.random() < getFlagshipProtectionRate(formDef)) return protectors[randInt(0, protectors.length - 1)];
+  }
+  return picked;
+}
+
+// Airstrike / jet assault vs PT: post-cap × 0.5 or 0.8 (zh "0.5 or 0.8", ja「0.5か0.8」, en "Rand[0.5;0.8]").
+// Wave 62 (audit62 A7): rate 60 % / 40 % (en Damage_Calculations §Airstrike Special Bonus, Divinity_123 2024-11: PT Imp 0.5 / 0.8
+// "60% / 40%"; the LBAS model already used 60 / 40 for 0.4 / 0.7), was 50 / 50 "?".
+const rollPtAirMod = () => (Math.random() < 0.6 ? 0.5 : 0.8);
+// Wave 62 (audit62 A7): fleet-airstrike Mod_boss / Mod_Inst [low, high] at 50 / 50 "?" (see runAerialCombat resolveStrikes)
+const AIRSTRIKE_SPECIAL_MOD = { 1586: [1.4, 2.2], 1665: [1.1, 1.7], 1666: [1.1, 1.7], 1667: [1.1, 1.7] };
 
 function calcHitAndCrit(attacker, defender, phaseBase, formAccMod, formEvaMod, opts = {}) {
   const isTorp = !!opts.isTorp;
@@ -1100,7 +1226,9 @@ function calcHitAndCrit(attacker, defender, phaseBase, formAccMod, formEvaMod, o
   //   (no intermediate floor in the zh night formula)
   // - Torpedo: floor(floor(floor(base + 2√Lv + 1.5√Luck + eqAcc + floor(torp/5) + innateTorp) * vanguard) * form * morale)
   // - ASW: floor(floor(base + 2√Lv + 1.5√Luck + ★ + 2·sonar) * form * morale) (vanguard = 1 for ASW in practice)
-  const baseSum = phaseBaseEff + 2 * Math.sqrt(attacker.lv) + 1.5 * Math.sqrt(attacker.luck) + eqAccTerm + torpPowAcc;
+  // Wave 62 (audit62 D7): 天霧補正 vs PT (+64 / +32, see markAmagiriPt), before the formation multiplier; not torpedoes / ASW
+  const amagiriAcc = (!isTorp && !isASW && attacker._amagiriAcc > 0 && isPtBoat(defender)) ? attacker._amagiriAcc : 0;
+  const baseSum = phaseBaseEff + 2 * Math.sqrt(attacker.lv) + 1.5 * Math.sqrt(attacker.luck) + eqAccTerm + torpPowAcc + amagiriAcc;
   const core = isNight
     ? baseSum * vanguardDefHitMult * formAccMod * atkMorale
     : Math.floor(Math.floor(baseSum) * vanguardDefHitMult) * formAccMod * atkMorale;
@@ -1147,6 +1275,8 @@ function calcHitAndCrit(attacker, defender, phaseBase, formAccMod, formEvaMod, o
 // stypes?: [stype] }] for the node; a player ship's multiplier is the product of the groups it matches (one group per ship in the
 // map data). Applied as a post-cap multiplier on every attack of that ship (shelling, torpedo, night, ASW, airstrike, jet
 // assault) in applyDamage, i.e. after the crit multiplier "?" (the wikis give the bonus only as 攻撃力補正; LBAS not included "?").
+// the attacker's historical multiplier as applyDamage applies it (Wave 62: for the PT formula X, see calcPtPower)
+const histMultOf = (atk) => (atk && !atk.isEnemy && atk._histMult > 0 ? atk._histMult : 1);
 function calcHistoricalMult(ship, groups) {
   if (!Array.isArray(groups) || !groups.length || !ship || ship.isEnemy) return 1;
   const root = getRemodelRootId(ship.masterId || 0);
@@ -1158,12 +1288,13 @@ function calcHistoricalMult(ship, groups) {
   return m;
 }
 
-function applyDamage(target, finalAttackPower, ammoPct, isScratchAllowed = true, attacker = null, armorReduction = 0, dmgOut = null) {
+// histApplied (Wave 62 audit62 N4): the caller already multiplied the attacker's historical bonus into the power (PT formula X).
+function applyDamage(target, finalAttackPower, ammoPct, isScratchAllowed = true, attacker = null, armorReduction = 0, dmgOut = null, histApplied = false) {
   if (!isAlive(target) || !Number.isFinite(target.hp)) {
     if (dmgOut) { dmgOut.raw = 0; dmgOut.dealt = 0; }
     return 0;
   }
-  const histMult = attacker && !attacker.isEnemy && attacker._histMult > 0 ? attacker._histMult : 1;
+  const histMult = !histApplied && attacker && !attacker.isEnemy && attacker._histMult > 0 ? attacker._histMult : 1;
   const safePower = (Number.isFinite(finalAttackPower) ? finalAttackPower : 0) * histMult;
   const safeAmmoPct = Number.isFinite(ammoPct) ? ammoPct : 100;
   const northernArmorBonus = (target._inNorthernMap && target.hasNorthernCamo) ? 3 : 0;
@@ -1185,10 +1316,11 @@ function applyDamage(target, finalAttackPower, ammoPct, isScratchAllowed = true,
   }
 
   // Overkill / Flagship / Taiha protection (friendly fleet only)
-  // Per wiki 7-1: Flagship advancing while ALREADY Taiha WITH a Damcon does NOT get free protection -> consumes Damcon!
+  // Wave 62 (audit62 S1): the flagship always keeps its protection. A Taiha flagship that advanced with damage control was already
+  // repaired at the START of this battle (sortie.js -> applyFlagshipDamecon; ww 7-1「戦闘開始した瞬間発動扱い」), so the former
+  // "flagship Taiha + damecon -> no protection, revive at 20 % on a lethal hit" branch is gone.
   if (!target.isEnemy && damage >= target.hp) {
-    const canProtect = (target.isFlagship && !(target.startedTaiha && hasDamcon(target)))
-      || (!target.startedTaiha && target.cond >= 20);
+    const canProtect = target.isFlagship || (!target.startedTaiha && target.cond >= 20);
     if (canProtect) {
       if (target.hp > 1) {
         damage = Math.floor(target.hp * 0.5 + randInt(0, target.hp - 1) * 0.3);
@@ -1229,6 +1361,31 @@ function applyDamage(target, finalAttackPower, ammoPct, isScratchAllowed = true,
   }
 
   return dealt;
+}
+
+// Wave 62 (audit62 S1): damage control of a Taiha flagship that chose to advance (ww「応急修理要員」§使用時の流れ / §旗艦装備時の効果,
+// en Emergency_Repair_Personnel, KC3 SortieManager isDameconDecision). Called by sortie.js at the START of the first battle after
+// the advance (before every phase; consumed even if the battle deals no damage; nodes without a battle never call it).
+// Repair team: HP back to about 50 % (中破) = floor(maxHp * 0.5) — the rounding is "?" (ww「50％程度」, en「50%」); fuel / ammo
+// unchanged. Goddess: full HP + fuel / ammo 100 %; planes are not refilled (en). With both carried the player picks which one to
+// use (ww / en); modelled: the repair team first (the cheap item), each kind in the 補強増設 -> slot 1 -> slot 2 ... order (ww
+// 発動優先順, KC3 findDameCon). The ship is no longer 大破 afterwards, so simulateBattle's startedTaiha is false (normal sinking
+// protection). Returns 'team' / 'goddess' / null (no unused item).
+function applyFlagshipDamecon(ship) {
+  const eqs = (ship.equips || []).filter((e) => e && isDamcon(e));
+  const ordered = [...eqs.filter((e) => e.isExSlot), ...eqs.filter((e) => !e.isExSlot)];
+  const dc = ordered.find((e) => e.id !== DAMCON_IDS.GODDESS) || ordered[0] || null;
+  if (!dc) return null;
+  dc._consumed = true;
+  ship.damconConsumed = (ship.damconConsumed || 0) + 1;
+  if (dc.id === DAMCON_IDS.GODDESS) {
+    ship.hp = ship.maxHp;
+    ship.fuelPct = 100;
+    ship.ammoPct = 100;
+    return 'goddess';
+  }
+  ship.hp = Math.max(ship.hp, Math.floor(ship.maxHp * 0.5));
+  return 'team';
 }
 
 // --- Phase L wave L2: enemy combined fleet phase context (design_lbas §3.3) ---
@@ -1427,7 +1584,16 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
         if (cnt > 0 && isAirCombatPlane(s.equips[i])) {
           // Enemy Stage-1 losses: no jet 0.6 modifier (the jet resistance in wikiwiki「航空戦」/ en is documented for the
           // player's planes only; abyssal jets are not given a reduction).
-          const loss = Math.floor(cnt * (0.035 * randInt(0, 11 - C) + 0.065 * randInt(0, 11 - C)));
+          // Wave 62 (audit62 A6): a practice opponent's planes (player ships on the enemy side, isAbyssal false) take the
+          // PLAYER loss with their own side's air-state constant (AS+ for us = AI for them) incl. the type-57 jet ×0.6, as the
+          // docs state (演习: 对手按玩家舰娘计算); the branch is on the plane owner, not on the attack direction.
+          let loss;
+          if (isAbyssal(s)) {
+            loss = Math.floor(cnt * (0.035 * randInt(0, 11 - C) + 0.065 * randInt(0, 11 - C)));
+          } else {
+            const Co = AIR_STATES[6 - airState].C;
+            loss = Math.floor(cnt * (randFloat(0, Co / 3) + Co / 4) / 10 * (s.equips[i].type2 === ETYPE.JET_FIGHTER_BOMBER ? 0.6 : 1.0));
+          }
           s.planes[i] = Math.max(0, cnt - loss);
         }
       }
@@ -1464,7 +1630,11 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
       poolStats = aaPool.map((s) => calcShipAA(s));
     }
     const sumFleetAA = poolStats.reduce((a, b) => a + b.fleetAAContrib, 0);
-    const fleetAA = Math.floor(defForm.fleetAA * sumFleetAA) * (isAllyDefending ? 2 / 1.3 : 2);
+    // Wave 62 (audit62 A6): the player / abyssal formulas (fleet AA ×2/1.3 vs ×2, guaranteed +1, fixed /10 vs ×0.75/8) follow
+    // the DEFENDING SHIPS, not the attack direction: a practice opponent (player ships on the enemy side) defends with the
+    // player formulas (docs: 演习对手按玩家舰娘计算). In sorties playerDef === isAllyDefending (bit-identical).
+    const playerDef = !isAbyssal(aliveDefs[0]);
+    const fleetAA = Math.floor(defForm.fleetAA * sumFleetAA) * (playerDef ? 2 / 1.3 : 2);
     // AACI candidates = aaPool (surviving defenders + ships sunk by LBAS this battle, see above). ./aaci.js rollAACI skips
     // ships with hp <= 0, so an LBAS-sunk ship is passed as a read-only view with hp 1 (prototype = the ship: equips /
     // masterId / slotPos are read through it, the real ship is not touched). K and guaranteed total (= 1 + fixed) come
@@ -1496,14 +1666,19 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
         // en.kancollewiki.net/Aerial_Combat: guaranteed shootdown = floor(A*AAR) + B.
         // Without AACI: player gets 1, enemy gets 0. When ANY AACI triggers: BOTH player & enemy get full A + B (= 1 + aaci.fixed).
         // AACIs whose A / B split is not given use A = 1, B = total - 1 (project semantics, "?").
+        // Wave 62 (audit62 A2): en Aerial_Combat Guaranteed Shootdown notes「Low AAR: No reduction of the Guaranteed Shootdown have
+        // been observed」— the low tier (0.6 / 1.0) keeps the unreduced guaranteed shootdown (AAR_AACI = 1) "?"; the formula
+        // floor(A × AAR_ship) + B stays for the average / high / very high / extremely high tiers (en: the formula only works for
+        // average AAR; high ones "a reduction of 3" — not modelled).
+        const aGuar = (aShip === 0.6 && aFleet === 1) ? 1 : aShip;
         let loss;
         if (aaci) {
           const split = aaci.A != null && aaci.B != null && aaci.A + aaci.B === aaci.total;
           const A = split ? aaci.A : 1;
           const B = split ? aaci.B : fixedBonus;
-          loss = aShip === 1 ? (1 + fixedBonus) : Math.floor(A * aShip) + B;
+          loss = aGuar === 1 ? (1 + fixedBonus) : Math.floor(A * aGuar) + B;
         } else {
-          loss = isAllyDefending ? Math.floor(1 * aShip) : 0;
+          loss = playerDef ? Math.floor(1 * aGuar) : 0;
         }
         // Proportional shootdown: floor(adjustedAA / 400 * cnt)
         const modCF = cfAA ? (CF_BATTLE.aaModCF[aliveDefs[idx]._cfRole] || 1) : 1;
@@ -1511,7 +1686,7 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
         // Fixed shootdown: player floor((floor(adjustedAA) + floor(fleetAA)) * K / 10), enemy floor((floor(adjustedAA) + floor(fleetAA)) * K * 0.75 / 8)
         if (Math.random() < 0.5) {
           const sumAA = Math.floor(adjustedAA) + Math.floor(fleetAA * aFleet);
-          loss += isAllyDefending
+          loss += playerDef
             ? Math.floor((sumAA * K) / 10)
             : (cfAA ? Math.floor((sumAA * modCF * K * 0.75) / 8) : Math.floor((sumAA * K * 0.75) / 8));
         }
@@ -1573,11 +1748,16 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
     return 1.0;
   };
 
-  const resolveStrike = (attackers, defenders, defForm, contactMod) => {
-    const surfaceTargets = defenders.filter((d) => isAlive(d) && !isSub(d));
-    if (!surfaceTargets.length) return;
-    // Simultaneous opening airstrike: lock target per plane slot at wave start (including flagship protection on pre-wave HP!)
+  // Wave 62 (audit62 A1): the opening airstrike of BOTH sides is simultaneous (en Shooting_Order「Aerial Combat: All at once」;
+  // ww「航空戦」). collectStrikes locks every slot's target for one side (flagship protection by the pre-strike HP); the strikes
+  // of both sides are collected after Stage 2 BEFORE any damage, then resolved (ours first, then the enemy's) — so a ship sunk
+  // during the same airstrike still attacks, and the attackers are the ships alive after LBAS / the jet assault with their
+  // plane counts after Stage 2. (Before: ours ran fully first, and an enemy carrier it sank lost its strike.) Each wave of an
+  // aerial-battle node is one such simultaneous airstrike (runAerialCombat is called per wave).
+  const collectStrikes = (attackers, defenders, defForm, contactMod) => {
     const strikes = [];
+    const surfaceTargets = defenders.filter((d) => isAlive(d) && !isSub(d));
+    if (!surfaceTargets.length) return strikes;
     for (const atk of attackers) {
       if (!isAlive(atk)) continue;
       const shipProf = calcCarrierProfBonuses(atk, false);
@@ -1601,12 +1781,20 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
         if (cnt <= 0 || !isAttackPlane(eq)) continue;
         const target = pickTarget(surfaceTargets, defForm, defenders.length);
         const fitStat = (i === torpBonusSlot ? (atk.bonusTorp || 0) : 0) + (i === bombBonusSlot ? (atk.bonusBomb || 0) : 0);
-        strikes.push({ atk, eq, cnt, target, shipProf, fitStat, isTorpFit: i === torpBonusSlot });
+        strikes.push({ atk, eq, cnt, target, shipProf, fitStat, isTorpFit: i === torpBonusSlot, contactMod });
       }
     }
+    return strikes;
+  };
+  const resolveStrikes = (strikes, aarbShips = null) => {
     for (let k = 0; k < strikes.length; k++) {
-      const { atk, eq, cnt, target, shipProf, fitStat, isTorpFit } = strikes[k];
+      const { atk, eq, cnt, target, shipProf, fitStat, isTorpFit, contactMod } = strikes[k];
       const targetAlreadyDead = !isAlive(target);
+      // Wave 62 (audit62 A3): a ship whose rocket barrage succeeded in this phase takes no airstrike damage (no roll)
+      if (aarbShips && aarbShips.has(target)) {
+        if (ev) ev({ type: 'airStrike', wave: airWave, attacker: atk, target, hit: false, crit: false, rawDamage: 0, dealt: 0, targetAlreadyDead, aarb: true });
+        continue;
+      }
       {
         // Opening airstrike: evasion ignores formation; Hit% = floor(Hit_cap) + profAcc + 1;
         // Crit% = (per-ship bomber proficiency crit sum) + 1 (Mod_type = 0, so enemy also gets 1% crit!)
@@ -1645,8 +1833,13 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
         let power = typeMod * (stat * Math.sqrt(cnt) + 25 + (cfRole ? CF_BATTLE.pow.airAlly[cfRole] : 0));
         power = applyCap(power, CAPS.AIR);
         // Supply depot Mod_Inst x1.5 / x2.4 at 50% / 50% (en Anti-Installation "Airstrike And Land-Base Bonus"); applied post-cap
-        // before the contact multiplier "?" (order not stated). No current map has a depot (extra draw only vs depots).
+        // before the contact multiplier "?" (order not stated). Extra draw only vs depots (6-4 N 集積地棲姫, 7-5 Q 集積地棲姫II).
         if (target.installType === 'depot') power *= (Math.random() < 0.5 ? DEPOT_POSTCAP.airstrike[0] : DEPOT_POSTCAP.airstrike[1]);
+        // Wave 62 (audit62 A7): the other fleet-airstrike special bonuses on normal maps, same place: en Damage_Calculations
+        // §Airstrike Special Bonus Mod_boss 空母棲姫 1586 "1.4? / 2.2?" (rate "?" -> 50 / 50; 6-5 G / H / M) and en Anti-Installation
+        // Mod_Inst Airstrike 砲台小鬼 1665-1667 "1.1? / 1.7?" at 50 / 50 (6-4 N, 7-5 Q). Extra draw only vs these targets.
+        const airSp = AIRSTRIKE_SPECIAL_MOD[target.masterId];
+        if (airSp && isAbyssal(target)) power *= (Math.random() < 0.5 ? airSp[0] : airSp[1]);
         // wikiwiki「航空戦」: aerial contact multiplier applies post-cap BEFORE crit and is floored;
         // (note: en wiki LBAS formula omits the intermediate floor before crit; only 1 distinguishing sample in local logs).
         // PT boats: post-cap × (0.5 or 0.8) inside the contact bracket (zh 伤害计算 §对PT补正 航空战)
@@ -1668,15 +1861,35 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
   const enemyAirState = 6 - airState;
   const enemyContact = rollContact(enemyFleet, enemyAirState);
 
-  if (!isAirRaid) resolveStrike(allyFleet, enemyFleet, enemyForm, allyContact);
-  resolveStrike(enemyFleet, allyFleet, allyForm, enemyContact);
+  // Wave 62 (audit62 A1): lock both sides' targets first, then resolve (see collectStrikes). The random draws are unchanged when
+  // only one side strikes; with both sides the enemy's target picks now come before our hit rolls.
+  const allyStrikes = isAirRaid ? [] : collectStrikes(allyFleet, enemyFleet, enemyForm, allyContact);
+  const enemyStrikes = collectStrikes(enemyFleet, allyFleet, allyForm, enemyContact);
+  // Wave 62 (audit62 A3): rocket barrage, one roll per eligible ship of ours per air-attack phase (only when the enemy strikes;
+  // no draw for fleets without 274 on an eligible ship type)
+  let aarbShips = null;
+  if (enemyStrikes.length) {
+    for (const s of allyFleet) {
+      if (!isAlive(s)) continue;
+      const rate = calcAarbRate(s);
+      if (!(rate > 0)) continue;
+      const ok = Math.random() < rate;
+      if (ev) ev({ type: 'aarb', wave: airWave, ship: s, rate, success: ok });
+      if (ok) (aarbShips || (aarbShips = new Set())).add(s);
+    }
+  }
+  resolveStrikes(allyStrikes);
+  resolveStrikes(enemyStrikes, aarbShips);
 
   return airState;
 }
 
 // --- ASW helpers ---
 const OASW_TAIYOU_KAI_AND_KAGA_K2G_IDS = new Set([380, 529, 381, 536, 382, 889, 646]); // 大鹰/神鹰/云鹰 改·改二, 加贺改二护
-const OASW_CVL_EXCLUDED_IDS = new Set([508, 509, 521, 522, 526, 534, 884]); // 铃谷/熊野航改二, 未改大鹰型/春日丸/八幡丸
+// 铃谷/熊野航改二 only. Wave 62 (audit62 N1): unremodelled 大鷹 (526) / 神鷹 (534) / 雲鷹 (884) / 春日丸 (521) / 八幡丸 (522) follow the
+// generic CVL rule (ww「対潜先制爆雷攻撃」軽空母行 lists only 鈴谷航改二・熊野航改二 as exceptions; en ASW OASW table the same). zh
+// 先制对潜 lists 未改造的大鹰型 / 春日丸 as unable — losing value.
+const OASW_CVL_EXCLUDED_IDS = new Set([508, 509]);
 const OASW_HYUUGA_K2_ID = 554;
 const OASW_FUSOU_CLASS_K2_IDS = new Set([411, 412, 748, 749]); // 扶桑改二/改二补, 山城改二/改二补
 const OASW_YAMATO_SHINSHUU_IDS = new Set([916, 626]); // 大和改二重, 神州丸改
@@ -1738,7 +1951,7 @@ function canOASW(ship) {
     return hasSlotPlane((e) => (e.asw || 0) >= 1 && (isTorpBomber(e) || isDiveBomber(e) || e.type2 === ETYPE.ASW_PATROL || e.type2 === ETYPE.AUTOGYRO));
   }
 
-  // 5. Other CVLs (excl. Suzuya/Kumano Kou K2 & unremodeled Taiyou-class):
+  // 5. Other CVLs (excl. Suzuya/Kumano Kou K2 = OASW_CVL_EXCLUDED_IDS; unremodeled Taiyou-class are ordinary CVLs here, Wave 62):
   //    - totalAsw >= 65 + active ASW>=7 TB/Patrol/Autogyro
   //    - totalAsw >= 50 + sonar + active ASW>=7 TB/Patrol/Autogyro
   //    - totalAsw >= 100 + sonar + active ASW>=1 TB/DB
@@ -1820,6 +2033,11 @@ const MORTAR_ASW_IDS = new Set([639, 640, 949, 958, 187]);
 const MORTAR_ASW_EQ_IDS = new Set([346, 347]);
 // 第百一号輸送艦(改) + 爆雷: day & night ASW; 日枝丸(改): day & night ASW with no equipment requirement
 const TRANSPORT_101_IDS = new Set([945, 727]);
+// Wave 62 (audit62 D3): 第百一号輸送艦 / 改 attack installations first (ww「第百一号輸送艦」「陸上型を優先的に攻撃する特性を持つ。また
+// Nelson Touch等の特殊砲撃参加時でも陸上型を優先して攻撃する」): while a live enemy installation exists the target pool is the
+// installations only — day shelling (after the existing submarine priority; which of the two comes first is "?"), her shot in
+// a ship special attack, and night attacks "?".
+const prefersInstallations = (s) => !!s && !isAbyssal(s) && TRANSPORT_101_IDS.has(s.masterId || 0);
 const HIEMARU_IDS = new Set([1065, 1070]);
 // 熊野丸(改): the only LHA for which an ASW Patrol aircraft satisfies the ASW condition (「熊野丸/改を除き対潜攻撃条件にはならない」)
 const KUMANO_MARU_IDS = new Set([943, 948]);
@@ -1892,7 +2110,18 @@ function canAttackSub(ship) {
   }
   if (isDcStyleAswShip(ship)) return true;
   if (AIR_ASW_GROUP_STYPES.has(ship.stype) && hasGroupAswPlane(ship)) return true;
+  if (isHeavyAswCapable(ship)) return true;
   return false;
+}
+// Wave 62 (audit62 D2): 重巡 / 戦艦 / 巡洋戦艦 / 超弩級 (CA / BB / FBB / XBB) with a NAKED ASW > 0 attack submarines with the depth-charge
+// effect (const 13): ww「対潜攻撃」砲撃戦行動表 *8「大和改二重の状態で海防艦改修により対潜値を得たのちに大和改二に改造した場合」(the
+// 大和改二 exception), ww「大和改二」「改二重で対潜改修を行って改二に戻すと、対潜攻撃を行うようになる」— the rule is the naked ASW, so it
+// is applied to every player ship of these types (only 大和改二 911 can have one today). Night: also "?" (canAttackSubAtNight).
+// NOTE: baseAsw comes from the port panel (portLoader: panel − equipment − visible bonus), so an ASW-modernised 大和改二 has
+// baseAsw > 0 while a plain one has 0; a hand-written definition with a wrong baseAsw / asw would switch this on.
+function isHeavyAswCapable(ship) {
+  return !isAbyssal(ship) && (ship.stype === STYPE.CA || ship.stype === STYPE.BB || ship.stype === STYPE.FBB || ship.stype === STYPE.XBB)
+    && (ship.baseAsw || 0) > 0;
 }
 
 // wikiwiki「対潜攻撃」: 水母・揚陸・航巡・航戦・潜水母艦・工作艦 (default rows)「夜戦では潜水艦に攻撃しない」;
@@ -1902,6 +2131,7 @@ function canAttackSubAtNight(ship) {
   if (!isAbyssal(ship) && ESCORT_NIGHT_ASW_IDS.has(ship.masterId || 0)) return true;
   if (!canAttackSub(ship)) return false;
   if ([STYPE.DE, STYPE.DD, STYPE.CL, STYPE.CLT, STYPE.CT].includes(ship.stype)) return true;
+  if (isHeavyAswCapable(ship)) return true; // Wave 62 (audit62 D2): night too "?" (depth-charge effect)
   return isDcStyleAswShip(ship);
 }
 
@@ -1921,17 +2151,7 @@ function doASWAttack(atk, target, atkFleetLen, defFleetLen, atkForm, defForm, en
   // 警戒(主力艦) = 1.0 / 警戒(警戒艦) = 1.1, zh.kcwiki 警戒阵[主力舰] 1.0 / [警戒舰] 1.1, en Vanguard (Top) 1.0 / (Bottom) 1.1);
   // the 1.1 is not cancelled by an echelon defender (jp *83).
   if (atkForm.isVanguard) aswFormAcc = isVanguardMain(atk.slotPos, atkFleetLen) ? 1.0 : 1.1;
-  const { hit, crit, hitRatePct, critRatePct } = calcHitAndCrit(atk, target, 80, aswFormAcc, defForm.aswEva || defForm.shellEva, {
-    isASW: true,
-    aswAccBonus,
-    vanguardDefHitMult,
-    critCoeff: 1.1,
-    evaPostMult: defForm.aswEvaPost || 1.0,
-  });
-  if (!hit) {
-    if (ev) ev({ type: 'attack', phase, cat: 'asw', attacker: atk, defender: target, hit: false, crit: false, isScratch: false, isSpecial: false, hitRatePct, critRatePct, rawDamage: 0, dealt: 0 });
-    return;
-  }
+  // (Wave 62: the aircraft / depth-charge effect is decided before the hit roll — no random draw — for the proficiency terms below)
   const hasActiveAswAir = atk.equips.some((e, i) => (atk.planes[i] || 0) > 0 && isAswAircraft(e));
   // isAirASW only selects the constant (8 aircraft effect / 13 depth-charge effect). Equipment ASW counted in damage is the same
   // list for both effects (en「Anti-Submarine Warfare」"Only the following equipment count": sonars, depth charges, TB, DB, SPB,
@@ -1947,6 +2167,27 @@ function doASWAttack(atk, target, atkFleetLen, defFleetLen, atkForm, defForm, en
   if (isAirASW && MORTAR_ASW_IDS.has(atkId) && hasAswMortar(atk)) isAirASW = false;
   if (isAirASW && (atk.stype === STYPE.AS || atk.stype === STYPE.AR) && !hasGroupAswPlane(atk)) isAirASW = false;
   const typeConst = isAirASW ? 8 : 13;
+  // Wave 62 (audit62 A4 / N2): plane proficiency on the shelling-phase AIRCRAFT ASW attack of our ships (ww「艦載機熟練度」
+  // 「航空戦・砲撃戦(空母式タイプ)・艦載機を使った対潜攻撃では…クリティカルヒット発生時の攻撃威力が強化」「先制対潜では威力・命中は上昇しない」,
+  // 「爆雷エフェクトが出る対潜攻撃の威力は上昇しない」, 速吸改 exception「艦載機を使った対潜攻撃でも熟練度クリティカル補正が適用されない」;
+  // zh 飞机熟练度 same): the same per-ship terms as the airstrike / carrier shelling (calcCarrierProfBonuses) — crit damage
+  // floor(P × 1.5 × profCritDmgMult) (confirmed); crit rate + profCritRate and accuracy + profAcc "?" (ww 艦載機熟練度 / zh say the
+  // proficiency raises them, ww「命中と回避について」's ASW accuracy formula does not list them). Not for OASW, night ASW, the
+  // depth-charge-effect (const 13) attacks, 352 速吸改 (ww) or 646 加賀改二護 (audit62 verifier).
+  const aswProf = (phase === 'shell' && isAirASW && !atk.isEnemy && atkId !== 352 && atkId !== 646) ? calcCarrierProfBonuses(atk, null) : null;
+  const { hit, crit, hitRatePct, critRatePct } = calcHitAndCrit(atk, target, 80, aswFormAcc, defForm.aswEva || defForm.shellEva, {
+    isASW: true,
+    aswAccBonus,
+    vanguardDefHitMult,
+    critCoeff: 1.1,
+    evaPostMult: defForm.aswEvaPost || 1.0,
+    profAcc: aswProf ? aswProf.profAcc : 0,
+    profCritRate: aswProf ? aswProf.profCritRate : 0,
+  });
+  if (!hit) {
+    if (ev) ev({ type: 'attack', phase, cat: 'asw', attacker: atk, defender: target, hit: false, crit: false, isScratch: false, isSpecial: false, hitRatePct, critRatePct, rawDamage: 0, dealt: 0 });
+    return;
+  }
   let hasSmallSonar = false, hasLargeSonar = false, hasDCP = false, hasDC = false, hasMortar = false, eqAsw = 0, improv = 0;
   let armorReduction = 0;
   // Sonar / depth-charge improvement adds 1.0 × √★ to ASW power (en Improvement ASW column 1; wikiwiki「対潜攻撃」
@@ -1994,9 +2235,13 @@ function doASWAttack(atk, target, atkFleetLen, defFleetLen, atkForm, defForm, en
   const effectiveEqAsw = eqAsw + (atk.bonusAsw || 0);
   let power = (2 * Math.sqrt(Math.max(0, atk.baseAsw)) + 1.5 * effectiveEqAsw + improv + typeConst) * syn * formAsw * engMod * dmgMod;
   power = applyCap(power, CAPS.ASW);
-  if (crit) power = Math.floor(power) * 1.5;
+  // Wave 61d: same post-cap rounding as shelling / torpedo (floor, crit floor(P x 1.5)); the ASW path had the torpedo phase's
+  // missing floor (by analogy with the KCNav-verified torpedo fix and the general post-cap formula; no ASW sample in 5-6 Z / G)
+  let finalPow = Math.floor(power);
+  const critProf = aswProf ? aswProf.profCritDmgMult : 1; // Wave 62 (audit62 A4)
+  if (crit) finalPow = Math.floor(finalPow * 1.5 * critProf);
   const dmgOut = ev ? { raw: 0, dealt: 0 } : null;
-  applyDamage(target, power, atk.ammoPct, true, atk, armorReduction, dmgOut);
+  applyDamage(target, finalPow, atk.ammoPct, true, atk, armorReduction, dmgOut);
   if (ev) ev({ type: 'attack', phase, cat: 'asw', attacker: atk, defender: target, hit: true, crit, isScratch: false, isSpecial: false, hitRatePct, critRatePct, rawDamage: dmgOut.raw, dealt: dmgOut.dealt });
 }
 
@@ -2096,10 +2341,16 @@ function runTorpedoPhase(allyFleet, enemyFleet, allyForm, enemyForm, engMod, isO
         continue;
       }
       // PT boats: 0.3P + √P + 10, no equipment modifier (zh 伤害计算 §对PT补正 雷击)
-      if (isPtBoat(target)) power = calcPtPower(Math.floor(power), atk, 'torp');
-      if (crit) power = Math.floor(power) * 1.5;
+      // Wave 61d: the post-cap power is floored (as shelling / night already do) and a crit floors again after x1.5. Before, a
+      // non-crit torpedo kept the fraction from 1.2√★ / the 0.8 / 1.2 / 0.6 modifiers (e.g. 80.64 instead of 80) and a crit was
+      // floor(P) x 1.5 unfloored: KCNav 5-6 Z / G torpedo hits (5845, data/kcnav/5-6_validation.json) fit s = 0.997 before, 1.000
+      // after in every split (open / closing, ★, engagement, formation, 中破, above the cap), log-likelihood +399 (G) / +82 (Z).
+      // Wave 62 (audit62 N4): vs PT X = floor(cap) × historical bonus, A = 0.3X + √X + 10, crit last (ww「PT小鬼群」雷撃戦)
+      const ptT = isPtBoat(target);
+      let finalPow = ptT ? calcPtPower(Math.floor(power) * histMultOf(atk), atk, 'torp') : Math.floor(power);
+      if (crit) finalPow = Math.floor(finalPow * 1.5);
       const dmgOut = ev ? { raw: 0, dealt: 0 } : null;
-      applyDamage(target, power, atk.ammoPct, true, atk, 0, dmgOut);
+      applyDamage(target, finalPow, atk.ammoPct, true, atk, 0, dmgOut, ptT);
       if (ev) ev({ type: 'attack', phase, cat: 'torp', attacker: atk, defender: target, hit: true, crit, isScratch: false, isSpecial: false, hitRatePct, critRatePct, rawDamage: dmgOut.raw, dealt: dmgOut.dealt, targetAlreadyDead });
     }
   };
@@ -2114,7 +2365,7 @@ const hasAmpTank = (ship) => ship.equips.some((e) => e.type2 === ETYPE.AMP_TANK 
 // Carriers CAN target installations during day shelling if they have >=1 active (planes > 0) anti-installation DB,
 // OR if they carry NO active non-anti-installation DB and NO active jet fighter-bomber (en wiki Combat/Anti-Installation).
 function canCarrierAttackInstallation(ship) {
-  if (!isCarrier(ship)) return true;
+  if (!isCarrierStyleShelling(ship)) return true; // Wave 62 (audit62 D1): carrier-style 速吸改 / 山汐丸改 / しまね丸改 too
   let hasActiveAiDb = false;
   let hasActiveBlockingDbOrJet = false;
   for (let i = 0; i < ship.equips.length; i++) {
@@ -2492,11 +2743,18 @@ function doDayShellAttack(atk, defenders, atkFleet, atkForm, defForm, engMod, ai
       // Submarines can only participate in day shelling when equipped with an Amphibious Tank (内火艇) against installations
       if (!hasAmpTank(atk)) return;
     }
-    if (isCarrierStyleShelling(atk) && !canCarrierShell(atk)) return;
+    // (Wave 62 audit62 D1: a carrier-style 補給艦 that cannot carrier-shell keeps its submarine attack — its ASW is unchanged — but
+    // never falls back to surface shelling; checked after the ASW branch below)
+    const aoCvStyle = isAoCarrierStyle(atk);
+    if (isCarrierStyleShelling(atk) && !aoCvStyle && !canCarrierShell(atk)) return;
     // Per wikiwiki「射程」: non-carrier ships with range 0 (射程:無, e.g. 1513 輸送ワ級) cannot perform day shelling
     // (ally 明石/大鯨 etc. have api_leng >= 1, so this gate only bites abyssal range-0 ships)
     if (!isCarrierStyleShelling(atk) && !isSub(atk) && (atk.range || 0) <= 0) return;
 
+    // Wave 62 (audit62 D7): 天霧改二 / 改二丁 and her adjacent DD / DE shoot a living PT first (before the submarine priority)
+    target = pickAmagiriPtTarget(atk, defenders, defForm);
+  }
+  if (!touch && !target) {
     // Forced ASW if enemy subs alive (with Flagship Protection on sub flagships; submarines never ASW)
     const aliveSubs = defenders.filter((d) => isAlive(d) && isSub(d));
     const surfaceFirst = SURFACE_FIRST_CVL_IDS.has(atk.masterId || 0) && !isAbyssal(atk)
@@ -2506,11 +2764,14 @@ function doDayShellAttack(atk, defenders, atkFleet, atkForm, defForm, engMod, ai
       doASWAttack(atk, subTarget, atkFleet.length, defenders.length, atkForm, defForm, engMod, ev, 'shell');
       return;
     }
+    if (isAoCarrierStyle(atk) && !canCarrierShell(atk)) return; // Wave 62 (audit62 D1): 中破+ / no bomber plane left -> no attack
 
     let surfaceTargets;
     if (isSub(atk)) {
       surfaceTargets = defenders.filter((d) => isAlive(d) && d.isInstallation);
-    } else if (isCarrier(atk) && !canCarrierAttackInstallation(atk)) {
+    } else if (prefersInstallations(atk) && defenders.some((d) => isAlive(d) && d.isInstallation)) {
+      surfaceTargets = defenders.filter((d) => isAlive(d) && d.isInstallation); // Wave 62 (audit62 D3)
+    } else if (isCarrierStyleShelling(atk) && !canCarrierAttackInstallation(atk)) { // (Wave 62 D1: carrier-style test)
       surfaceTargets = defenders.filter((d) => isAlive(d) && !isSub(d) && !d.isInstallation);
     } else {
       surfaceTargets = defenders.filter((d) => isAlive(d) && !isSub(d));
@@ -2548,16 +2809,28 @@ function doDayShellAttack(atk, defenders, atkFleet, atkForm, defForm, engMod, ai
       const isValidTb = isTorpBomber(e) && !target.isInstallation;
       if (isRegDb || isValidTb) improvCV += 0.2 * e.lv;
     }
+    // Wave 62 (audit62 D4): the non-aircraft shelling improvement (calcShellingImprovFp: aviation personnel type 35 √★, AA guns,
+    // secondaries, AA directors, searchlights, …) also counts for carrier-style shelling, inside the ×1.5 (ww「改修工廠」: 装備別補正値
+    // by equipment type, not by ship type;「空母に装備した副砲については改修分の強化値が素の火力同様1.5倍されている」; en Improvement
+    // Default row incl. Aviation Personnels) — surface and installation branch; sonar / depth charge 0.75√★ on a CVL "?".
+    improvCV += calcShellingImprovFp(atk);
     if (target.isInstallation) {
       // Carrier vs installation: torp=0, only anti-installation DB bomb counts.
       // Per wikiwiki「対地攻撃」: floor((aiSurfaceBase + floor(aiBomb * 1.3) + 15) * 1.5) + 25,
       // where aiSurfaceBase starts from single-fleet shelling base (FP + eqFp + improvCV + 5) -> reduces to +55 when no surface anti-install mods!
       let aiBomb = 0;
       let hasAiDb = false;
+      // Wave 62 (audit62 D5): ww「対地攻撃」特殊な例「艦攻の爆装値は有効」「艦偵の爆装値は有効」「艦攻を搭載した速吸改の場合、水上爆撃機の
+      // 爆装値も有効」(zh: TBM-3W+3S's bombing counts) — torpedo bombers' and carrier recons' bombing (today only 389 TBM-3W+3S and
+      // 543 SBD VS-2 have one) and, for the carrier-style 速吸改, the seaplane bombers' bombing join aiBomb (seaplane recons
+      // "未検証" -> not). Whether the ship may target the installation is unchanged (canCarrierAttackInstallation).
+      const spbCounts = atk.masterId === 352 && isAoCarrierStyle(atk);
       for (const e of atk.equips) {
         if (e.type2 === ETYPE.DIVE_BOMBER && ANTI_INSTALL_DB_IDS.has(e.id)) {
           aiBomb += (e.bomb || 0);
           hasAiDb = true;
+        } else if (isTorpBomber(e) || e.type2 === ETYPE.CARRIER_RECON || e.type2 === ETYPE.CARRIER_RECON_2 || (spbCounts && isSeaplaneBomber(e))) {
+          aiBomb += (e.bomb || 0);
         }
       }
       if (hasAiDb && atk.bonusBomb) aiBomb += atk.bonusBomb;
@@ -2641,7 +2914,7 @@ function doDayShellAttack(atk, defenders, atkFleet, atkForm, defForm, engMod, ai
           }
         }
       }
-    } else if (!isSub(atk)) {
+    } else if (!isSub(atk) && !isCarrierStyleShelling(atk)) { // (Wave 62 D1: no artillery spotting for carrier-style shelling)
       // 伊勢改二 / 日向改二 瑞雲立体攻撃 (main gun + 2 Zuiun, const 120, x1.35) then 海空立体攻撃 (main gun + 2 Suisei 634,
       // const 130 per en, x1.3), rolled before the regular spotting chain (jp order: 瑞雲 -> 海空 -> 弾着; en says only the
       // Zuiun CI can fire when both are met — divergence, jp sequential order adopted). Suisei CI needs no seaplane.
@@ -2666,7 +2939,9 @@ function doDayShellAttack(atk, defenders, atkFleet, atkForm, defForm, engMod, ai
   const isSpecialDay = !!touch || postMult > 1.0 || hits > 1;
   // Touch shots: the triggering 'special' event is emitted once per touch by runShellingRound (kind: 'nelsonTouch' etc.)
   if (ev && !touch) ev({ type: 'special', kind: 'day', attacker: atk, triggered: isSpecialDay, ...(attackTag || {}) });
-  const cvProf = isCarrier(atk) ? calcCarrierProfBonuses(atk, cvciType) : { profAcc: 0, profCritRate: 0, profCritDmgMult: 1.0 };
+  // (Wave 62 D1: carrier-style 補給艦 get the carrier proficiency terms too "?" — ww「艦載機熟練度」: 速吸改「艦攻装備時の砲撃戦では適用」;
+  // 山汐丸改 / しまね丸改 by analogy)
+  const cvProf = (isCarrier(atk) || isAoCarrierStyle(atk)) ? calcCarrierProfBonuses(atk, cvciType) : { profAcc: 0, profCritRate: 0, profCritDmgMult: 1.0 };
   // Daytime shelling improvement accuracy (en.kancollewiki.net Improvement / zh.kcwiki「命中与回避」):
   // Main/Secondary/AP/Type3/Searchlight/Lookout/AAFD/LandingCraft: 1.0*sqrt(★); Radar acc>=3: 1.7*sqrt(★), other Radar: 1.0*sqrt(★)
   let shellImprovAcc = 0;
@@ -2720,15 +2995,17 @@ function doDayShellAttack(atk, defenders, atkFleet, atkForm, defForm, engMod, ai
     // Post-cap power is floored BEFORE post-cap spotting/CVCI & AP shell multipliers;
     // against AP-eligible heavy targets (CA/CAV/BB/FBB/BBV/XBB/CV/CVB), floor(floor(cap) * postMult * Mod_AP) applies
     // even when Mod_AP === 1; non-heavy targets do not floor here (only at crit and final damage).
-    // PT boats: (0.3P + √P + 10) × anti-PT equipment, before the spotting / touch multiplier (zh 伤害计算 §对PT补正)
-    let finalPow = (isPtBoat(target) ? calcPtPower(Math.floor(power), atk, 'shell') : Math.floor(power)) * postMult * apPowMult;
+    // PT boats (Wave 62 audit62 N4, ww「PT小鬼群」): X = floor(cap) × spotting / CVCI / special-attack multiplier × historical bonus,
+    // A = (0.3X + √X + 10) × anti-PT equipment (× armed-boat improvement), crit last; no AP bonus (PT is not a heavy target).
+    const ptT = isPtBoat(target);
+    let finalPow = ptT ? calcPtPower(Math.floor(power) * postMult * histMultOf(atk), atk, 'shell') : Math.floor(power) * postMult * apPowMult;
     if (depotC !== 1) finalPow *= depotC;
     if (isHeavyTarget) finalPow = Math.floor(finalPow);
     if (crit) {
       finalPow = Math.floor(finalPow * 1.5 * cvProf.profCritDmgMult);
     }
     const dmgOut = ev ? { raw: 0, dealt: 0 } : null;
-    applyDamage(target, finalPow, atk.ammoPct, true, atk, 0, dmgOut);
+    applyDamage(target, finalPow, atk.ammoPct, true, atk, 0, dmgOut, ptT);
     if (ev) ev({ type: 'attack', phase: 'shell', cat: 'shell', ...(attackTag || {}), attacker: atk, defender: target, hit: true, crit, isScratch: false, isSpecial: isSpecialDay, hitRatePct, critRatePct, rawDamage: dmgOut.raw, dealt: dmgOut.dealt, postMult });
   }
 }
@@ -2761,9 +3038,11 @@ function executeSpecialPlan(plan, phase, allyFleet, enemyFleet, allyForm, enemyF
     const atk = plan.attackers[k];
     if (!isAlive(atk)) continue;
     // Each shot picks its own random target; touches never shoot submarines (en/jp/zh). Sub-fleet attacks use torpedo targeting.
-    const targets = enemyFleet.filter((d) => isAlive(d) && !isSub(d)
+    let targets = enemyFleet.filter((d) => isAlive(d) && !isSub(d)
       && !(plan.kind === 'subFleetAttack' && phase === 'day' && d.isInstallation));
     if (!targets.length) break; // every target sunk: the remaining shots are skipped
+    // Wave 62 (audit62 D3): 第百一号輸送艦 keeps her installation priority in a special attack (ww)
+    if (prefersInstallations(atk) && targets.some((d) => d.isInstallation)) targets = targets.filter((d) => d.isInstallation);
     const tag = { special: plan.kind, specialShot: k + 1 };
     if (nightShot) { nightShot(atk, targets, plan.mults[k], plan.accMult, tag, plan.kind); continue; }
     const target = pickTarget(targets, enemyForm, enemyFleet.length);
@@ -2802,11 +3081,52 @@ function doSubFleetAttackShot(atk, target, atkFleetLen, defFleetLen, atkForm, de
     if (ev) ev({ type: 'attack', phase, cat: 'torp', ...tag, attacker: atk, defender: target, hit: false, crit: false, isScratch: true, isSpecial: true, hitRatePct, critRatePct, rawDamage: dmgOut.raw, dealt: dmgOut.dealt });
     return;
   }
-  let finalPow = (isPtBoat(target) ? calcPtPower(Math.floor(power), atk, isNight ? 'night' : 'torp') : Math.floor(power)) * mult;
+  // PT (Wave 62 audit62 N4): the sub-fleet-attack multiplier and the historical bonus go into X before the PT formula
+  const ptT = isPtBoat(target);
+  let finalPow = ptT ? calcPtPower(Math.floor(power) * mult * histMultOf(atk), atk, isNight ? 'night' : 'torp') : Math.floor(power) * mult;
   if (crit) finalPow = Math.floor(finalPow * 1.5);
-  applyDamage(target, finalPow, atk.ammoPct, true, atk, 0, dmgOut);
+  applyDamage(target, finalPow, atk.ammoPct, true, atk, 0, dmgOut, ptT);
   if (ev) ev({ type: 'attack', phase, cat: 'torp', ...tag, attacker: atk, defender: target, hit: true, crit, isScratch: false, isSpecial: true, hitRatePct, critRatePct, rawDamage: dmgOut.raw, dealt: dmgOut.dealt, postMult: mult });
 }
+
+// Wave 62 (audit62 D8): order of ships with EQUAL range (first shelling round, OASW). en Shooting_Order_and_Targeting §Range Tie
+// Randomness: not uniform — "caused by the PHP 5's implementation of quicksort": the middle index (floored) as the pivot, a
+// random tie-breaker between two elements of the same value (here: 50 / 50 each comparison), the Hoare partition (zend_qsort,
+// reverse-engineered: Dube116 / kc3kai simulators). It reproduces en's flagship-first table (A/A/B/B/B/B 46.875 %, A/A/C/B/C/C
+// 43.75 %, A/A/C/B/B/C 37.5 %, A/A/C/B/B/B 25 %, 2 or 3 equal ranges alone 50 %; reference audit62 ver8/qs.js). Before: a uniform
+// shuffle (one random key per ship). Which ships take part in the sort "?": the ships enrolled for the phase (en: shelling skips
+// ships unable to attack), in fleet order. `a` is sorted in place by descending `r`.
+function zendQsort(a, cmp) {
+  if (a.length < 2) return a;
+  const bs = [0], es = [a.length - 1];
+  const sw = (i, j) => { const t = a[i]; a[i] = a[j]; a[j] = t; };
+  for (let loop = 0; loop >= 0; --loop) {
+    let begin = bs[loop], end = es[loop];
+    while (begin < end) {
+      sw(begin, begin + ((end - begin) >> 1));
+      let s1 = begin + 1, s2 = end;
+      for (;;) {
+        for (; s1 < s2 && cmp(a[begin], a[s1]) > 0; s1++);
+        for (; s2 >= s1 && cmp(a[s2], a[begin]) > 0; s2--);
+        if (s1 >= s2) break;
+        sw(s1, s2); s1++; s2--;
+      }
+      sw(begin, s2);
+      const p = s2;
+      if (p - begin <= end - p) {
+        if (p + 1 < end) { bs[loop] = p + 1; es[loop++] = end; }
+        end = p - 1;
+      } else {
+        if (p - 1 > begin) { bs[loop] = begin; es[loop++] = p - 1; }
+        begin = p + 1;
+      }
+    }
+  }
+  return a;
+}
+const rangeTieCmp = (x, y) => (x.r === y.r ? (Math.random() < 0.5 ? 1 : -1) : y.r - x.r);
+// ships -> range order (descending range, PHP-quicksort ties); one random draw per tied comparison only
+const sortByRange = (ships) => zendQsort(ships.map((s) => ({ s, r: s.range || 0 })), rangeTieCmp).map((x) => x.s);
 
 function runShellingRound(allyFleet, enemyFleet, allyForm, enemyForm, engMod, airState, byRange, ev = null, bctx = null) {
   // Nothing to shell once one side is wiped out (e.g. enemy fleet sunk during opening phases / round 1): no phase event, no queue.
@@ -2814,17 +3134,16 @@ function runShellingRound(allyFleet, enemyFleet, allyForm, enemyForm, engMod, ai
   if (ev) ev({ type: 'phase', phase: 'shell' });
   const buildQueue = (fleet, defenders) => {
     const defHasAliveInstall = defenders.some((d) => isAlive(d) && d.isInstallation);
-    const enrolled = fleet
-      .map((s, idx) => ({ s, r: byRange ? s.range : 0, tie: byRange ? Math.random() : idx }))
-      .filter(({ s }) => {
-        if (!isAlive(s)) return false;
-        if (isSub(s)) return defHasAliveInstall && hasAmpTank(s);
-        if (isCarrierStyleShelling(s) && !canCarrierShell(s)) return false;
-        if (!isCarrierStyleShelling(s) && (s.range || 0) <= 0) return false;
-        return true;
-      });
-    if (byRange) enrolled.sort((a, b) => b.r - a.r || a.tie - b.tie);
-    return enrolled.map((x) => x.s);
+    const enrolled = fleet.filter((s) => {
+      if (!isAlive(s)) return false;
+      if (isSub(s)) return defHasAliveInstall && hasAmpTank(s);
+      // (Wave 62 D1: a carrier-style 補給艦 unable to carrier-shell still takes its turn when it can attack a living submarine)
+      if (isCarrierStyleShelling(s) && !canCarrierShell(s)) return isAoCarrierStyle(s) && defenders.some((d) => isAlive(d) && isSub(d)) && canAttackSub(s);
+      if (!isCarrierStyleShelling(s) && (s.range || 0) <= 0) return false;
+      return true;
+    });
+    // Wave 62 (audit62 D8): range order with PHP-quicksort ties (was a uniform shuffle drawn for every ship); round 2 = fleet order
+    return byRange ? sortByRange(enrolled) : enrolled;
   };
   const aQueue = buildQueue(allyFleet, enemyFleet);
   // Enemy combined fleet (wave L2): the shooters may differ from the targetable fleet (shelling vs both: the main fleet fires).
@@ -3089,8 +3408,10 @@ function runNightBattle(allyFleet, enemyFleet, allyForm, enemyForm, airState, is
   let allyNightReconPower = 0;
   let allyNightReconAccMult = 1.0;
   let allyNightReconCritConst = 0;
-  // (practice battles: also at air parity, zh 夜战 触发条件「航空均势 … 出击不可（演习可）」)
-  if (isNightStartNode || airState === 1 || airState === 2 || airState === 4 || (airState === 3 && bctx && bctx.practice)) {
+  // Practice battles: same rule for our side (Wave 62 audit62 S4: ww「演習」§航空戦関連 / ww「九八式水上偵察機(夜偵)」— at air parity
+  // only the practice OPPONENT may get the night contact, source x.com/CainRavenK 2019-04-27; the zh / ww 夜戦 tables list 演習
+  // parity 〇 without saying which side). The opponent's night contact is not modelled (pvp.js NOT_MODELLED).
+  if (isNightStartNode || airState === 1 || airState === 2 || airState === 4) {
     for (const s of allyFleet) {
       if (!isAlive(s)) continue;
       for (let i = 0; i < s.equips.length; i++) {
@@ -3175,7 +3496,9 @@ function runNightBattle(allyFleet, enemyFleet, allyForm, enemyForm, airState, is
       zuiunTriggered = Math.random() < zScore / NIGHT_ZUIUN_CI_COEFF;
     }
 
-    if (!touchShot && !zuiunTriggered && !swordfishNight && aliveSubs.length > 0 && canAttackSubAtNight(atk)) { doNightSubAttack(); return; }
+    // Wave 62 (audit62 D7): an Amagiri-marked ship shoots a living PT first at night too "?" (before the submarine priority)
+    const amagiriPt = (!touchShot && !zuiunTriggered && !swordfishNight) ? pickAmagiriPtTarget(atk, defenders, defForm) : null;
+    if (!amagiriPt && !touchShot && !zuiunTriggered && !swordfishNight && aliveSubs.length > 0 && canAttackSubAtNight(atk)) { doNightSubAttack(); return; }
     // Per wiki: ships with 0 total FP + Torp (e.g. 輸送ワ級 normal 1513) do not perform surface attacks in night battle
     if (!swordfishNight && (atk.baseFp + atk.eqFp + atk.baseTorp + atk.eqTorp) <= 0) return;
     // wikiwiki「夜戦」: 火力と雷装の初期値がともに0の艦娘は夜戦攻撃が行えない (改装直後の初期値も同様) — e.g. Luigi Torelli改 (605) /
@@ -3300,11 +3623,13 @@ function runNightBattle(allyFleet, enemyFleet, allyForm, enemyForm, airState, is
       }
       // Supply depot post-cap C at night (en Anti-Installation table C; not for the Swordfish / carrier night air attacks).
       let finalPow = Math.floor((tgt.installType === 'depot' && !swordfishNight) ? power * calcDepotPostCapMult(atk) : power);
-      // PT boats at night: (0.3P + √P + 10) × equipment × 0.6 (zh 伤害计算 §对PT补正 夜战; ja / en unverified "?")
-      if (isPtBoat(tgt)) finalPow = calcPtPower(finalPow, atk, 'night');
+      // PT boats at night: (0.3X + √X + 10) × equipment × 0.6 (zh 伤害计算 §对PT补正 夜战; ja / en unverified "?"); Wave 62 (audit62
+      // N4): X = floor(cap) × historical bonus (night CI multipliers are pre-cap), crit last — the same order as by day "?"
+      const ptT = isPtBoat(tgt);
+      if (ptT) finalPow = calcPtPower(finalPow * histMultOf(atk), atk, 'night');
       if (crit) finalPow = Math.floor(finalPow * 1.5 * (sfProf ? sfProf.profCritDmgMult : 1.0));
       const dmgOut = ev ? { raw: 0, dealt: 0 } : null;
-      applyDamage(tgt, finalPow, atk.ammoPct, true, atk, 0, dmgOut);
+      applyDamage(tgt, finalPow, atk.ammoPct, true, atk, 0, dmgOut, ptT);
       if (ev) ev({ type: 'attack', phase: 'night', cat: 'night', ...tag, attacker: atk, defender: tgt, hit: true, crit, isScratch: false, isSpecial: isSpecialNight, hitRatePct, critRatePct, rawDamage: dmgOut.raw, dealt: dmgOut.dealt });
     };
 
@@ -3330,7 +3655,9 @@ function runNightBattle(allyFleet, enemyFleet, allyForm, enemyForm, airState, is
       return;
     }
 
-    const target = pickTarget(surfaceTargets, defForm, defenders.length, oppSL);
+    // Wave 62 (audit62 D3): 第百一号輸送艦 targets the installations first at night as well "?"
+    const nightPool = (prefersInstallations(atk) && surfaceTargets.some((d) => d.isInstallation)) ? surfaceTargets.filter((d) => d.isInstallation) : surfaceTargets;
+    const target = amagiriPt || pickTarget(nightPool, defForm, defenders.length, oppSL);
     const isVsInstall = !!target.isInstallation;
     const mainCnt = atk.equips.filter(isMainGun).length;
     const secCnt = atk.equips.filter((e) => e.type2 === ETYPE.SECONDARY_GUN).length;
@@ -3430,10 +3757,11 @@ function runNightBattle(allyFleet, enemyFleet, allyForm, enemyForm, airState, is
       return;
     }
     let finalPow = Math.floor(power);
-    if (isPtBoat(target)) finalPow = calcPtPower(finalPow, atk, 'night'); // carrier night air attack vs PT: night formula "?"
+    const ptT = isPtBoat(target); // carrier night air attack vs PT: night formula "?" (Wave 62 N4: X incl. the historical bonus)
+    if (ptT) finalPow = calcPtPower(finalPow * histMultOf(atk), atk, 'night');
     if (crit) finalPow = Math.floor(finalPow * 1.5 * prof.profCritDmgMult);
     const dmgOut = ev ? { raw: 0, dealt: 0 } : null;
-    applyDamage(target, finalPow, atk.ammoPct, true, atk, 0, dmgOut);
+    applyDamage(target, finalPow, atk.ammoPct, true, atk, 0, dmgOut, ptT);
     if (ev) ev({ type: 'attack', phase: 'night', cat: 'night', nightAir: true, attacker: atk, defender: target, hit: true, crit, isScratch: false, isSpecial: isSpecialNight, hitRatePct, critRatePct, rawDamage: dmgOut.raw, dealt: dmgOut.dealt, nightAirBase: base, nightAirMult: mult });
   };
 
@@ -3564,7 +3892,9 @@ function runFleetJetAssault(allyFleet, enemyFleet, enemyForm, ev = null) {
   // Stage 2 (enemy defending, K = 1, no AACI, no guaranteed shootdown): uniform living defender, two independent 50% rolls.
   const defs = enemyFleet.filter(isAlive);
   const aaStats = defs.map((d) => calcShipAA(d));
-  const fleetAA = Math.floor(enemyForm.fleetAA * aaStats.reduce((a, b) => a + b.fleetAAContrib, 0)) * 2;
+  // Wave 62 (audit62 A6, as resolveStage2): a practice opponent defends with the player fleet-AA (×2/1.3) and fixed (/10) forms
+  const playerDef = defs.length > 0 && !isAbyssal(defs[0]);
+  const fleetAA = Math.floor(enemyForm.fleetAA * aaStats.reduce((a, b) => a + b.fleetAAContrib, 0)) * (playerDef ? 2 / 1.3 : 2);
   const bombers = slots.filter(({ e }) => e.type2 !== ETYPE.JET_FIGHTER);
   for (const { s, i, e } of bombers) {
     const n = s.planes[i] || 0;
@@ -3574,7 +3904,7 @@ function runFleetJetAssault(allyFleet, enemyFleet, enemyForm, ev = null) {
     const adj = Math.floor(aaStats[idx].adjustedAA * aShip);
     let loss = 0;
     if (Math.random() < 0.5) loss += Math.floor((adj / 400) * n);
-    if (Math.random() < 0.5) loss += Math.floor(((adj + Math.floor(fleetAA * aFleet)) * 0.75) / 8);
+    if (Math.random() < 0.5) loss += playerDef ? Math.floor((adj + Math.floor(fleetAA * aFleet)) / 10) : Math.floor(((adj + Math.floor(fleetAA * aFleet)) * 0.75) / 8);
     s.planes[i] = Math.max(0, n - loss);
   }
   // Strikes (Stage 3 rules): targets locked per slot first, then resolved in order.
@@ -3633,6 +3963,7 @@ function simulateBattle(allyFleet, enemyFleet, options = {}) {
     const entryDrop = isNightBattleNode ? 2 : (s.cond < 30 ? 9 : 3);
     s.cond = Math.max(0, s.cond - entryDrop);
   });
+  markAmagiriPt(allyFleet); // Wave 62 (audit62 D7)
   enemyFleet.forEach((s, i) => {
     s.slotPos = i;
     s.isFlagship = i === 0;
@@ -3706,11 +4037,8 @@ function simulateBattle(allyFleet, enemyFleet, options = {}) {
       if (ev) ev({ type: 'phase', phase: 'oasw' });
       const aliveEnemySubs = () => enemyFleet.filter((d) => isAlive(d) && isSub(d));
       const aliveAllySubs = () => allyFleet.filter((d) => isAlive(d) && isSub(d));
-      const buildOaswQueue = (fleet) => fleet
-        .filter((s) => canOASW(s))
-        .map((s) => ({ s, r: s.range || 0, tie: Math.random() }))
-        .sort((a, b) => b.r - a.r || a.tie - b.tie)
-        .map((x) => x.s);
+      // Wave 62 (audit62 D8): range order with PHP-quicksort ties (sortByRange; was a uniform shuffle)
+      const buildOaswQueue = (fleet) => sortByRange(fleet.filter((s) => canOASW(s)));
       const allyOaswQueue = aliveEnemySubs().length > 0 ? buildOaswQueue(allyFleet) : [];
       // Abyssal OASW (KC3 alwaysOASW, see canEnemyOASW) against the player's submarines. Both sides act in range order and
       // alternate ally[i] / enemy[i] like a shelling round (kancolle-replay shellPhase with isOASW).
@@ -3790,8 +4118,8 @@ function createBattleContext(engagementId, options) {
     subDayUsed: false,
     subNightUsed: false,
     subSupplyConsumed: false,
-    // Practice battle (pvp.js): ship special attacks never fire (zh 舰娘特殊攻击「演习中不发动」, en Special_Attacks) and night
-    // contact is also possible at air parity (zh 夜战 触发条件 table「出击不可（演习可）」).
+    // Practice battle (pvp.js): ship special attacks never fire (zh 舰娘特殊攻击「演习中不发动」, en Special_Attacks). (Night contact:
+    // our side follows the sortie rules — Wave 62 audit62 S4; see runNightBattle.)
     practice: !!options.practice,
   };
 }
@@ -3799,6 +4127,12 @@ function createBattleContext(engagementId, options) {
 // runAerialCombat's launch rule (any plane except rotorcraft / ASW patrol with planes > 0 on a living ship).
 function fleetLaunchesPlanes(fleet) {
   return fleet.some((s) => isAlive(s) && s.equips.some((e, i) => (s.planes[i] || 0) > 0 && isAirBattleLaunchPlane(e)));
+}
+
+// Wave 62 (audit62 S5): one battle's fuel / ammo consumption in whole units (ww「資材」: floor, a positive amount below 1 -> 1)
+function battleUnits(max, pct) {
+  const x = (max * pct) / 100;
+  return x > 0 ? Math.max(1, Math.floor(x + 1e-9)) : 0;
 }
 
 // Fuel / ammo, rank, post-battle morale and the result object (moved verbatim from the end of simulateBattle).
@@ -3810,15 +4144,19 @@ function finishBattle(allyFleet, enemyFleet, allyStartHPs, enemyStartHPs, st, op
   // air raid defaults to 6%/4%, with 4%/8% supported for 6-4 / 6-5 heavy air raid nodes via options)
   let fuelCost = 20;
   let ammoCost = didNight ? 30 : 20;
+  let nightAmmo = didNight; // Wave 62: normal node with a night battle -> ammo = ceil(day units x 1.5) (below)
   if (isAirRaid) {
     fuelCost = options.airRaidFuelCost != null ? options.airRaidFuelCost : 6;
     ammoCost = options.airRaidAmmoCost != null ? options.airRaidAmmoCost : 4;
+    nightAmmo = false;
   } else if (isNightBattleNode) {
     fuelCost = 10; ammoCost = 10;
+    nightAmmo = false;
   } else if ((isPureSub && !options.normalCost) || options.subCost) {
     // Wave 33: options.subCost = the node is charged as an ASW node whatever the enemy (6-3 B: ww 「敵編成が水上・潜水に関わらず
     // 消費が対潜戦マスと同じ」, en). Never set on any other map -> unchanged.
     fuelCost = 8; ammoCost = 0;
+    nightAmmo = false;
   }
   // Extra ammo paid by ship special attack participants (en/zh tables; Nelson none): Big7/French/QE +10 (day only) / +15
   // (with night) / +5 (night-start node); Yamato 2/3-ship x1.6 / x1.8; Kongou x1.1 — percentage points of max ammo.
@@ -3827,9 +4165,17 @@ function finishBattle(allyFleet, enemyFleet, allyStartHPs, enemyStartHPs, st, op
     const extra = SA.touchAmmoExtraPct(t.kind, ammoCost, didNight, isNightBattleNode);
     if (extra > 0) for (const s of t.participants) touchAmmoExtra.set(s, (touchAmmoExtra.get(s) || 0) + extra);
   }
+  // Wave 62 (audit62 S5; ww「資材」§燃料・弾薬の消費): every battle is charged on its own, in whole units of the ship's unmarried max M:
+  // battleUnits(M, p) = 0 when M x p% = 0, else max(1, floor(M x p%)) (a computed amount below 1 becomes 1); with a night battle at
+  // a normal node the ammo is ceil(battleUnits(M, 20) x 1.5) (ww example 睦月型: (3 x 1.5 -> 5) x 2 = 10); never more than what is
+  // left (the percentage stops at 0). The special-attack extra ammo stays in percentage points (rounding undocumented).
   for (const s of allyFleet) {
-    s.fuelPct = Math.max(0, s.fuelPct - fuelCost);
-    s.ammoPct = Math.max(0, s.ammoPct - ammoCost - (touchAmmoExtra.get(s) || 0));
+    const mF = s.fuelMax > 0 ? s.fuelMax : 25;
+    const mA = s.ammoMax > 0 ? s.ammoMax : 25;
+    const fU = battleUnits(mF, fuelCost);
+    const aU = nightAmmo ? Math.ceil(battleUnits(mA, 20) * 1.5) : battleUnits(mA, ammoCost);
+    s.fuelPct = Math.max(0, s.fuelPct - (fU * 100) / mF);
+    s.ammoPct = Math.max(0, s.ammoPct - (aU * 100) / mA - (touchAmmoExtra.get(s) || 0));
   }
 
   const rank = calcVictoryRank(allyFleet, enemyFleet, allyStartHPs, enemyStartHPs, isAirRaid);
@@ -3939,6 +4285,7 @@ function simulateBattleVsCombined(allyFleet, mainFleet, escortFleet, options = {
     s._inNorthernMap = inNorthernMap;
     s._histMult = calcHistoricalMult(s, options.historicalBonus);
   });
+  markAmagiriPt(allyFleet); // Wave 62 (audit62 D7)
   // Morale vs an enemy combined fleet (Wave 51): the battle-entry −3 (−9 below 30) is applied AFTER the day battle phase, before
   // the night transition (en Morale「If an allied/enemy Combined Fleet is present, applied after battle-phase instead of before」;
   // wikiwiki 疲労度; zh: sparkle judged as ≥ 47 after the deduction = ≥ 50 before), so the day battle uses the entry cond.
@@ -3996,11 +4343,8 @@ function simulateBattleVsCombined(allyFleet, mainFleet, escortFleet, options = {
       if (ev) ev({ type: 'phase', phase: 'oasw' });
       const aliveEnemySubs = () => escortFleet.filter((d) => isAlive(d) && isSub(d));
       const aliveAllySubs = () => allyFleet.filter((d) => isAlive(d) && isSub(d));
-      const buildOaswQueue = (fleet) => fleet
-        .filter((s) => canOASW(s))
-        .map((s) => ({ s, r: s.range || 0, tie: Math.random() }))
-        .sort((a, b) => b.r - a.r || a.tie - b.tie)
-        .map((x) => x.s);
+      // Wave 62 (audit62 D8): range order with PHP-quicksort ties (sortByRange; was a uniform shuffle)
+      const buildOaswQueue = (fleet) => sortByRange(fleet.filter((s) => canOASW(s)));
       const allyOaswQueue = aliveEnemySubs().length > 0 ? buildOaswQueue(allyFleet) : [];
       const enemyOaswQueue = aliveAllySubs().length > 0 && escortFleet.some((s) => (isAbyssal(s) ? (s.enemyFlags && s.enemyFlags.alwaysOASW) : true))
         ? buildOaswQueue(escortFleet) : [];
@@ -4108,6 +4452,7 @@ module.exports = {
   isAbyssal,
   HARD_INSTALL_A1,
   cloneShipForSortie,
+  rangeWithItems, calcShipRange, // Wave 65
   nightPlaneKind,
   canCarrierNightAirAttack,
   canArkRoyalSwordfishNight,
@@ -4125,6 +4470,7 @@ module.exports = {
   canAttackSub,
   canAttackSubAtNight,
   doASWAttack,
+  runTorpedoPhase, // (Wave 61d: tests)
   canCarrierAttackInstallation,
   applyAntiInstallPreCap,
   applyDamage,
@@ -4156,6 +4502,11 @@ module.exports = {
   isTaiha,
   isChuuhaOrWorse,
   hasDamcon,
+  applyFlagshipDamecon, // Wave 62 (audit62 S1)
+  battleUnits,          // Wave 62 (audit62 S5)
+  calcAarbRate,         // Wave 62 (audit62 A3)
+  zendQsort,            // Wave 62 (audit62 D8)
+  sortByRange,          // Wave 62 (audit62 D8)
   isSub,
   isCarrier,
   isBB,

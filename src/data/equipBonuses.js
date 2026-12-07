@@ -89,6 +89,39 @@ function getRemodelRootId(shipOrMasterId) {
   return 0;
 }
 
+// Wave 61c: corrections of the noro6 data that are verified against displayed in-game stats, applied when the index is loaded
+// (data/noro6_bonus.json stays a faithful conversion of upstream bonusData.ts, so a re-conversion does not lose them).
+// Evidence: KCNav (tsunkit.net) /battles records of 5-6 / 6-4 / 6-5 / 7-4 / 7-5 (2026-06-01 ~ 2026-12-06; displayed fp / torp / aa /
+// armor / eva / asw / los of every fleet ship with its equipment, ★ and ex slot; scripts/verify_wave61_bonus.js holds the cases).
+//   * 特四式内火艇 (525) on submarines: the entry「★2 以上 + 特四式内火艇改 (526) ★2 以上 -> 火力 +1 (per 525)」 is never displayed:
+//     233 records / 32 loadouts, every one with that entry active shows exactly -1 per active 525 (two ★2+ 525 -> -2), in every month
+//     June ~ December, 0 records with it displayed. The ★2 +1 of 526 itself (group ids [526]) is displayed and stays.
+//     The ★4 / ★8 siblings of the same shape are untested (no record) and kept as upstream has them.
+const BONUS_CORRECTIONS = [
+  {
+    ids: [525],
+    match: { shipType: [13, 14], requiresId: [526], requiresIdLevel: 2, remodel: 2 },
+    dropStats: ['firePower'],
+  },
+];
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function applyBonusCorrections(groups) {
+  let applied = 0;
+  for (const c of BONUS_CORRECTIONS) {
+    for (const g of groups) {
+      if (!g.ids || !sameJson(g.ids, c.ids) || !Array.isArray(g.bonuses)) continue;
+      g.bonuses = g.bonuses.filter((b) => {
+        const hit = Object.entries(c.match).every(([k, v]) => sameJson(b[k], v));
+        if (!hit) return true;
+        applied++;
+        for (const st of c.dropStats) delete b.bonus[st];
+        return Object.keys(b.bonus).length > 0;
+      });
+    }
+  }
+  return applied;
+}
+
 function loadBonusIndex() {
   if (cachedBonusIndex) return cachedBonusIndex;
   const bonusPath = path.join(DATA_DIR, 'noro6_bonus.json');
@@ -97,6 +130,7 @@ function loadBonusIndex() {
   let groups = [];
   if (fs.existsSync(bonusPath)) {
     groups = JSON.parse(fs.readFileSync(bonusPath, 'utf8'));
+    applyBonusCorrections(groups);
     for (let gi = 0; gi < groups.length; gi++) {
       const g = groups[gi];
       g._idx = gi;
@@ -497,6 +531,8 @@ module.exports = {
   calcVisibleEquipBonus,
   calcFitGunBonus,
   calcEquipFitScoreBonus,
+  BONUS_CORRECTIONS,
+  applyBonusCorrections,
   CL_LIGHT_SINGLE_IDS,
   CL_LIGHT_TWIN_IDS,
   CL_OVERWEIGHT_203_IDS,

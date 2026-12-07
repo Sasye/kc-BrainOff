@@ -15,11 +15,27 @@
 // describes all three ratio objectives (costPerS included) for the optimizer's generic ratio code paths.
 const { STYPE, STYPE_ZH } = require('../engine/constants');
 
-const VALID_OBJECTIVES = ['bossS', 'bossA', 'bossFlagKill', 'costPerS', 'nodeS', 'kills', 'costPerNodeS', 'costPerKill'];
+// Wave 61: 'tp' = transport gauge (mapDef.gauge.tp): fewest expected sorties to deplete the TP left. Scalar / rates key
+// 'tpScore' = 100 / E[N] (gauge clears per 100 sorties, higher = better; engine runMonteCarlo), paired per-trial metric =
+// trialMetrics.tpScore (pseudo-values of 1 / E[N], delta method: a 'rate'-kind objective with the z test only, no McNemar).
+// Composite cost is its tie-break through the generic costTieBreak (equal E[N], e.g. two plans that both clear in 3 S runs).
+// Wave 61b: 'costPerTpClear' (= tp + --per-cost) = lowest expected composite cost to empty the TP left, E[N] x E[cost per sortie]
+// (Wald; engine transport.costToClear). A ratio objective on the cost-count code paths (ratioSpecOf: count: true) whose denominator
+// is the per-trial pseudo-value of 1 / E[N] (trialMetrics.tpScore): mean(cost) / mean(y) = E[cost] x E[N], so the generic paired
+// linearized test (pairedLinearizedCostRatio) tests the clear cost itself. Its 'count' is gauge clears per sortie (1 / E[N]);
+// optional floor maxSorties (E[N] <= K). A plan that never delivers TP has no clear cost: infeasible, ranked last.
+const VALID_OBJECTIVES = ['bossS', 'bossA', 'bossFlagKill', 'costPerS', 'nodeS', 'kills', 'costPerNodeS', 'costPerKill', 'tp', 'costPerTpClear'];
+const TP_OBJECTIVES = new Set(['tp', 'costPerTpClear']);
+const isTpObjective = (o) => TP_OBJECTIVES.has(o);
+const isTpCostObjective = (o) => o === 'costPerTpClear';
+// gauge clears per sortie (1 / E[N]; 0 = never delivers) from a run's transport block (expectedSorties: 3 decimals)
+const tpClearsPerSortie = (res) => { const n = res && res.transport ? res.transport.expectedSorties : null; return n > 0 ? 1 / n : 0; };
+const MAX_SORTIES_MAX = 1000;
+const maxSortiesOf = (c) => (c && c.maxSorties != null && c.maxSorties !== '' ? Number(c.maxSorties) : null);
 const COUNT_OBJECTIVES = new Set(['nodeS', 'kills']);
 // Wave 31 (C2b): cost-per-target objective -> its count objective (null-prototype map: no inherited keys)
 const COST_COUNT_OBJECTIVES = Object.freeze(Object.assign(Object.create(null), { costPerNodeS: 'nodeS', costPerKill: 'kills' }));
-const RATIO_OBJECTIVES = new Set(['costPerS', 'costPerNodeS', 'costPerKill']);
+const RATIO_OBJECTIVES = new Set(['costPerS', 'costPerNodeS', 'costPerKill', 'costPerTpClear']);
 const DEFAULT_MIN_RATE = 0.1; // target units per sortie (10 per 100 sorties); 120 units at the 1200-trial confirmation
 const MIN_RATE_MAX = 100;
 // Scalar range of feasible cost-count plans: [COST_COUNT_SCORE_FLOOR, 1e5); infeasible plans score -1e6 + rate x 1000 <= -9e5,
@@ -48,9 +64,10 @@ const isCostCountObjective = (o) => typeof o === 'string' && COST_COUNT_OBJECTIV
 const isRatioObjective = (o) => RATIO_OBJECTIVES.has(o);
 // Objective the template optimizer ranks by (its baseline role): the cost-count objectives rank by their count there
 // (costPerS keeps its own name; the template optimizer always treated it as boss S)
-const templateObjectiveOf = (o) => (isCostCountObjective(o) ? COST_COUNT_OBJECTIVES[o] : o);
+const templateObjectiveOf = (o) => (isCostCountObjective(o) ? COST_COUNT_OBJECTIVES[o] : isTpCostObjective(o) ? 'tp' : o); // (Wave 61b)
 // trialMetrics / rates key of the objective (costPerS -> 'bossS', as before; costPerNodeS -> 'nodeWins', costPerKill -> 'kills')
 function metricKeyOf(o) {
+  if (TP_OBJECTIVES.has(o)) return 'tpScore'; // Wave 61
   if (o === 'bossA') return 'bossA';
   if (o === 'bossFlagKill') return 'bossFlagKill';
   if (o === 'nodeS') return 'nodeWins';
@@ -65,20 +82,23 @@ function tieBreakKeyOf(o) {
   return metricKeyOf(o);
 }
 // McNemar (sign test) only for 0/1 metrics: never for target counts (nodeS / kills and their cost versions)
-const allowMcNemar = (o) => !isCountTarget(o);
+const allowMcNemar = (o) => !isCountTarget(o) && !TP_OBJECTIVES.has(o); // (Wave 61: TP pseudo-values are not 0/1 either)
 // Mean per sortie of a count objective (0 when the evaluation carries no target metrics)
 function countMean(res, o) {
+  if (TP_OBJECTIVES.has(o)) return tpClearsPerSortie(res); // (Wave 61b: gauge clears per sortie)
   const tm = res && res.targetMetrics;
   const x = tm && ((countBaseOf(o) || o) === 'kills' ? tm.kills : tm.nodeWins);
   return x ? x.mean : 0;
 }
 // Wave 31: engine cost per target unit (targetMetrics.<nodeWins|kills>.costPer; null when the count is 0 / no targets)
 function costPerTargetOf(res, o) {
+  if (TP_OBJECTIVES.has(o)) return res && res.transport && res.transport.costToClear != null ? res.transport.costToClear : null; // (Wave 61b)
   const tm = res && res.targetMetrics;
   const x = tm && ((countBaseOf(o) || o) === 'kills' ? tm.kills : tm.nodeWins);
   return x && x.costPer != null ? x.costPer : null;
 }
 function costPerTargetCIOf(res, o) {
+  if (TP_OBJECTIVES.has(o)) return res && res.transport && Array.isArray(res.transport.costToClearCI95) ? res.transport.costToClearCI95 : null; // (Wave 61b)
   const tm = res && res.targetMetrics;
   const x = tm && ((countBaseOf(o) || o) === 'kills' ? tm.kills : tm.nodeWins);
   return x && Array.isArray(x.costPerCI95) ? x.costPerCI95 : null;
@@ -103,6 +123,19 @@ function ratioSpecOf(o, c) {
       costPerCIOf: (ev) => ev.avgCost.costPerBossSCI95 || null,
     };
   }
+  if (isTpCostObjective(o)) {
+    // Wave 61b: clear cost of a transport gauge (count: true -> the cost-count code paths); minRate = 1 / maxSorties (E[N] <= K)
+    const ms = maxSortiesOf(c);
+    return {
+      objective: o, base: 'tp', key: 'tpScore', count: true, allowMcNemar: false, aFallback: false,
+      minRate: ms ? 1 / ms - 1e-9 : 0,
+      rateOf: tpClearsPerSortie,
+      costPerOf: (ev) => costPerTargetOf(ev, o),
+      costPerCIOf: (ev) => costPerTargetCIOf(ev, o),
+      belowMinText: ms ? `期望清空出击上限 ${ms} 次` : null,
+      belowMinWarning: (ev) => `期望清空出击 ${ev && ev.transport && ev.transport.expectedSorties != null ? ev.transport.expectedSorties : '∞'} 次超过上限 ${ms} 次（--max-sorties），成本对比仅供参考。`,
+    };
+  }
   if (!isCostCountObjective(o)) return null;
   const base = COST_COUNT_OBJECTIVES[o];
   return {
@@ -118,11 +151,26 @@ function ratioSpecOf(o, c) {
 function objectiveScalar(res, o, c) {
   if (o === 'costPerS') {
     const minS = c && c.minS != null ? Number(c.minS) : 80;
-    if (res.rates.bossS < minS) return -1e6 + res.rates.bossS * 1000;
-    return 1e5 - (res.avgCost.costPerBossS != null ? res.avgCost.costPerBossS : 99999);
+    // Wave 62 (audit62 O6): a plan without any boss S has no cost per S -- infeasible even with --min-s 0 (it used to score
+    // 1e5 - 99999 = 1 and rank above real plans costing > 99999 per S), as in the cost-count branch below; clear costs whose
+    // 1e5 - cost would fall under the floor keep their order on a log scale above every infeasible plan (= the TP branch).
+    const s = res.rates.bossS;
+    const cp = res.avgCost.costPerBossS;
+    if (s < minS || !(s > 0) || cp == null) return -1e6 + s * 1000;
+    return 1e5 - cp >= COST_COUNT_SCORE_FLOOR ? 1e5 - cp : COST_COUNT_SCORE_FLOOR - Math.log10(cp);
   }
   if (o === 'bossA') return res.rates.bossA;
   if (o === 'bossFlagKill') return res.rates.bossFlagKill;
+  if (o === 'tp') return (res.rates && res.rates.tpScore) || 0; // Wave 61 (100 / E[N]; 0 = never delivers)
+  if (isTpCostObjective(o)) {
+    // Wave 61b: costPerS / cost-count shape (infeasible: never delivers or E[N] above maxSorties -> -1e6 + clears x 1000, ranked last);
+    // clear costs above 9e5 (hopeless plans) keep their order below the feasible floor on a log scale (still above every infeasible plan)
+    const rs = ratioSpecOf(o, c);
+    const m = rs.rateOf(res);
+    const cp = rs.costPerOf(res);
+    if (m < rs.minRate || !(m > 0) || cp == null) return -1e6 + m * 1000;
+    return 1e5 - cp >= COST_COUNT_SCORE_FLOOR ? 1e5 - cp : COST_COUNT_SCORE_FLOOR - Math.log10(cp);
+  }
   if (COUNT_OBJECTIVES.has(o)) return 100 * countMean(res, o);
   if (isCostCountObjective(o)) {
     // Wave 31: same shape as costPerS (infeasible below minRate: -1e6 + rate x 1000, rate <= MIN_RATE_MAX keeps it < -9e5).
@@ -138,6 +186,23 @@ function objectiveScalar(res, o, c) {
 function metricValue(res, o) {
   if (isCountTarget(o)) return countMean(res, o);
   return res.rates[metricKeyOf(o)];
+}
+// Wave 61: expected sorties to clear the TP left (null without a transport block / when nothing is ever delivered)
+const expectedSortiesOf = (res) => (res && res.transport && res.transport.expectedSorties != null ? res.transport.expectedSorties : null);
+// Wave 61: a TP objective needs a map with a transport gauge (400 otherwise) and a phase where the gauge still stands
+function checkTpObjective(objective, mapDef, gaugePhase) {
+  const g = mapDef && mapDef.gauge;
+  // (Wave 61b) a transport gauge is not depleted by sinking the boss flagship: the kill rate is no target there
+  if (objective === 'bossFlagKill' && g && Number.isInteger(g.tp)) throw badInput(`${mapDef.id} 为运输血条（TP ${g.tp}），按 TP 运输削减、不按击沉 Boss 旗舰计，目标 bossFlagKill（斩杀率）无意义；请用 --obj tp（或 --obj tp --per-cost）`);
+  if (!TP_OBJECTIVES.has(objective)) return;
+  if (!(g && Number.isInteger(g.tp))) throw badInput(`目标 ${objective} 只用于运输血条（TP）海域（${mapDef ? mapDef.id : '?'} 没有运输血条）`);
+  if (gaugePhase === 'post' || gaugePhase === 'all') throw badInput(`目标 ${objective} 需要运输血条未破坏的阶段（pre / final），当前 phase=${gaugePhase}`);
+}
+// Wave 61: one-line hint on a transport map optimised with another objective (CLI line / HTTP notice field); null otherwise
+function tpObjectiveHint(objective, mapDef) {
+  const g = mapDef && mapDef.gauge;
+  if (TP_OBJECTIVES.has(objective) || !(g && Number.isInteger(g.tp))) return null;
+  return `${mapDef.id} 为运输血条（TP ${g.tp}），当前目标 ${objective || 'bossS'} 不考虑运输量；按期望出击次数配运输装备请用 --obj tp（HTTP objective: "tp"）`;
 }
 
 function badInput(msg) {
@@ -312,6 +377,15 @@ function checkMinRate(raw, objective) {
   if (!isCostCountObjective(objective)) throw badInput('minRate（CLI --min-rate）仅在 objective 为 costPerNodeS / costPerKill 时使用（costPerS 用 minS / --min-s）');
   return n;
 }
+// Wave 61b: maxSorties (expected sorties to empty the TP left, upper bound) of costPerTpClear. undefined -> null (no bound); invalid /
+// another objective -> 400.
+function checkMaxSorties(raw, objective) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const n = typeof raw === 'number' ? raw : (typeof raw === 'string' && /^\s*(\d+\.?\d*|\.\d+)\s*$/.test(raw) ? Number(raw) : NaN);
+  if (!Number.isFinite(n) || n < 1 || n > MAX_SORTIES_MAX) throw badInput(`参数 maxSorties 非法: ${JSON.stringify(raw)}（应为 1~${MAX_SORTIES_MAX} 的数值，单位: 次出击）`);
+  if (!isTpCostObjective(objective)) throw badInput('maxSorties（CLI --max-sorties，期望清空出击次数上限）仅在 objective 为 costPerTpClear（--obj tp --per-cost）时使用');
+  return n;
+}
 // Wave 31: --per-cost / perCost: the cost-ratio version of an objective (bossS -> costPerS, nodeS -> costPerNodeS,
 // kills -> costPerKill; already a ratio objective -> unchanged); bossA / bossFlagKill have none -> 400
 function perCostObjectiveOf(o) {
@@ -320,7 +394,8 @@ function perCostObjectiveOf(o) {
   if (x === 'bossS') return 'costPerS';
   if (x === 'nodeS') return 'costPerNodeS';
   if (x === 'kills') return 'costPerKill';
-  throw badInput(`--per-cost / perCost 不适用于目标 ${x}（可用于 bossS / nodeS / kills，分别对应 costPerS / costPerNodeS / costPerKill）`);
+  if (x === 'tp') return 'costPerTpClear'; // (Wave 61b)
+  throw badInput(`--per-cost / perCost 不适用于目标 ${x}（可用于 bossS / nodeS / kills / tp，分别对应 costPerS / costPerNodeS / costPerKill / costPerTpClear）`);
 }
 // Wave 31: vsTop1 of the cost-count objectives (shape of rng.buildVsTop1CostPerS, generic field names).
 // costCmp = { delta: candidate - #1 cost per target unit (negative = cheaper), se, z (> 0 = candidate cheaper) } | null
@@ -427,13 +502,15 @@ function fmtCount(x) {
   if (a >= 0.1 || a === 0) return x.toFixed(2);
   return x.toFixed(3);
 }
-const COUNT_UNIT = { nodeS: '次/出击', kills: '艘/出击', costPerNodeS: '次/出击', costPerKill: '艘/出击' };
+const COUNT_UNIT = { nodeS: '次/出击', kills: '艘/出击', costPerNodeS: '次/出击', costPerKill: '艘/出击', costPerTpClear: '次清空/出击' };
 // Wave 31: "cost per <target unit>" label of the cost-count objectives (CLI / UI)
-const COST_PER_LABEL = { nodeS: '每次目标胜', kills: '每艘目标击沉', costPerNodeS: '每次目标胜', costPerKill: '每艘目标击沉' };
+const COST_PER_LABEL = { nodeS: '每次目标胜', kills: '每艘目标击沉', costPerNodeS: '每次目标胜', costPerKill: '每艘目标击沉', costPerTpClear: '清空期望' };
 // Short Chinese objective names (CLI / UI headers)
 const OBJECTIVE_ZH = {
   bossS: 'Boss S胜率', bossA: 'Boss A胜+率', bossFlagKill: 'Boss 斩杀率', costPerS: '每次Boss S胜资源成本',
   nodeS: '指定节点胜场均次数', kills: '指定舰种场均击沉', costPerNodeS: '每次目标节点胜资源成本', costPerKill: '每艘目标击沉资源成本',
+  tp: '运输条期望出击次数', // Wave 61
+  costPerTpClear: '运输条清空期望综合成本', // Wave 61b
 };
 // Wave 52: COST_PER_LABEL for a concrete spec (nodeS family with reach targets: 每次目标到达 / 每次目标胜或到达)
 function costPerLabelOf(o, mt) {
@@ -447,6 +524,12 @@ function fmtCostPer(x) {
 }
 
 module.exports = {
+  TP_OBJECTIVES,      // Wave 61
+  isTpObjective,      // Wave 61
+  isTpCostObjective, checkMaxSorties, maxSortiesOf, tpClearsPerSortie, MAX_SORTIES_MAX, // Wave 61b
+  expectedSortiesOf,  // Wave 61
+  checkTpObjective,   // Wave 61
+  tpObjectiveHint,    // Wave 61
   REACH_RANK,
   isReachRank,
   hasReachTargets,

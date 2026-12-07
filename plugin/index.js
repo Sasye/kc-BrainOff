@@ -6,6 +6,7 @@
 //    并在游戏内编成选船 / 改装选装备界面提供一键筛选按钮（兼容原版与 kancolle-chs，纯 UI 过滤，不发网络请求、不操作游戏）；
 // 3. 集成离线模拟器 Web UI 一键启停与 AI Skill（brainoff）一键安装/更新。
 
+const crypto = require('crypto')
 const fs = require('fs')
 const http = require('http')
 const path = require('path')
@@ -21,10 +22,18 @@ const {
   doesEquipMatchSpec,
   diagnoseSortieMatch,
   buildSortieAdvice,
+  buildWrongMapSortieAdvice,
+  buildSallyGuidePayload,
 } = require('./sortie-matcher')
 
-const PLUGIN_VERSION = '1.0.1'
 const PKG_ROOT = path.resolve(__dirname, '..')
+const PLUGIN_VERSION = (() => {
+  try {
+    return String(require(path.join(PKG_ROOT, 'package.json')).version || '0.0.0')
+  } catch (_) {
+    return '0.0.0'
+  }
+})()
 const SIM_SERVER_FILE = path.join(PKG_ROOT, 'src', 'server.js')
 const SIM_CLI_FILE = path.join(PKG_ROOT, 'src', 'cli.js')
 const SKILL_INSTALLER_FILE = path.join(PKG_ROOT, 'src', 'skillInstaller.js')
@@ -85,6 +94,7 @@ const TRIGGER_PATHS = new Set([
   '/kcsapi/api_req_quest/clearitemget',
   '/kcsapi/api_req_hensei/change',
   '/kcsapi/api_req_hensei/preset_select',
+  '/kcsapi/api_req_hensei/combined',
   '/kcsapi/api_req_kaisou/slotset',
   '/kcsapi/api_req_kaisou/slotset_ex',
   '/kcsapi/api_req_kaisou/unsetslot_all',
@@ -122,6 +132,7 @@ const PLAN_SYNC_PATHS = new Set([
   '/kcsapi/api_get_member/deck',
   '/kcsapi/api_req_hensei/change',
   '/kcsapi/api_req_hensei/preset_select',
+  '/kcsapi/api_req_hensei/combined',
   '/kcsapi/api_req_kaisou/slotset',
   '/kcsapi/api_req_kaisou/slotset_ex',
   '/kcsapi/api_req_kaisou/unsetslot_all',
@@ -153,11 +164,31 @@ let planFileMtime = -1
 let planError = null
 let filterEnabled = false
 let equipMode = 'slot' // 'slot' | 'ship'
+const CONFIG_SORTIE_HINTS_KEY = 'plugin.brainoff.sortieHintsEnabled'
+const CONFIG_SHOW_MISMATCH_HINTS_KEY = 'plugin.brainoff.showMismatchHints'
+function readPoiBoolConfig(key, defaultVal) {
+  try {
+    if (typeof window !== 'undefined' && window.config && typeof window.config.get === 'function') {
+      return Boolean(window.config.get(key, defaultVal))
+    }
+  } catch (_) {}
+  return defaultVal
+}
+function writePoiBoolConfig(key, val) {
+  try {
+    if (typeof window !== 'undefined' && window.config && typeof window.config.set === 'function') {
+      window.config.set(key, Boolean(val))
+    }
+  } catch (_) {}
+}
+let sortieHintsEnabled = readPoiBoolConfig(CONFIG_SORTIE_HINTS_KEY, true)
+let showMismatchHints = readPoiBoolConfig(CONFIG_SHOW_MISMATCH_HINTS_KEY, true)
 let lastPushedPlanSig = ''
 let frameInjectTimer = null
 let activeSortie = null // { mapStr, deckId }
 let sortieAdvice = null
-let sortieDiag = null // { mapStr, matched, advice, reason }
+let sortieDiag = null // { mapStr, matched, advice, reason, wrongMap, expectedMap, expectedTitle }
+let sallyGuide = null
 let sortieRetryTimer = null
 let cachedFallbackCells = null
 
@@ -254,6 +285,7 @@ async function startOrOpenSimServer() {
     ...process.env,
     ELECTRON_RUN_AS_NODE: '1',
     PORT: String(SIM_PORT),
+    BRAINOFF_PORT: String(SIM_PORT), // server.js: BRAINOFF_PORT > PORT (Wave 62)
   }
   if (window.APPDATA_PATH) env.POI_DATA_DIR = window.APPDATA_PATH
 
@@ -554,6 +586,8 @@ function shipSummary(ship, ctx) {
 
   const summary = {
     rosterId: ship.api_id,
+    // exact master id: the simulator resolves ships by it before any (translated) name (Wave 62 / audit62 O7: 丸输, 岛根丸)
+    masterId: ship.api_ship_id,
     name: tr(master.api_name),
     type: tr(stype.api_name),
     lv: ship.api_lv,
@@ -898,6 +932,39 @@ function resolveShipObj(spec, ships, $ships) {
   return null
 }
 
+function buildEquipSpecObj(slotSpec, $equips) {
+  const mstId = resolveEquipMasterId(slotSpec, $equips)
+  const objSpec = typeof slotSpec === 'object' ? slotSpec : { name: String(slotSpec) }
+  const mst = $equips[mstId] || {}
+  const displayName = tr(mst.api_name) || objSpec.name || (mstId > 0 ? `#${mstId}` : '?')
+  let label = displayName
+  if (objSpec.lv > 0) label += ` ★${objSpec.lv}`
+  else if (objSpec.minLv > 0) label += ` ★≥${objSpec.minLv}`
+  if (objSpec.alv > 0) label += ` 熟练${objSpec.alv}`
+  const memId = Number(objSpec.memId || 0)
+  const specObj = {
+    masterId: mstId,
+    memId: memId || undefined,
+    lv: objSpec.lv != null ? Number(objSpec.lv) : undefined,
+    minLv: objSpec.minLv != null ? Number(objSpec.minLv) : undefined,
+    alv: objSpec.alv != null ? Number(objSpec.alv) : undefined,
+    minAlv: objSpec.minAlv != null ? Number(objSpec.minAlv) : undefined,
+  }
+  return { mstId, memId, displayName, label, specObj }
+}
+
+function isStricterEquipSpec(wanted, existing) {
+  if (!wanted || !existing) return false
+  if (Number(wanted.memId || 0) > 0 && !(Number(existing.memId || 0) > 0)) return true
+  const wLv = Number(wanted.lv || wanted.minLv || 0)
+  const eLv = Number(existing.lv || existing.minLv || 0)
+  if (wLv > 0 && wLv > eLv) return true
+  const wAlv = Number(wanted.alv || wanted.minAlv || 0)
+  const eAlv = Number(existing.alv || existing.minAlv || 0)
+  if (wAlv > 0 && wAlv > eAlv) return true
+  return false
+}
+
 function resolvePlanAgainstStore(planInput, state) {
   if (!planInput || !Array.isArray(planInput.ships) || planInput.ships.length === 0) return null
   const info = (state && state.info) || {}
@@ -908,17 +975,21 @@ function resolvePlanAgainstStore(planInput, state) {
   const $equips = c.$equips || {}
   const fleets = Array.isArray(info.fleets) ? info.fleets : []
 
-  // 构建装备持有者索引：equipMemId -> { shipId, shipLabel, isEx }
+  // 构建装备持有者索引：equipMemId -> { shipId, shipLabel, isEx, slotIndex }
   const eqHolder = {}
   Object.values(ships).forEach((s) => {
     const m = $ships[s.api_ship_id] || {}
     const lbl = `${tr(m.api_name) || '#' + s.api_ship_id} Lv${s.api_lv}`
-    ;(s.api_slot || []).forEach((eid) => { if (eid > 0) eqHolder[eid] = { shipId: s.api_id, shipLabel: lbl, isEx: false } })
-    if (s.api_slot_ex > 0) eqHolder[s.api_slot_ex] = { shipId: s.api_id, shipLabel: `${lbl}(增设)`, isEx: true }
+    ;(s.api_slot || []).forEach((eid, si) => {
+      if (eid > 0) eqHolder[eid] = { shipId: s.api_id, shipLabel: lbl, isEx: false, slotIndex: si }
+    })
+    if (s.api_slot_ex > 0) {
+      eqHolder[s.api_slot_ex] = { shipId: s.api_id, shipLabel: `${lbl}(增设)`, isEx: true, slotIndex: -1 }
+    }
   })
   const airbaseRaw = Array.isArray(info.airbase) ? info.airbase.filter((b) => b && typeof b === 'object') : []
   airbaseRaw.forEach((base) => (base.api_plane_info || []).forEach((p, i) => {
-    if (p && p.api_slotid > 0) eqHolder[p.api_slotid] = { shipId: -1, shipLabel: `基地 ${base.api_area_id}-${base.api_rid}#${p.api_squadron_id || i + 1}`, isEx: false }
+    if (p && p.api_slotid > 0) eqHolder[p.api_slotid] = { shipId: -1, shipLabel: `基地 ${base.api_area_id}-${base.api_rid}#${p.api_squadron_id || i + 1}`, isEx: false, slotIndex: -2 }
   }))
 
   // 舰队成员索引
@@ -928,14 +999,59 @@ function resolvePlanAgainstStore(planInput, state) {
     ? targetFleetObj.api_ship.filter((id) => id > 0)
     : []
 
-  // 先解析全部方案舰的 rosterId，以便区分“队内持有者”与“非队内持有者”
+  // 先解析全部方案舰与已就位槽位：精确区分“已锁定的队友槽位” vs “队友错位/闲置槽位” vs “本舰错位槽位”
   const prelim = planInput.ships.map((spec) => {
     const obj = resolveShipObj(spec, ships, $ships)
     return { spec, obj }
   })
   const planShipIdSet = new Set(prelim.map((x) => (x.obj ? x.obj.api_id : Number(x.spec.rosterId || 0))).filter((id) => id > 0))
+  const satisfiedByEquipId = {}
+  const protectedEquips = {}
+  prelim.forEach(({ spec, obj }) => {
+    if (!obj) return
+    const rosterId = obj.api_id
+    const mst = $ships[obj.api_ship_id] || {}
+    const shipLabel = `${tr(mst.api_name) || spec.name || '#' + obj.api_ship_id} Lv${obj.api_lv}`
+    const curSlots = Array.isArray(obj.api_slot) ? obj.api_slot : []
+    const rawSlots = Array.isArray(spec.slots) ? spec.slots : []
+    rawSlots.forEach((slotSpec, si) => {
+      const eid = curSlots[si] || 0
+      if (!slotSpec || !(eid > 0)) return
+      const curEq = equips[eid]
+      const parsed = buildEquipSpecObj(slotSpec, $equips)
+      if (curEq && doesEquipMatchSpec(curEq, parsed.specObj)) {
+        const entry = {
+          shipId: rosterId,
+          shipLabel,
+          slotIndex: si,
+          isEx: false,
+          slotLabel: `格${si + 1}`,
+          spec: parsed.specObj,
+        }
+        satisfiedByEquipId[eid] = entry
+        protectedEquips[String(eid)] = entry
+      }
+    })
+    const curEx = obj.api_slot_ex > 0 ? obj.api_slot_ex : 0
+    if (spec.exSlot && curEx > 0) {
+      const curEq = equips[curEx]
+      const parsed = buildEquipSpecObj(spec.exSlot, $equips)
+      if (curEq && doesEquipMatchSpec(curEq, parsed.specObj)) {
+        const entry = {
+          shipId: rosterId,
+          shipLabel,
+          slotIndex: -1,
+          isEx: true,
+          slotLabel: '增设',
+          spec: parsed.specObj,
+        }
+        satisfiedByEquipId[curEx] = entry
+        protectedEquips[String(curEx)] = entry
+      }
+    }
+  })
 
-  // 按 masterId 分组库存，方便快速算空闲数 & 非队内持有者
+  // 按 masterId 分组库存，方便快速算空闲数 & 持有者
   const eqByMst = {}
   Object.values(equips).forEach((e) => {
     const mid = Number(e.api_slotitem_id || 0)
@@ -944,26 +1060,9 @@ function resolvePlanAgainstStore(planInput, state) {
     eqByMst[mid].push(e)
   })
 
-  function resolveOneSlot(slotSpec, curEquipId, selfShipId) {
+  function resolveOneSlot(slotSpec, curEquipId, selfShipId, curSlotIndex) {
     if (!slotSpec) return null
-    const mstId = resolveEquipMasterId(slotSpec, $equips)
-    const objSpec = typeof slotSpec === 'object' ? slotSpec : { name: String(slotSpec) }
-    const mst = $equips[mstId] || {}
-    const displayName = tr(mst.api_name) || objSpec.name || (mstId > 0 ? `#${mstId}` : '?')
-    let label = displayName
-    if (objSpec.lv > 0) label += ` ★${objSpec.lv}`
-    else if (objSpec.minLv > 0) label += ` ★≥${objSpec.minLv}`
-    if (objSpec.alv > 0) label += ` 熟练${objSpec.alv}`
-
-    const memId = Number(objSpec.memId || 0)
-    const specObj = {
-      masterId: mstId,
-      memId: memId || undefined,
-      lv: objSpec.lv != null ? Number(objSpec.lv) : undefined,
-      minLv: objSpec.minLv != null ? Number(objSpec.minLv) : undefined,
-      alv: objSpec.alv != null ? Number(objSpec.alv) : undefined,
-      minAlv: objSpec.minAlv != null ? Number(objSpec.minAlv) : undefined,
-    }
+    const { mstId, memId, displayName, label, specObj } = buildEquipSpecObj(slotSpec, $equips)
     const curEq = curEquipId > 0 ? equips[curEquipId] : null
     const equipped = Boolean(curEq && doesEquipMatchSpec(curEq, specObj))
     const sameMstUnderSpec = Boolean(
@@ -974,25 +1073,61 @@ function resolvePlanAgainstStore(planInput, state) {
     const copies = mstId > 0 ? (eqByMst[mstId] || []) : []
     const qualCopies = copies.filter((e) => doesEquipMatchSpec(e, specObj))
     const freeCopies = qualCopies.filter((e) => !eqHolder[e.api_id])
+    const sameShipWrongSlots = []
+    const seenSelfSlots = new Set()
     const nonPlanHolders = []
-    const planHolders = []
+    const wrongSlotPlanHolders = []
+    const stricterPlanHolders = []
+    const lockedPlanHolders = []
     const seenNonPlan = new Set()
-    const seenPlan = new Set()
+    const seenWrongPlan = new Set()
+    const seenStricterPlan = new Set()
+    const seenLockedPlan = new Set()
     qualCopies.forEach((e) => {
       const h = eqHolder[e.api_id]
-      if (!h || h.shipId === selfShipId) return
+      if (!h) return
+      const sat = satisfiedByEquipId[e.api_id] || null
+      if (h.shipId === selfShipId) {
+        if (h.slotIndex === curSlotIndex) return
+        if (!sat || isStricterEquipSpec(specObj, sat.spec)) {
+          if (!seenSelfSlots.has(h.slotIndex)) {
+            seenSelfSlots.add(h.slotIndex)
+            sameShipWrongSlots.push({
+              slotIndex: h.slotIndex,
+              isEx: Boolean(h.isEx),
+              label: h.isEx ? '增设' : `格${h.slotIndex + 1}`,
+              memId: e.api_id,
+            })
+          }
+        }
+        return
+      }
       if (planShipIdSet.has(h.shipId)) {
-        if (!seenPlan.has(h.shipLabel)) { seenPlan.add(h.shipLabel); planHolders.push(h.shipLabel) }
+        if (!sat) {
+          if (!seenWrongPlan.has(h.shipLabel)) { seenWrongPlan.add(h.shipLabel); wrongSlotPlanHolders.push(h.shipLabel) }
+        } else if (isStricterEquipSpec(specObj, sat.spec)) {
+          if (!seenStricterPlan.has(h.shipLabel)) { seenStricterPlan.add(h.shipLabel); stricterPlanHolders.push(h.shipLabel) }
+        } else {
+          const lockLbl = `${sat.shipLabel} ${sat.slotLabel}`
+          if (!seenLockedPlan.has(lockLbl)) { seenLockedPlan.add(lockLbl); lockedPlanHolders.push(lockLbl) }
+        }
       } else {
         if (!seenNonPlan.has(h.shipLabel)) { seenNonPlan.add(h.shipLabel); nonPlanHolders.push(h.shipLabel) }
       }
     })
+    sameShipWrongSlots.sort((a, b) => (a.isEx === b.isEx ? a.slotIndex - b.slotIndex : (a.isEx ? 1 : -1)))
+
+    const actionableHolders = nonPlanHolders.length > 0
+      ? nonPlanHolders.concat(wrongSlotPlanHolders)
+      : (wrongSlotPlanHolders.length > 0 ? wrongSlotPlanHolders : stricterPlanHolders)
 
     let status = 'missing'
     if (equipped) status = 'equipped'
     else if (freeCopies.length > 0) status = 'free'
-    else if (nonPlanHolders.length > 0) status = 'otherShip'
-    else if (planHolders.length > 0) status = 'planShip'
+    else if (sameShipWrongSlots.length > 0) status = 'sameShip'
+    else if (nonPlanHolders.length > 0 || wrongSlotPlanHolders.length > 0) status = 'otherShip'
+    else if (stricterPlanHolders.length > 0) status = 'planShip'
+    else if (lockedPlanHolders.length > 0) status = 'lockedOnPlan'
 
     return {
       masterId: mstId,
@@ -1006,7 +1141,9 @@ function resolvePlanAgainstStore(planInput, state) {
       status,
       mismatchDetail: mismatchDetail || undefined,
       freeCount: freeCopies.length,
-      holders: nonPlanHolders.length > 0 ? nonPlanHolders : planHolders,
+      holders: actionableHolders,
+      sameShipSlots: sameShipWrongSlots.length > 0 ? sameShipWrongSlots : undefined,
+      lockedHolders: lockedPlanHolders.length > 0 ? lockedPlanHolders : undefined,
     }
   }
 
@@ -1023,8 +1160,8 @@ function resolvePlanAgainstStore(planInput, state) {
     const curEx = (obj && obj.api_slot_ex > 0) ? obj.api_slot_ex : 0
 
     const rawSlots = Array.isArray(spec.slots) ? spec.slots : []
-    const slots = rawSlots.map((slotSpec, si) => resolveOneSlot(slotSpec, curSlots[si] || 0, rosterId))
-    const exSlot = spec.exSlot ? resolveOneSlot(spec.exSlot, curEx, rosterId) : null
+    const slots = rawSlots.map((slotSpec, si) => resolveOneSlot(slotSpec, curSlots[si] || 0, rosterId, si))
+    const exSlot = spec.exSlot ? resolveOneSlot(spec.exSlot, curEx, rosterId, -1) : null
 
     return {
       rosterId,
@@ -1052,13 +1189,14 @@ function resolvePlanAgainstStore(planInput, state) {
     bossNight: typeof planInput.bossNight === 'boolean' ? planInput.bossNight : undefined,
     nodeNotes: planInput.nodeNotes || undefined,
     mapRules: planInput.mapRules || undefined,
+    protectedEquips,
     ships: resolvedShips,
   }
 }
 
 function pushFilterToGameFrames(opts = {}) {
   const { includeToggle = false, forceInject = false, skipDedup = false } = opts
-  const payload = { plan: resolvedPlan, sortieAdvice }
+  const payload = { plan: resolvedPlan, sortieAdvice, sallyGuide, hintsEnabled: sortieHintsEnabled, showMismatchHints }
   if (includeToggle) {
     payload.enabled = filterEnabled
     payload.equipMode = equipMode
@@ -1067,7 +1205,7 @@ function pushFilterToGameFrames(opts = {}) {
   if (!forceInject && !includeToggle && !skipDedup && sig === lastPushedPlanSig) return
   lastPushedPlanSig = sig
 
-  const initPayload = { enabled: filterEnabled, equipMode, plan: resolvedPlan, sortieAdvice }
+  const initPayload = { enabled: filterEnabled, equipMode, hintsEnabled: sortieHintsEnabled, showMismatchHints, plan: resolvedPlan, sortieAdvice, sallyGuide }
   const runtimeScript = generatePlanFilterRuntimeScript(initPayload)
   const updateScript = `(function(){
     if (window.__cb_plan_filter_ver === ${JSON.stringify(RUNTIME_VERSION)} && typeof window.__cb_update_plan_filter === 'function') {
@@ -1107,9 +1245,11 @@ function refreshResolvedPlan(opts = {}) {
     if (resolvedPlans.length === 0) {
       activePlanIndex = 0
       resolvedPlan = null
+      sallyGuide = null
     } else {
       activePlanIndex = Math.max(0, Math.min(resolvedPlans.length - 1, activePlanIndex))
       resolvedPlan = resolvedPlans[activePlanIndex]
+      sallyGuide = buildSallyGuidePayload(resolvedPlans, activePlanIndex, state)
     }
     pushFilterToGameFrames(opts)
   } catch (e) {
@@ -1143,6 +1283,7 @@ function checkPlanFile(isInitial) {
         resolvedPlan = null
         sortieAdvice = null
         sortieDiag = null
+        sallyGuide = null
         planFileMtime = 0
         planError = null
         filterEnabled = false
@@ -1170,6 +1311,7 @@ function checkPlanFile(isInitial) {
       resolvedPlan = null
       sortieAdvice = null
       sortieDiag = null
+      sallyGuide = null
       planError = null
       filterEnabled = false
       pushFilterToGameFrames({ includeToggle: true })
@@ -1217,6 +1359,20 @@ function setEquipModeFromPanel(nextMode) {
   notifyListeners()
 }
 
+function setSortieHintsEnabledFromPanel(nextVal) {
+  sortieHintsEnabled = Boolean(nextVal)
+  writePoiBoolConfig(CONFIG_SORTIE_HINTS_KEY, sortieHintsEnabled)
+  pushFilterToGameFrames({ includeToggle: true })
+  notifyListeners()
+}
+
+function setShowMismatchHintsFromPanel(nextVal) {
+  showMismatchHints = Boolean(nextVal)
+  writePoiBoolConfig(CONFIG_SHOW_MISMATCH_HINTS_KEY, showMismatchHints)
+  pushFilterToGameFrames({ includeToggle: true })
+  notifyListeners()
+}
+
 function clearPlanFile() {
   try {
     if (fs.existsSync(PLAN_FILE)) fs.unlinkSync(PLAN_FILE)
@@ -1227,6 +1383,7 @@ function clearPlanFile() {
   resolvedPlan = null
   sortieAdvice = null
   sortieDiag = null
+  sallyGuide = null
   planFileMtime = 0
   planError = null
   filterEnabled = false
@@ -1296,11 +1453,37 @@ function evaluateAndPushSortieNode(body, postBody, isRetry = false) {
       if (resolvedPlans.length > 0) {
         activePlanIndex = Math.max(0, Math.min(resolvedPlans.length - 1, activePlanIndex))
         resolvedPlan = resolvedPlans[activePlanIndex]
+        sallyGuide = buildSallyGuidePayload(resolvedPlans, activePlanIndex, state)
+      } else {
+        sallyGuide = null
       }
     }
+    const cellId = body && body.api_no != null ? Number(body.api_no) : null
     const diag = diagnoseSortieMatch(ctx.mapStr, ctx.deckId, resolvedPlans, activePlanIndex, state)
     if (!diag.matched) {
-      sortieDiag = { mapStr: ctx.mapStr, matched: false, advice: null, reason: diag.reason || '未匹配当前方案' }
+      if (diag.wrongMapMatch && (showMismatchHints || diag.wrongMapMatch.isStrict)) {
+        sortieAdvice = buildWrongMapSortieAdvice({
+          mapStr: ctx.mapStr,
+          cellId,
+          wrongMapMatch: diag.wrongMapMatch,
+          reason: diag.reason,
+          state,
+          fallbackCells: getFallbackPoiCells(),
+        })
+        sortieDiag = {
+          mapStr: ctx.mapStr,
+          matched: false,
+          wrongMap: true,
+          expectedMap: diag.wrongMapMatch.expectedMap,
+          expectedTitle: (diag.wrongMapMatch.plan && diag.wrongMapMatch.plan.title) || diag.wrongMapMatch.expectedMap,
+          advice: sortieAdvice,
+          reason: diag.reason || '疑似进错图',
+        }
+        pushFilterToGameFrames({ includeToggle: false })
+        notifyListeners()
+        return
+      }
+      sortieDiag = { mapStr: ctx.mapStr, matched: false, wrongMap: false, advice: null, reason: diag.reason || '未匹配当前方案' }
       if (sortieAdvice) {
         sortieAdvice = null
         pushFilterToGameFrames({ includeToggle: false })
@@ -1316,7 +1499,6 @@ function evaluateAndPushSortieNode(body, postBody, isRetry = false) {
       }
       return
     }
-    const cellId = body && body.api_no != null ? Number(body.api_no) : null
     sortieAdvice = buildSortieAdvice({
       mapStr: ctx.mapStr,
       cellId,
@@ -1457,7 +1639,9 @@ function onGameResponse(e) {
     } else if (apiPath === '/kcsapi/api_req_map/next') {
       evaluateAndPushSortieNode(body, postBody)
     } else if (SORTIE_DAY_BATTLE_PATHS.has(apiPath)) {
-      if (sortieAdvice && sortieAdvice.nightHint && Number(body && body.api_midnight_flag) === 1) {
+      if (sortieAdvice && sortieAdvice.phase === 'wrong-map') {
+        // 保持进错图醒目提示直至战斗结束或回港，不误改为夜战提示
+      } else if (sortieAdvice && sortieAdvice.nightHint && Number(body && body.api_midnight_flag) === 1) {
         sortieAdvice = {
           ...sortieAdvice,
           phase: 'night',
@@ -1505,6 +1689,8 @@ function onGameResponse(e) {
 }
 
 function pluginDidLoad() {
+  sortieHintsEnabled = readPoiBoolConfig(CONFIG_SORTIE_HINTS_KEY, true)
+  showMismatchHints = readPoiBoolConfig(CONFIG_SHOW_MISMATCH_HINTS_KEY, true)
   loadQuestCache()
   window.addEventListener('game.response', onGameResponse)
   writeSnapshot(true)
@@ -1543,7 +1729,6 @@ function pluginWillUnload() {
 // ============ POI 面板 UI（现代卡片风格，自动检测 POI 浅色/深色主题） ============
 
 const PANEL_STYLE_ID = '__bo_panel_styles'
-const PANEL_STYLE_VER = '1.0.3'
 
 const PANEL_CSS = `
 .bo-root {
@@ -1991,6 +2176,7 @@ const PANEL_CSS = `
 }
 .bo-sortie-bar.bo-ok { background: var(--bo-ok-bg); border-color: var(--bo-ok-border); color: var(--bo-ok-text); }
 .bo-sortie-bar.bo-warn { background: var(--bo-warn-bg); border-color: var(--bo-warn-border); color: var(--bo-warn-text); }
+.bo-sortie-bar.bo-err { background: var(--bo-err-bg); border-color: var(--bo-err-border); color: var(--bo-err-text); font-weight: 600; }
 .bo-prog-wrap {
   margin-top: 8px;
   display: flex;
@@ -2141,6 +2327,8 @@ const PANEL_CSS = `
 .bo-kv-v { color: var(--bo-text-2); word-break: break-word; }
 `
 
+const PANEL_STYLE_VER = `${PLUGIN_VERSION}-${crypto.createHash('sha1').update(PANEL_CSS).digest('hex').slice(0, 8)}`
+
 function ensurePanelStyles() {
   if (typeof document === 'undefined' || !document.head) return
   let styleEl = document.getElementById(PANEL_STYLE_ID)
@@ -2181,10 +2369,18 @@ function slotStatusBadge(h, slot, idxLabel) {
   } else if (slot.status === 'free') {
     tone = 'bo-info'
     tag = `仓×${slot.freeCount}`
+  } else if (slot.status === 'sameShip') {
+    tone = 'bo-warn'
+    tag = '移'
+    extra = slot.sameShipSlots && slot.sameShipSlots.length ? ` · 本舰${slot.sameShipSlots[0].label}` : ' · 本舰他槽'
   } else if (slot.status === 'otherShip' || slot.status === 'planShip') {
     tone = 'bo-warn'
     tag = '换'
     extra = slot.holders && slot.holders.length ? ` · ${slot.holders[0]}` : ''
+  } else if (slot.status === 'lockedOnPlan') {
+    tone = 'bo-warn'
+    tag = '占'
+    extra = slot.lockedHolders && slot.lockedHolders.length ? ` · ${slot.lockedHolders[0]}` : ' · 方案占用'
   } else {
     tone = 'bo-err'
     tag = '缺'
@@ -2206,12 +2402,13 @@ function reactClass() {
   const [pasteErr, setPasteErr] = React.useState(null)
   const [planMenuOpen, setPlanMenuOpen] = React.useState(false)
   const [showSkills, setShowSkills] = React.useState(false)
-  const [skillList, setSkillList] = React.useState(() => (skillInstaller ? skillInstaller.listSkillStatuses() : []))
+  // same poiDataDir as the install call below, so "needs update" compares against what an install would write (Wave 62)
+  const [skillList, setSkillList] = React.useState(() => (skillInstaller ? skillInstaller.listSkillStatuses(undefined, { poiDataDir: window.APPDATA_PATH }) : []))
   const [skillNotice, setSkillNotice] = React.useState(null)
 
   const refreshSkills = () => {
     if (!skillInstaller) return
-    try { setSkillList(skillInstaller.listSkillStatuses()) } catch (_) {}
+    try { setSkillList(skillInstaller.listSkillStatuses(undefined, { poiDataDir: window.APPDATA_PATH })) } catch (_) {}
   }
 
   React.useEffect(() => {
@@ -2269,10 +2466,29 @@ function reactClass() {
             type: 'button',
             className: `bo-switch${plan && filterEnabled ? ' bo-on' : ''}`,
             disabled: !plan,
+            title: '控制游戏内编成选船与改装选装备一键筛选',
             onClick: () => setFilterEnabledFromPanel(!filterEnabled),
           },
             h('span', { className: 'bo-switch-track' }, h('span', { className: 'bo-switch-thumb' })),
             h('span', null, plan && filterEnabled ? '筛选已开' : '筛选已关')
+          ),
+          h('button', {
+            type: 'button',
+            className: `bo-switch${sortieHintsEnabled ? ' bo-on' : ''}`,
+            title: '控制游戏内出击选图高亮、防进错图弹窗与战中阵型/选路提示',
+            onClick: () => setSortieHintsEnabledFromPanel(!sortieHintsEnabled),
+          },
+            h('span', { className: 'bo-switch-track' }, h('span', { className: 'bo-switch-thumb' })),
+            h('span', null, sortieHintsEnabled ? '提示已开' : '提示已关')
+          ),
+          h('button', {
+            type: 'button',
+            className: `bo-switch${showMismatchHints ? ' bo-on' : ''}`,
+            title: '关闭后，配置不符合方案时直接不显示黄色提示（选图页黄色高亮、选队不符黄条/黄窗、面板未触发黄条均隐藏），仅在完全匹配方案时提示',
+            onClick: () => setShowMismatchHintsFromPanel(!showMismatchHints),
+          },
+            h('span', { className: 'bo-switch-track' }, h('span', { className: 'bo-switch-thumb' })),
+            h('span', null, showMismatchHints ? '不符提示开' : '不符提示关')
           )
         ),
         h('div', { className: 'bo-inline' },
@@ -2387,16 +2603,18 @@ function reactClass() {
           `舰船 ${shipReady}/${plan.ships.length} · 装备 ${slotReady}/${slotTotal}`
         )
       ) : null,
-      sortieDiag ? h('div', {
-        className: `bo-sortie-bar${sortieDiag.matched ? (sortieDiag.advice ? ' bo-ok' : '') : ' bo-warn'}`,
+      (sortieDiag && (sortieDiag.matched || sortieDiag.wrongMap || showMismatchHints)) ? h('div', {
+        className: `bo-sortie-bar${sortieDiag.matched ? (sortieDiag.advice ? ' bo-ok' : '') : (sortieDiag.wrongMap ? ' bo-err' : ' bo-warn')}`,
       },
-        h('span', { className: `bo-dot${sortieDiag.matched ? (sortieDiag.advice ? ' bo-ok' : ' bo-info') : ' bo-warn'}` }),
+        h('span', { className: `bo-dot${sortieDiag.matched ? (sortieDiag.advice ? ' bo-ok' : ' bo-info') : (sortieDiag.wrongMap ? ' bo-err' : ' bo-warn')}` }),
         h('span', null,
           sortieDiag.matched
             ? (sortieDiag.advice
               ? `出击提示 · ${sortieDiag.advice.map} ${sortieDiag.advice.node}点 → ${sortieDiag.advice.primaryText}${sortieDiag.advice.nightHint ? ' · ' + sortieDiag.advice.nightHint : ''}`
               : `出击中 · ${sortieDiag.mapStr}（已匹配方案，当前非阵型/分歧点）`)
-            : `出击提示未触发（${sortieDiag.mapStr}）：${sortieDiag.reason}`
+            : (sortieDiag.wrongMap
+              ? `⚠ 疑似进错图（${sortieDiag.mapStr}）：本队匹配 ${sortieDiag.expectedMap} 方案（${sortieDiag.expectedTitle}）`
+              : `出击提示未触发（${sortieDiag.mapStr}）：${sortieDiag.reason}`)
         )
       ) : null,
       plan && plan.note ? h('div', { className: 'bo-note' }, plan.note) : null,
@@ -2524,8 +2742,14 @@ function reactClass() {
             const tone = item.exists
               ? (item.managed ? (item.needsUpdate ? 'bo-warn' : 'bo-ok') : 'bo-info')
               : ''
+            // Wave 63 (geminireview §41-3.2): same version but different path / template content (contentDiffers) is not a version bump
+            const sameVerContent = item.needsUpdate && item.contentDiffers && item.installedVersion === item.currentVersion
             const stText = item.exists
-              ? (item.managed ? (item.needsUpdate ? `v${item.installedVersion} → v${item.currentVersion}` : `最新 v${item.installedVersion}`) : '自定义版（先备份）')
+              ? (item.managed
+                ? (item.needsUpdate
+                  ? (sameVerContent ? `v${item.installedVersion} · 内容/路径有更新` : `v${item.installedVersion} → v${item.currentVersion}`)
+                  : `最新 v${item.installedVersion}`)
+                : '自定义版（先备份）')
               : (item.agentDetected ? '未安装 · 已检测' : '未安装')
             const btnText = item.exists
               ? (item.managed ? (item.needsUpdate ? '更新' : '重装') : '覆盖安装')

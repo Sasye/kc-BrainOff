@@ -290,11 +290,14 @@ function explicitRouteChoices(mapDef, input) {
 const NO_VISITED = Object.freeze([]);
 // Engine-side ctx for route(cur, fleet, hq, calcLoS, ctx): visited = nodes entered so far, cur included (live array owned by
 // the caller: maps must not mutate it); choice(node) = resolved player choice (validated map from resolveRouteChoices).
-function makeRouteCtx(mapDef, visited, resolvedChoices) {
+// Wave 61: gaugePhase = the run's gauge phase when the caller knows it (the engine passes it; the optimizer's route scans do not ->
+// null). Read only by maps whose node graph differs inside one def by phase (5-6-1: C is a dead end before gauge 1 breaks).
+function makeRouteCtx(mapDef, visited, resolvedChoices, gaugePhase = null) {
   const decl = (mapDef && mapDef.choices) || null;
   const rc = resolvedChoices || null;
   return {
     visited: visited || [],
+    gaugePhase: gaugePhase || null,
     choice(node) {
       if (rc && rc[node] != null) return rc[node];
       if (decl && decl[node]) return decl[node].default;

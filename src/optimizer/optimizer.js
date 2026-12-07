@@ -9,8 +9,10 @@ const {
 } = require('../engine/constants');
 const { findTouchArrangements, describeTouchPlan } = require('../engine/specialAttacks');
 const { createMcPool, defaultWorkerCount } = require('../engine/mcPool');
-const { calcSlotAirPower, calcFleetAirPower, calcFleetLoS33, cloneShipForSortie, nightPlaneKind, canOASW } = require('../engine/combat');
-const { runMonteCarlo, filterNodeComps, resolveCompTableForOptions, resolveCompModel, compModelOptsFrom, NO_COMP_TABLE, resolveGaugeLeft, mixedSubNodes } = require('../engine/sortie');
+const { calcSlotAirPower, calcFleetAirPower, calcFleetLoS33, cloneShipForSortie, nightPlaneKind, canOASW, isPtBoat } = require('../engine/combat');
+const { runMonteCarlo, filterNodeComps, resolveCompTableForOptions, resolveCompModel, compModelOptsFrom, NO_COMP_TABLE, resolveGaugeLeft, resolveTpLeft, mixedSubNodes } = require('../engine/sortie');
+// Wave 61: transport (TP) gauges -- TP tables / ladder for the TP objective's equipment step (gated on objective 'tp')
+const TR = require('../engine/transport');
 const { pairedCompare, buildVsTop1, mulberry32, withRng } = require('../engine/rng');
 const { MAPS, ENEMIES } = require('../data/maps');
 // Phase D (E1 / E2): route context for the pure route walks + branch-choice validation
@@ -185,7 +187,9 @@ function detectMapCombatTraits(mapDef) {
   let hasInstallation = false;
   let bossNode = null;
   for (const [nk, node] of Object.entries(mapDef.nodes || {})) {
-    if (node.type === 'boss') bossNode = nk;
+    // Wave 62: the FIRST boss node (like analyzeMapFeatures / objectives.bossNodeOf); every map has exactly one since maps.js
+    // checks it at load, but 7-2-1 used to also type 7-2's gauge-2 boss M 'boss' and the last one won here
+    if (node.type === 'boss' && bossNode == null) bossNode = nk;
     if (!node.comps || !node.comps.length) continue;
     hasBattleNode = true;
     for (const comp of node.comps) {
@@ -474,6 +478,37 @@ function bossInstallFlagShare(mapDef, hqLevel, gaugePhase = 'all', gaugeLeft = n
 // Stage 3 'AACI kit' moves): maps / routes without enemy aircraft never spend search on it.
 const AACI_AIR_SHARE_MIN = 0.25;
 // (does the map's routing read the fleet LoS at all: a map-wide LoS gate or calcLoS in the route body)
+// Wave 61: upper bound of the TP_S a roster can reach with the items' TP gear (objective 'tp': TP ladder / Stage 1 slots): the ship TP
+// (transport.shipTypeTp) + landing craft (8) into the main slots of ships that can carry them, then drums (5), then amphibious
+// tanks (2), each limited by the count in `items` (pool / warehouse; per-slot tables / ex slots ignored)
+function fleetTpPotential(ships, items) {
+  const counts = { 24: 0, 30: 0, 46: 0 };
+  for (const e of items || []) if (e && counts[e.type2] != null) counts[e.type2]++;
+  const left = ships.map((s) => s.slotCount || 0);
+  let tp = TR.shipTypeTp(ships);
+  for (const [t2, id] of [[24, 68], [30, 75], [46, 167]]) {
+    let n = counts[t2];
+    ships.forEach((s, i) => {
+      if (n <= 0 || left[i] <= 0 || !canEquipMaster(s, { id, type2: t2 })) return;
+      const k = Math.min(n, left[i]);
+      n -= k;
+      left[i] -= k;
+      tp += k * TR.TP_BY_EQUIP_TYPE[t2];
+    });
+  }
+  return tp;
+}
+// Wave 61: does any node of the map hold PT imps (combat.js isPtBoat)? Transport gear choice prefers the anti-PT boats there.
+const ptNodeCache = new WeakMap();
+function mapHasPtNodes(mapDef) {
+  if (!mapDef || !mapDef.nodes) return false;
+  let v = ptNodeCache.get(mapDef);
+  if (v === undefined) {
+    v = Object.values(mapDef.nodes).some((n) => (n && n.comps ? n.comps : []).some((c) => (c.ships || []).some((id) => isPtBoat({ isEnemy: true, masterId: id }))));
+    ptNodeCache.set(mapDef, v);
+  }
+  return v;
+}
 const mapChecksLoS = (mapDef) => !!mapDef && ((mapDef.losCn > 0 && mapDef.losReq > 0) || /calcLoS\s*\(/.test(String(mapDef.route)));
 function aaciRouteRelevant(baseShips, mapDef, hqLevel, routeChoices = undefined, gaugePhase = 'all', gaugeLeft = null) {
   if (!mapDef || !EA.mapSeaCtx(mapDef, ENEMIES).air) return false;
@@ -732,7 +767,7 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
     }
     const fillIt = fill && FILL_STYPES.has(s.stype) && (restricted || ((s.stype === STYPE.DD || s.stype === STYPE.DE) && (s.slotCount || 0) >= 4));
     if (fillIt && s.equips.some((e) => !e)) {
-      const arr = EA.fillEmptySlots(s, s.equips, (x) => x, (pred, sc) => takeBest(s, pred, sc), { antiSub: !!antiSubMode, antiInstall: !!antiInstallMode });
+      const arr = EA.fillEmptySlots(s, s.equips, (x) => x, (pred, sc) => takeBest(s, pred, sc), { antiSub: !!antiSubMode, antiInstall: !!antiInstallMode, exItem: s.exEquip || null });
       arr.forEach((t, k) => { s.equips[k] = t; });
     }
   };
@@ -1701,6 +1736,12 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   }
 
   const fleetLoSNow = () => calcFleetLoS33(result.map((x) => cloneShipForSortie(x)), hqLevel, mapDef.losCn);
+  // 4b. Wave 61: transport gauge, objective 'tp' (profile.tpTarget = the fleet's static TP_S target, transport.js): TP gear goes
+  //     into the slots cheapest to give up (EA.planTpPlacements). After the LoS top-up, so a placement that would push the route
+  //     LoS below its target (or lower it further when already below) is refused; before the same-kind pass (TP items are never
+  //     reassigned) and the auxiliary-ship fill (LHA / AO / AS slots still empty here take landing craft at no cost). Profiles
+  //     without tpTarget (every run except --obj tp on a transport map): nothing runs.
+  if (profile.tpTarget != null && TR.isTpGauge(mapDef)) applyTpTarget(Number(profile.tpTarget));
   // 5. Fighter trim (audit 2026-11-30): fighters are allocated BEFORE attack planes, so the air target is reached without the
   //     attack planes' own air power (proficiency / AA) and surplus fighters stay (7-2-2: 6 fighters + 2 attack planes; one
   //     fighter -> torpedo bomber +3.5pp S). Replace fighters (weakest contribution first) by the best attack plane while the
@@ -1887,6 +1928,38 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
       if (!EA.AUX_FALLBACK_STYPES.has(s.stype)) return;
       EA.auxLoadout(s, { ...auxCtx, fleetIdx: fi }, (pred, score) => takeBest(s, pred, score), (i, it) => { s.equips[i] = it; });
     });
+  }
+  // Wave 61 (step 4b): TP gear up to the fleet's static TP_S target (see the step above); kept items: the AACI kit, the ASW gear of
+  // anti-sub profiles (EA.planTpPlacements never displaces TP items, damecon, speed gear, facilities or a ship's last main gun)
+  function applyTpTarget(target) {
+    const need = target - TR.fleetTpStatic(result);
+    if (!(need > 0)) return;
+    const views = result.map((s) => ({ ship: s, slots: s.equips.slice(), ex: s.exEquip || null, exOpen: jointEx && EA.exSlotOpened(s) }));
+    const free = pool.filter((e) => !e._used && TR.isTpItem(e));
+    const losNeed = needsLoS ? Math.min(fleetLoSNow(), losTarget + 1.2) : null;
+    const touched = new Set();
+    EA.planTpPlacements(views, free, {
+      need,
+      ptRoute: mapHasPtNodes(mapDef),
+      protect: (e) => aaciKitItems.has(e) || (!!antiSubMode && EA.isAswItem(e)),
+      accept: (si, k, item) => {
+        if (!needsLoS) return true;
+        const s = result[si];
+        const prev = k === 'ex' ? s.exEquip : s.equips[k];
+        if (k === 'ex') s.exEquip = item; else s.equips[k] = item;
+        const ok = fleetLoSNow() >= losNeed - 1e-9;
+        if (k === 'ex') s.exEquip = prev; else s.equips[k] = prev;
+        return ok;
+      },
+      onPlace: (p) => {
+        const s = result[p.si];
+        if (p.from) { p.from._used = false; roleOf.delete(p.from); }
+        p.to._used = true;
+        if (p.k === 'ex') s.exEquip = p.to; else s.equips[p.k] = p.to;
+        touched.add(s);
+      },
+    });
+    for (const s of touched) legalizeShip(s, false); // (per-slot tables)
   }
   function oaswRepair() {
     const recs = [];
@@ -2167,6 +2240,13 @@ function validateOptimizerConstraints(mapId, port, c = {}, mode = 'template') {
     try { resolveGaugeLeft(MAPS[mapId], c.gaugeLeft, isUnset(c.gaugePhase) ? null : c.gaugePhase); } catch (e) { throw optimizerError(e.message, 400); }
   }
   if (!isUnset(c.objective) && !VALID_OBJECTIVES.includes(c.objective)) throw bad('objective', c.objective, `可选 ${VALID_OBJECTIVES.join('/')}`);
+  // Wave 61: tpLeft (TP left on a transport gauge: 1..gauge.tp, not with phase post / all) and the TP objective (transport maps
+  // only, phase pre / final)
+  if (!isUnset(c.tpLeft)) {
+    try { resolveTpLeft(MAPS[mapId], c.tpLeft, isUnset(c.gaugePhase) ? null : c.gaugePhase); } catch (e) { throw optimizerError(e.message, 400); }
+  }
+  OBJ.checkTpObjective(c.objective, MAPS[mapId], isUnset(c.gaugePhase) ? 'pre' : c.gaugePhase);
+  OBJ.checkMaxSorties(c.maxSorties, c.objective); // Wave 61b: clear-cost floor (costPerTpClear only)
   // Wave 28: count objectives need (valid) targets for this map; targets without a count objective are rejected
   // (Wave 31: also the cost-count objectives costPerNodeS / costPerKill; minRate only with them)
   if (OBJ.isCountTarget(c.objective)) OBJ.metricTargetsFor(MAPS[mapId], c);
@@ -2208,6 +2288,11 @@ function validateOptimizerConstraints(mapId, port, c = {}, mode = 'template') {
 function gaugeOfConstraints(mapDef, c = {}) {
   const r = isUnset(c.gaugeLeft) ? null : resolveGaugeLeft(mapDef, c.gaugeLeft, isUnset(c.gaugePhase) ? null : c.gaugePhase);
   return r ? { gaugePhase: r.gaugePhase, gaugeLeft: r.gaugeLeft } : { gaugePhase: c.gaugePhase || 'pre', gaugeLeft: null };
+}
+// Wave 61: TP left of a (validated) transport-gauge run, null when unset (the engine then uses gauge.tp)
+function tpLeftOfConstraints(mapDef, c = {}) {
+  const r = isUnset(c.tpLeft) ? null : resolveTpLeft(mapDef, c.tpLeft, isUnset(c.gaugePhase) ? null : c.gaugePhase);
+  return r ? r.tpLeft : null;
 }
 
 // Human-readable breakdown of why the port has (almost) no usable ships, for "no feasible fleet" errors
@@ -2280,6 +2365,11 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
   // Wave 28: count objectives (normally only reached as the global optimizer's template baseline)
   const metricTargets = OBJ.metricTargetsFor(mapDef, constraints);
   const isCount = OBJ.isCountObjective(objective);
+  // Wave 61: objective 'tp' (transport gauge) -> the TP left rides along with every Monte Carlo run (only when set) and every
+  // profile is screened at the archetype's TP rungs (profile.tpTarget, tpTemplateProfs below); nothing changes for other objectives
+  const tpObjT = OBJ.isTpObjective(objective);
+  const tpLeftT = tpLeftOfConstraints(mapDef, constraints);
+  const tpOptT = tpLeftT != null ? { tpLeft: tpLeftT } : {};
   const nightNodes = Array.isArray(constraints.nightNodes) && constraints.nightNodes.length ? constraints.nightNodes.slice().sort() : null;
   // Phase D (E1): user branch choices (validated above) ride along with every Monte Carlo run and the route walks
   const routeChoicesC = !isUnset(constraints.routeChoices) ? resolveRouteChoices(mapDef, constraints.routeChoices) : null;
@@ -2343,18 +2433,39 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
   const fleetLimitText = (ships) => FC.fleetLimitViolationText(mapDef, ships);
 
   // Candidate pool: top available (or all) ships per type, ranked by combat readiness
+  // Wave 65 (geminireview §43 P2): ships named by --require-flag-ship / --require-group are exempt from minLv like --include
+  const minLvT = constraints.minLv != null ? Number(constraints.minLv) : 10;
+  const namedPredT = FC.namedShipPred(compiled, port);
+  const isMustT = (s) => (constraints.mustInclude || []).some((m) => matchesShipQuery(s, m));
   const usable = port.ships
     .filter((s) => {
       if (exclHit && exclHit(s)) return false; // --exclude removes hulls only (their gear stays in the pool)
-      const isMust = (constraints.mustInclude || []).some((m) => matchesShipQuery(s, m));
+      const isMust = isMustT(s);
       if (constraints.onlyHealthy && (s.inDock || s.inExpedition || s.hp / s.maxHp <= 0.5)) return false;
       if (excludeExpedition && s.inExpedition && !isMust) return false;
       if (excludeDock && s.inDock && !isMust) return false;
-      const minLv = constraints.minLv != null ? Number(constraints.minLv) : 10;
-      return s.lv >= minLv || isMust;
+      return s.lv >= minLvT || isMust || !!(namedPredT && namedPredT(s));
     })
     .slice()
     .sort((a, b) => shipScore(b, isASWBossMap, aswCtxT) - shipScore(a, isASWBossMap, aswCtxT));
+  // (Wave 65: the note lines -- the template mode keeps every admitted copy in its pools, so the low-level named copies that are
+  //  not on expedition / in dock and have no better-levelled copy of the same identity)
+  const minLvExemptT = (constraints.fixedShips && constraints.fixedShips.length) || fixedR ? [] : FC.minLvExemptNotes(
+    usable.filter((s) => !((excludeExpedition && s.inExpedition) || (excludeDock && s.inDock))
+      && !usable.some((x) => x !== s && shipIdentityKey(x) === shipIdentityKey(s) && x.lv >= minLvT)),
+    namedPredT, minLvT, isMustT);
+  // Wave 65: "旗舰限制 [大鲸]：可用 0 艘（另有 大鲸 Lv1 远征中）" when no deployable ship meets the flagship limit ('' otherwise)
+  let flagWhyMemo = null;
+  const flagWhyT = () => {
+    if (flagWhyMemo == null) {
+      flagWhyMemo = '';
+      if (compiled && compiled.flagPred) {
+        const avail = usable.filter((s) => !((excludeExpedition && s.inExpedition) || (excludeDock && s.inDock)));
+        if (!avail.some(compiled.flagPred)) flagWhyMemo = FC.explainFlagShortfall(port, compiled, avail, constraints, minLvT).text;
+      }
+    }
+    return flagWhyMemo;
+  };
 
   // Prefer immediately deployable (!inExpedition && !inDock) copy when resolving mustInclude duplicates (Audit #5 P3)
   const findMustShip = (list, reqName, usedKeys) => (
@@ -2399,6 +2510,9 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
   // Map-specific smart archetypes (plus custom user-locked fleet!)
   const archetypes = [];
   const templateFailures = [];
+  // Wave 62 (audit62 O5): templates tried / skipped only for their ship count (--min-ships / --max-ships) -> when every
+  // template is skipped that way the 422 says so (template mode cannot resize a template; the global mode searches by size)
+  const tplCount = { tried: 0, sizeSkipped: 0, sizes: new Set() };
   // Wave 26 task constraints in template mode: pre-place what the counters need (groups: top-scoring members, stypes:
   // pickTop, requireFlagShip: the best matching ship), like mustInclude; the template spec then counts them via `already`.
   const prePlaceForConstraints = (ships, used) => {
@@ -2550,12 +2664,14 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
     ];
 
     for (const tpl of list) {
+      tplCount.tried++;
       if (compiled) {
         let tot = 0;
         for (let i = 0; i < tpl.spec.length; i += 2) tot += tpl.spec[i + 1];
         tot = Math.min(6, tot);
-        if (compiled.maxShips != null && tot > compiled.maxShips) { templateFailures.push(`「${tpl.label}」舰数 ${tot} 超出 --max-ships ${compiled.maxShips}`); continue; }
-        if (compiled.minShips != null && tot < compiled.minShips) { templateFailures.push(`「${tpl.label}」舰数 ${tot} 低于 --min-ships ${compiled.minShips}`); continue; }
+        tplCount.sizes.add(tot);
+        if (compiled.maxShips != null && tot > compiled.maxShips) { tplCount.sizeSkipped++; templateFailures.push(`「${tpl.label}」舰数 ${tot} 超出 --max-ships ${compiled.maxShips}`); continue; }
+        if (compiled.minShips != null && tot < compiled.minShips) { tplCount.sizeSkipped++; templateFailures.push(`「${tpl.label}」舰数 ${tot} 低于 --min-ships ${compiled.minShips}`); continue; }
       }
       const used = new Set();
       const ships = [];
@@ -2594,6 +2710,8 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
           const idx = ships.findIndex(flagPredT);
           if (idx < 0) {
             templateFailures.push(`「${tpl.label}」不含满足旗舰限制 ${FC.flagLimitText(compiled.flagTypes, compiled.flagNames)} 的舰`);
+            const why = flagWhyT(); // (Wave 65: once -- which flagship candidates were filtered out, and why)
+            if (why && !templateFailures.includes(why)) templateFailures.push(why);
             continue;
           }
           if (idx > 0) { const [fs] = ships.splice(idx, 1); ships.unshift(fs); }
@@ -2634,6 +2752,16 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
     }
   }
 
+  if (!archetypes.length && compiled && tplCount.tried > 0 && tplCount.sizeSkipped === tplCount.tried) {
+    // Wave 62 (audit62 O5): only the ship count failed -> no port-availability hints (more ships / lower minLv cannot help)
+    const sizes = [...tplCount.sizes].sort((a, b) => a - b).join(' / ');
+    const range = compiled.minShips != null && compiled.maxShips != null ? `--min-ships ${compiled.minShips} ~ --max-ships ${compiled.maxShips}`
+      : (compiled.maxShips != null ? `--max-ships ${compiled.maxShips}` : `--min-ships ${compiled.minShips}`);
+    throw optimizerError(
+      `无可行编成（${mapId} 模板模式）：本图的预设模板均为 ${sizes} 艘编成，不满足 ${range}；模板模式不会增减模板的舰数，请改用全局寻优（CLI 加 --global，HTTP mode: "global"），它按舰数约束搜索编成。`,
+      422, 'NO_FEASIBLE_FLEET', { templateFailures, templateShipCountOnly: true, taskConstraints: compiled.raw, reasons: templateFailures.slice() }
+    );
+  }
   if (!archetypes.length) {
     const avail = describePortAvailability(port, constraints);
     const why = templateFailures.length ? templateFailures.join('；') : '没有适用于该海域的预设模板';
@@ -2779,8 +2907,20 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
   };
   const screenItems = [];
   const screened = [];
+  // Wave 61 (objective 'tp'): the first 3 profiles x the archetype's TP rungs (transport.tpLadder), every further profile at the middle
+  // rung (same expansion as the global optimizer's Stage 2)
+  const tpTemplateProfs = (ships, profs) => {
+    const H = tpLeftT != null ? tpLeftT : mapDef.gauge.tp;
+    const rungs = TR.tpLadder(H, TR.shipTypeTp(ships), fleetTpPotential(ships, activeWarehouse));
+    if (!rungs.length) return profs;
+    const mid = rungs[Math.floor((rungs.length - 1) / 2)];
+    const out = [];
+    for (const p of profs.slice(0, 3)) for (const r of rungs) out.push({ ...p, name: `${p.name}+运输TP≥${r.tp}(${r.runs})`, tpTarget: r.tp });
+    for (const p of profs.slice(3)) out.push({ ...p, name: `${p.name}+运输TP≥${mid.tp}`, tpTarget: mid.tp });
+    return out;
+  };
   for (const { arch, profs } of screenJobs) {
-    for (const prof of profs) {
+    for (const prof of (tpObjT ? tpTemplateProfs(arch.ships, profs) : profs)) {
       if (prof.nightCarrier && !arch.ships.some(isNightCarrierHull)) continue;
       const equipped = autoEquipFleet(arch.ships, mapDef, activeWarehouse, hqLevel, { ...prof, gaugePhase, ...glOpt, assumeHqSub, ...(reqRules ? { requireEquip: reqRules } : {}), ...(routeChoicesC ? { routeChoices: routeChoicesC } : {}), ...(lbasProf || {}), ...exProfT, ...(losGoalT ? { losGoalNodes: losGoalT } : {}) });
       if (reqRules) { // Wave 28: a template that cannot carry the required gear fails (templateFailures)
@@ -2801,6 +2941,7 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
         hqLevel,
         gaugePhase,
         ...glOpt,
+        ...tpOptT, // (Wave 61)
         ...(constraints.battleDetection === false ? { battleDetection: false } : {}), // (Wave 59)
         assumeHqSub,
         useEmpirical,
@@ -2830,7 +2971,8 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
     {
       const { arch, prof, equipped, nodeFormations } = screenItems[si];
       const res = screenRes[si];
-      const score = isCount ? OBJ.objectiveScalar(res, objective, constraints) : (objective === 'bossA' ? res.rates.bossA : objective === 'bossFlagKill' ? res.rates.bossFlagKill : res.rates.bossS);
+      // (Wave 61: rates[metricKeyOf] = the former bossA / bossFlagKill / bossS choice for every other objective; tp -> tpScore)
+      const score = isCount ? OBJ.objectiveScalar(res, objective, constraints) : res.rates[OBJ.metricKeyOf(objective)];
       screened.push({ label: `${arch.label} | ${prof.name}`, archLabel: arch.label, profName: prof.name, equipped, prof, nodeFormations, score, res });
     }
   }
@@ -2863,6 +3005,7 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
     hqLevel,
     gaugePhase,
     ...glOpt,
+    ...tpOptT, // (Wave 61)
     ...(constraints.battleDetection === false ? { battleDetection: false } : {}), // (Wave 59: tests / attribution only)
     assumeHqSub,
     useEmpirical,
@@ -2885,7 +3028,7 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
   const stats = { candidates: screened.length, filteredLowReach: 0, filteredLowReachPassA: 0, filteredLowReachPassB: 0, reorderedByTiebreak: null };
   // Wave 26 (only present when used)
   if (fixedR) stats.fixedRoster = { source: fixedR.source, fleetNo: fixedR.fleetNo, rosterIds: archetypes[0].ships.map((s) => s.rosterId), lockOrder: fixedR.lockOrder, exemptions: fixedR.exemptions.slice() };
-  if (compiled) stats.taskConstraints = { raw: compiled.raw, text: compiled.text, warnings: compiled.warnings.slice(), archetypes: archetypes.length, templateFailures: templateFailures.slice() };
+  if (compiled) stats.taskConstraints = { raw: compiled.raw, text: compiled.text, warnings: compiled.warnings.slice(), ...(minLvExemptT.length ? { minLvExempt: minLvExemptT } : {}), archetypes: archetypes.length, templateFailures: templateFailures.slice() };
   if (costOpts.info) stats.costModel = costOpts.info; // Wave 27 (only when used)
   if (equipRules) stats.equipRules = { text: equipRules.text, ban: equipRules.banLabels, require: (reqRules || []).map((r) => r.text), banInfo: port.equipBanInfo || null, templateProfilesFailed: equipRuleFailed }; // Wave 28
   if (metricTargets) stats.metricTargets = metricTargets; // Wave 28
@@ -3013,6 +3156,7 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
       for (let i = 1; i < top.length; i++) {
         const cmp = pairedCompare(top1Metrics[metricKey], top[i]._trialMetrics[metricKey], true);
         top[i].vsTop1 = buildVsTop1(metricKey, cmp, OBJ.objectiveKind(objective));
+        if (tpObjT) { top[i].vsTop1.expectedSorties = OBJ.expectedSortiesOf(top[i].result); top[i].vsTop1.top1ExpectedSorties = OBJ.expectedSortiesOf(top[0].result); } // (Wave 61)
       }
     } else {
       for (let i = 1; i < top.length; i++) top[i].vsTop1 = null;
@@ -3142,6 +3286,7 @@ module.exports = {
   canEquip,
   validateOptimizerConstraints,
   gaugeOfConstraints, // Wave 33d
+  tpLeftOfConstraints, mapHasPtNodes, fleetTpPotential, // Wave 61
   describePortAvailability,
   optimizerError,
   hasNightCarrierGear,

@@ -15,10 +15,11 @@ const {
   ETYPE, STYPE, LOS_WEIGHT, TORP_SQD_LOOKOUT_ID, MORTAR_ID, MORTAR_CONC_ID, WG42_ID, TYPE4_ROCKET_ID, TYPE4_ROCKET_CONC_ID, FIGHTER_BOMBER_IDS, AIR_IMPROV_FB_IDS, PURE_DC_IDS, ASW_SYNERGY_DC_IDS, ASW_SYNERGY_DCP_IDS, GUN_D2_ID, GUN_D3_ID, ANTI_INSTALL_DB_IDS, AMP_TANK_IDS,
   LATE_SUB_TORP_IDS, UNCONDITIONAL_OASW_IDS, UNCONDITIONAL_OASW_NAME_RE,
 } = require('../engine/constants');
-const { nightPlaneKind, calcSlotAirPower, cloneShipForSortie, canOASW } = require('../engine/combat');
+const { nightPlaneKind, calcSlotAirPower, cloneShipForSortie, canOASW, calcShipRange } = require('../engine/combat');
 const { canEquipExSlotMaster, canEquipInSlot, slotAllows, hasSlotRestrictions } = require('../data/portLoader');
 const { calcEquipFitScoreBonus, calcVisibleEquipBonus, CL_OVERWEIGHT_203_IDS } = require('../data/equipBonuses');
 const AACI = require('../engine/aaci'); // Wave 52: AACI table (read-only)
+const TR = require('../engine/transport'); // Wave 61: TP tables (transport gauges)
 
 const FORBIDDEN = 1e12;
 const IMPROVE_EPS = 1e-6;
@@ -738,7 +739,8 @@ function reassignCandidateByKind(cand, pool, usedIds, opts = {}) {
     const items = [...g.map((x) => x.pid), ...fr];
     const slots = g.map((x) => {
       const ship = cand.slots[x.si].ship;
-      return { cur: x.pid, allowed: (pid) => canEquipInSlot(ship, pool[pid], x.k), score: (pid) => commonValue(ship, x.k, pool[pid], ctx) };
+      const rg = auxSlotRangeGuardOf(cand, x.si, x.k, pool); // (Wave 65: an aux ship never receives a range-raising item here)
+      return { cur: x.pid, allowed: (pid) => canEquipInSlot(ship, pool[pid], x.k) && (!rg || pid === x.pid || rg(pool[pid])), score: (pid) => commonValue(ship, x.k, pool[pid], ctx) };
     });
     const plane = cls === 'sea' || PLANE_STAT.has(pool[g[0].pid].type2);
     const r = cls === 'sea'
@@ -1277,6 +1279,35 @@ function auxFallbackScore(e, ctx = {}) {
     + (ctx.antiSub ? (e.asw || 0) * 3 : 0) + (e.lv || 0) * 0.5;
 }
 
+// ---- Wave 65 (geminireview §43): range-aware equipment for weak / support ships --------------------------------------------
+// The shelling order follows range (engine: ship range = max(base range, every item's range) + visible bonus range,
+// combat.calcShipRange). A filler item that lifts a low-firepower ship from short to medium range (SG レーダー(初期型) api_leng 2,
+// medium-range secondary guns) moves it ahead of the fleet's carriers / cruisers in the first shelling round: measured on 2-3
+// (大鯨 + 赤城改 + 翔鶴改 + 神通改二 + 伊19 + Salmon, 10,000 CRN trials) boss S -9.0 pp / retreats +10.6 pp, purely through range.
+// rangeGuard(ship, held, exItem) -> ok(e): true when the held items (main, nulls ignored) + exItem + e give no higher range than
+// the held items + exItem alone, i.e. e never lifts the ship above max(base range, what the held items already give). Memoised
+// per item (id / improvement / range: the visible-bonus table depends on nothing else) for one held set.
+// Wave 65: the range guard of slot k of an aux ship (AUX_FALLBACK_STYPES) of a pool-id candidate, for the whole-fleet
+// re-assignments (same-kind reassignment, the fleet gun assignment): an item may enter only when it does not lift the ship's
+// range above what its other items (+ ex item) give. null for other ships (no rule).
+function auxSlotRangeGuardOf(cand, si, k, pool) {
+  const sl = cand.slots[si];
+  if (!sl || !AUX_FALLBACK_STYPES.has(sl.ship.stype)) return null;
+  return rangeGuard(sl.ship, sl.equipIds.map((p, j) => (j !== k && p != null ? pool[p] : null)), sl.exEquipPoolId != null ? pool[sl.exEquipPoolId] : null);
+}
+function rangeGuard(ship, held, exItem = null) {
+  const base = [...(held || []), exItem].filter(Boolean);
+  const cap = calcShipRange(ship, base);
+  const memo = new Map();
+  return (e) => {
+    if (!e) return true;
+    const key = `${e.id}:${e.lv || 0}:${e.range || 0}`;
+    let v = memo.get(key);
+    if (v === undefined) { v = calcShipRange(ship, [...base, e]) <= cap; memo.set(key, v); }
+    return v;
+  };
+}
+
 // ---- Wave 42 (Part B): capability-aware auxiliary-ship loadouts ------------------------------------------------------------
 // Replaces the Wave 41 per-slot generic pick where the ship's real capabilities matter (canEquip decides what each hull takes;
 // the caller's pick() checks it). Still last and from leftovers only (no main-fleet item is taken), order of the slots:
@@ -1303,6 +1334,11 @@ function auxFallbackScore(e, ctx = {}) {
 //     aircraft excluded (no effect without planes, or no use when not needed).
 //  Never: drums / landing craft / 洋上補給 (type2 44: no effect in the engine, no route rule uses it; the routing gear is placed
 //  by the candidate-level route injection), damecon, rations, night / one-per-fleet gear.
+//  Wave 65 (geminireview §43): range-aware (rangeGuard). The plain items of step 2 / 3 never lift the ship's range above its
+//  base range (or what its held items already give): a slot stays empty rather than take a range-raising filler. The need-driven
+//  picks (ASW aircraft, air power, LoS recon) take a range-neutral item first and a range-raising one only when no neutral item
+//  meets the need. ctx.itemOf(handle) -> item (default identity; Stage 3 passes pool ids), ctx.exItem = the ship's ex-slot item
+//  (default ship.exEquip).
 // Innate Ship Repair Facilities of an AR for anchorage repair: Akashi (182) / Akashi Kai (187) 2, every other AR 0 (see auxLoadout)
 const AKASHI_IDS = new Set([182, 187]);
 function innateRepairFacilities(ship) {
@@ -1348,7 +1384,18 @@ function auxLoadout(ship, ctx, pick, put) {
   const empty = [];
   for (let i = 0; i < n; i++) if (!ship.equips[i]) empty.push(i);
   const out = [];
-  const fill = (i, h, role) => { put(i, h, role); out.push([i, role]); };
+  // Wave 65: held items (current + placed) for the range guard (rebuilt after every placement)
+  const itemOf = ctx.itemOf || ((x) => x);
+  const held = (ship.equips || []).filter(Boolean);
+  const exItem = ctx.exItem !== undefined ? ctx.exItem : (ship.exEquip || null);
+  let guard = null;
+  const rangeOk = (e) => { if (!guard) guard = rangeGuard(ship, held, exItem); return guard(e); };
+  const fill = (i, h, role) => { put(i, h, role); out.push([i, role]); held.push(itemOf(h)); guard = null; };
+  // range-neutral items first; a need-driven pick (hard) falls back to any item, a plain filler never does
+  const pickSafe = (pred, score, hard) => {
+    const h = pick((e) => pred(e) && rangeOk(e), score);
+    return h != null || !hard ? h : pick(pred, score);
+  };
   // 1. anchorage repair facilities (0-plane slots first, then the smallest)
   if (ship.stype === STYPE.AR && ctx.fleetIdx === 0 && !ctx.noRepairFacility) {
     let want = Math.max(0, Math.min(6, ctx.fleetSize || 1) - innateRepairFacilities(ship));
@@ -1371,18 +1418,82 @@ function auxLoadout(ship, ctx, pick, put) {
     const p = planes[i] || 0;
     let h = null, role = '';
     if (p > 0) {
-      if (ctx.antiSub || ctx.subs) { h = pick((e) => auxAswPlaneOk(ship, e), (e) => (e.asw || 0) * 10 + (e.lv || 0) * 0.5 + (e.alv || 0) * 0.1); role = 'aswPlane'; }
+      if (ctx.antiSub || ctx.subs) { h = pickSafe((e) => auxAswPlaneOk(ship, e), (e) => (e.asw || 0) * 10 + (e.lv || 0) * 0.5 + (e.alv || 0) * 0.1, true); role = 'aswPlane'; }
       if (h == null && ctx.airShort && ctx.airShort()) {
-        h = pick((e) => AUX_AIR_TYPES.has(e.type2), (e) => calcSlotAirPower(e, p, false) + (e.bomb || 0) * 0.1 + (e.torp || 0) * 0.1);
+        h = pickSafe((e) => AUX_AIR_TYPES.has(e.type2), (e) => calcSlotAirPower(e, p, false) + (e.bomb || 0) * 0.1 + (e.torp || 0) * 0.1, true);
         role = 'airPlane';
       }
     }
-    if (h == null && ctx.losShort && ctx.losShort()) { h = pick((e) => e.type2 === ETYPE.SEAPLANE_RECON && !isNightRecon(e), reconScore); role = 'recon'; }
-    if (h == null) { h = pick(plain, (e) => auxFallbackScore(e, ctx)); role = 'plain'; }
+    if (h == null && ctx.losShort && ctx.losShort()) { h = pickSafe((e) => e.type2 === ETYPE.SEAPLANE_RECON && !isNightRecon(e), reconScore, true); role = 'recon'; }
+    if (h == null) { h = pickSafe(plain, (e) => auxFallbackScore(e, ctx), false); role = 'plain'; }
     if (h == null) continue;
     fill(i, h, role);
   }
   return out;
+}
+
+// Wave 65 (geminireview §43): whole-ship modes of an auxiliary ship for Stage 3 (globalOptimizer equipMovesForShip, as
+// EA.subLoadout for submarines; MC-judged by the usual screen / confirmation). The static auxLoadout weights can never reach
+// some measured gains of a low-firepower aux flagship (2-1 大鯨: 3 x 増設バルジ(中型艦) boss S +1.5 pp / retreats -2.1 pp; 2-3:
+// 2 guns + 零式水偵 +1.1 pp), so the modes are offered instead of guessed per map:
+//   def   bulges / armour in every free slot (then guns, AA)
+//   sea   the largest free plane slot -> the best seaplane recon (contact / spotting need planes; the mode is skipped without a
+//         plane slot or a free recon), the other free slots guns (then AA, bulges)
+//   guns  guns in every free slot (small / medium / secondary; then AA, bulges)
+//   aa    AA guns / AA fire directors in every free slot (then guns, bulges)
+// keep: per main slot the kept token (the caller's hard requirements: repair facility, damecon, speed gear, route radar / LoS
+// item, TP gear, ASW gear on anti-sub runs) or null = free. Every item is range-neutral (rangeGuard over the items so far +
+// opts.exItem): a mode never lifts the ship's range above what its kept items already give; a free slot with no neutral item
+// stays empty. pick(pred, score, slotIdx) -> token | null (takes it); opts.itemOf(token) -> item. Returns the token array or
+// null (mode not applicable).
+// Wave 65b (range-raising searchable): AUX_RANGE_MODES ignore the range guard -- the default stays range-safe (measured right
+// on 2-3 / 2-1), but where range costs little (no stronger short-range ship to overtake) a stronger range-raising item can win:
+//   fill   keep every held item, fill only the empty slots (left empty by the default's range rule) with the best plain item
+//          (auxFallbackAllowed with opts.radarsOk / opts.antiSub, by auxFallbackScore -- the pre-Wave-65 static pick)
+//   gunsR  guns in every free slot by the gun score, range-raising ones included (e.g. 5inch Mk.30改+GFCS Mk.37, api_leng 2)
+//   bestR  every free slot by the pre-Wave-65 static pick (e.g. 2-3 大鯨: Mk.30 / SG レーダー(初期型) / Mk.30改)
+// The caller proposes them only when the result really lifts the range (else a range-safe mode already covers it).
+const AUX_MODES = ['def', 'sea', 'guns', 'aa'];
+const AUX_RANGE_MODES = ['fill', 'gunsR', 'bestR'];
+const AUX_GUN_T2 = new Set([ETYPE.SMALL_GUN, ETYPE.MEDIUM_GUN, ETYPE.SECONDARY_GUN]);
+const AUX_MODE_KINDS = {
+  gun: [(e) => AUX_GUN_T2.has(e.type2), (e) => (e.fp || 0) * 10 + (e.acc || 0) * 3 + (e.aa || 0) + (e.lv || 0) * 0.5],
+  bulge: [(e) => e.type2 === ETYPE.BULGE_M || e.type2 === ETYPE.BULGE_L, (e) => (e.armor || 0) * 10 + (e.eva || 0) + (e.lv || 0) * 0.5],
+  aa: [(e) => e.type2 === ETYPE.AA_GUN || e.type2 === ETYPE.AAFD, (e) => (e.aa || 0) * 10 + (e.fp || 0) + (e.lv || 0) * 0.5],
+};
+const AUX_MODE_ORDER = { def: ['bulge', 'gun', 'aa'], sea: ['gun', 'aa', 'bulge'], guns: ['gun', 'aa', 'bulge'], aa: ['aa', 'gun', 'bulge'],
+  fill: ['plain'], gunsR: ['gun', 'aa', 'bulge'], bestR: ['plain'] };
+function auxModeLoadout(ship, mode, keep, pick, opts = {}) {
+  const order = AUX_MODE_ORDER[mode];
+  if (!order) return null;
+  const itemOf = opts.itemOf || ((x) => x);
+  const arr = keep.slice();
+  const planes = ship.slotPlanes || [];
+  const anyRange = AUX_RANGE_MODES.includes(mode);
+  const kinds = { ...AUX_MODE_KINDS,
+    plain: [(e) => auxFallbackAllowed(e, { radarsOk: !!opts.radarsOk, antiSub: !!opts.antiSub }) && !isAuxAircraft(e), (e) => auxFallbackScore(e, { antiSub: !!opts.antiSub })] };
+  const take = (k, pred, score) => {
+    if (anyRange) return pick(pred, score, k);
+    const ok = rangeGuard(ship, arr.map((t) => (t != null ? itemOf(t) : null)), opts.exItem || null);
+    return pick((e) => pred(e) && ok(e), score, k);
+  };
+  const free = [];
+  arr.forEach((t, k) => { if (t == null) free.push(k); });
+  if (mode === 'sea') {
+    const ps = free.filter((k) => (planes[k] || 0) > 0).sort((a, b) => (planes[b] || 0) - (planes[a] || 0) || a - b);
+    if (!ps.length) return null;
+    const r = take(ps[0], (e) => e.type2 === ETYPE.SEAPLANE_RECON && !isNightRecon(e), (e) => (e.los || 0) * 10 + (e.acc || 0) * 3 + (e.lv || 0) * 0.5);
+    if (r == null) return null;
+    arr[ps[0]] = r;
+  }
+  for (const k of free) {
+    if (arr[k] != null) continue;
+    for (const kind of order) {
+      const t = take(k, ...kinds[kind]);
+      if (t != null) { arr[k] = t; break; }
+    }
+  }
+  return arr;
 }
 
 // ---- Wave 51 (audit20 H1): per-slot equipment restrictions (portLoader SLOT_RESTRICTIONS) ------------------------------
@@ -1463,12 +1574,19 @@ function legalizeSlots(ship, tokens, itemOf = (x) => x, opts = {}) {
 // each: ASW gear on anti-sub maps, a radar when the ship has none, a torpedo (DD / DE / CL / CT / CLT, not on anti-installation
 // runs), an AA gun, then a plain item (auxFallbackAllowed). pick(pred, score) -> token | null takes the best free item the ship
 // can equip (the pred here adds slotsFitAdd); returns the arranged tokens (legalizeSlots).
+// Wave 65 (geminireview §43): range-neutral first -- the kinds are tried with items that do not lift the ship's range
+// (rangeGuard over the held items + ctx.exItem: a 4-slot DD never turns medium-range through an SG radar filler while any
+// neutral radar / torpedo / AA gun / plain item fits), then once more in the same order without the range check -- except on
+// an auxiliary ship (AUX_FALLBACK_STYPES), whose slot then stays empty (e.g. the TP-gear removal refill of 大鯨).
 const TORP_FILL_STYPES = new Set([STYPE.DD, STYPE.DE, STYPE.CL, STYPE.CT, STYPE.CLT]);
 const RADAR_T2 = new Set([ETYPE.SMALL_RADAR, ETYPE.LARGE_RADAR, ETYPE.LARGE_RADAR_2]);
 function fillEmptySlots(ship, tokens, itemOf, pick, ctx = {}) {
   let arr = tokens.slice();
   const n = arr.length;
-  for (let guard = 0; guard < n && arr.some((t) => t == null); guard++) {
+  // (Wave 65b: ctx.onlySlots = Set of slot indices -- only those empty slots are filled, e.g. a route-radar donor's vacated slot)
+  const only = ctx.onlySlots instanceof Set ? ctx.onlySlots : null;
+  const fillable = (t, k) => t == null && (!only || only.has(k));
+  for (let guard = 0; guard < n && arr.some(fillable); guard++) {
     const held = () => arr.filter((t) => t != null).map(itemOf);
     const kinds = [];
     if (ctx.antiSub) kinds.push([(e) => isAswItem(e), (e) => (e.asw || 0) * 10 + (e.lv || 0) * 3]);
@@ -1476,20 +1594,107 @@ function fillEmptySlots(ship, tokens, itemOf, pick, ctx = {}) {
     if (TORP_FILL_STYPES.has(ship.stype) && !ctx.antiInstall) kinds.push([(e) => e.type2 === ETYPE.TORPEDO, (e) => (e.torp || 0) * 10 + (e.lv || 0) * 3]);
     kinds.push([(e) => e.type2 === ETYPE.AA_GUN, (e) => (e.aa || 0) * 10 + (e.lv || 0) * 2]);
     kinds.push([(e) => auxFallbackAllowed(e, { radarsOk: true, antiSub: !!ctx.antiSub }) && !isAuxAircraft(e), (e) => auxFallbackScore(e, ctx)]);
+    const rangeOk = rangeGuard(ship, held(), ctx.exItem || null);
     let got = null;
-    for (const [pred, score] of kinds) {
-      got = pick((e) => pred(e) && slotsFitAdd(ship, arr, e, itemOf), score);
+    // (an auxiliary ship never takes the range-raising fallback: its slot stays empty, as in auxLoadout)
+    for (const neutral of AUX_FALLBACK_STYPES.has(ship.stype) ? [true] : [true, false]) {
+      for (const [pred, score] of kinds) {
+        got = pick((e) => pred(e) && (!neutral || rangeOk(e)) && slotsFitAdd(ship, arr, e, itemOf), score);
+        if (got != null) break;
+      }
       if (got != null) break;
     }
     if (got == null) break;
     // place it in a legal empty slot when there is one, else in the first empty slot (legalizeSlots arranges)
     const e = itemOf(got);
-    let at = arr.findIndex((t, k) => t == null && slotAllows(ship, e, k));
-    if (at < 0) at = arr.indexOf(null);
+    let at = arr.findIndex((t, k) => fillable(t, k) && slotAllows(ship, e, k));
+    if (at < 0) at = arr.findIndex(fillable);
     arr[at] = got;
     arr = legalizeSlots(ship, arr, itemOf, { protect: new Set([got]) }).arr;
   }
   return arr;
+}
+
+// ---- Wave 61: transport (TP) gear placement (objective 'tp' on transport gauges) -----------------------------------------
+// Greedy: repeatedly puts one TP item (landing craft 8 > drum 5 > amphibious tank 2 > rations 1, transport.js) into the slot whose
+// current item is cheapest to give up (empty slot = 0, else genericKindScore), maximising (TP added) / (1 + loss / TP_LOSS_SCALE),
+// until opts.need TP were added. Item choice for a slot: the smallest TP item that covers the remaining need, else the largest;
+// among equal TP the anti-PT boats first on PT routes (ctx.ptRoute: 409 / 408 / Ka-Tsu count against PT imps), otherwise the
+// item with the least other use (plain 大発 before the tank / armed variants, which are anti-installation / anti-PT gear).
+// Never displaced: TP items, damecon, speed gear, facilities, the ship's last main gun, opts.protect(item, si, k) -> true.
+// Input (item objects; the caller maps its tokens):
+//   ships: [{ ship, slots: [item|null, ...], ex: item|null, exOpen: bool }]   (mutated: slots / ex take the placed items)
+//   free:  [item, ...] free items (only the TP items are used; consumed as placed)
+//   opts:  { need, ptRoute, protect(item, si, k), accept(si, k, item, ships) -> false = placement rejected (e.g. LoS guard; the
+//            caller's fleet already holds the earlier placements when onPlace applies them), onPlace({ si, k, from, to }) }
+// k = main slot index or 'ex'. Returns { placements: [{ si, k, from, to }], added, shortfall }. Pure (no RNG); deterministic order.
+const TP_LOSS_SCALE = 50;
+const TP_NEVER_DISPLACE_T2 = new Set([ETYPE.DAMCON, ETYPE.TURBINE, ETYPE.COMMAND_FACILITY, ETYPE.REPAIR_FACILITY]);
+const TP_GUN_T2 = new Set([ETYPE.SMALL_GUN, ETYPE.MEDIUM_GUN, ETYPE.LARGE_GUN]);
+// preference among items with the same TP (lower = taken first); anti-PT boats first on PT routes, last otherwise
+const TP_LC_PLAIN_ORDER = [68, 193, 166, 436, 449, 576, 482, 514, 494, 495, 230, 355, 525, 526, 167];
+const TP_ANTI_PT_IDS = [409, 408, 526, 525];
+function tpPrefRank(e, ptRoute) {
+  if (ptRoute) {
+    const a = TP_ANTI_PT_IDS.indexOf(e.id);
+    if (a >= 0) return a;
+  }
+  const p = TP_LC_PLAIN_ORDER.indexOf(e.id);
+  if (p >= 0) return 10 + p;
+  return TP_ANTI_PT_IDS.includes(e.id) ? 60 + TP_ANTI_PT_IDS.indexOf(e.id) : 40;
+}
+function planTpPlacements(ships, free, opts = {}) {
+  let need = Number(opts.need) || 0;
+  const placements = [];
+  if (!(need > 0)) return { placements, added: 0, shortfall: 0 };
+  const ptRoute = !!opts.ptRoute;
+  const pool = (free || []).filter((e) => e && TR.isTpItem(e));
+  const protect = typeof opts.protect === 'function' ? opts.protect : () => false;
+  const accept = typeof opts.accept === 'function' ? opts.accept : () => true;
+  const gunCount = (v) => v.slots.filter((e) => e && TP_GUN_T2.has(e.type2)).length;
+  const fixed = (v, cur, si, k) => !!cur && (TR.isTpItem(cur) || TP_NEVER_DISPLACE_T2.has(cur.type2) || protect(cur, si, k)
+    || (TP_GUN_T2.has(cur.type2) && k !== 'ex' && gunCount(v) <= 1));
+  const rejected = new Set(); // `${si}:${k}:${item index}` placements an accept() refused (never retried)
+  const taken = new Set();
+  const uidOf = new Map(pool.map((e, i) => [e, i]));
+  let added = 0;
+  for (let guard = 0; need > 0 && guard < 64; guard++) {
+    let best = null;
+    ships.forEach((v, si) => {
+      const ship = v.ship;
+      const keys = v.slots.map((_, k) => k);
+      if (v.exOpen) keys.push('ex');
+      for (const k of keys) {
+        const cur = k === 'ex' ? v.ex : v.slots[k];
+        if (fixed(v, cur, si, k)) continue;
+        const loss = cur ? Math.max(0, genericKindScore(ship, cur)) : 0;
+        // candidate items for this slot (equippable), then the item choice rule
+        const ok = pool.filter((e) => !taken.has(e) && (k === 'ex' ? canEquipExSlotMaster(ship, e) : canEquipInSlot(ship, e, k)));
+        if (!ok.length) continue;
+        const tps = [...new Set(ok.map((e) => TR.tpOfItem(e)))].sort((a, b) => a - b);
+        const cover = tps.find((t) => t >= need);
+        const tWant = cover != null ? cover : tps[tps.length - 1];
+        const items = ok.filter((e) => TR.tpOfItem(e) === tWant).sort((a, b) => tpPrefRank(a, ptRoute) - tpPrefRank(b, ptRoute) || (a.lv || 0) - (b.lv || 0));
+        const item = items.find((e) => !rejected.has(`${si}:${k}:${uidOf.get(e)}`));
+        if (!item) continue;
+        const gain = Math.min(tWant, need);
+        // (ex slot: a free / reinforcement slot gives nothing else up; slot 0 and the flagship come last on ties)
+        const score = gain / (1 + loss / TP_LOSS_SCALE) - (k === 0 ? 1e-3 : 0) - (si === 0 ? 5e-4 : 0) + (typeof k === 'number' ? k * 1e-6 : 2e-5);
+        if (!best || score > best.score + 1e-12) best = { si, k, item, cur, score, t: tWant };
+      }
+    });
+    if (!best) break;
+    const v = ships[best.si];
+    if (!accept(best.si, best.k, best.item, ships)) { rejected.add(`${best.si}:${best.k}:${uidOf.get(best.item)}`); continue; }
+    if (best.k === 'ex') v.ex = best.item; else v.slots[best.k] = best.item;
+    taken.add(best.item);
+    const pl = { si: best.si, k: best.k, from: best.cur || null, to: best.item };
+    placements.push(pl);
+    if (typeof opts.onPlace === 'function') opts.onPlace(pl);
+    need -= best.t;
+    added += best.t;
+  }
+  return { placements, added, shortfall: Math.max(0, need) };
 }
 
 // ---- Wave 52 (geminireview §35-B): table-driven AACI kits ----------------------------------------------------------------
@@ -1703,10 +1908,12 @@ module.exports = {
   mapSeaCtx, fleetSeaCtx, seaplaneSlotIdx, sideSlotIdx, trailingSlotOrder, contactTrigOf, contactCoverFn, stage3MergeClass, SEAPLANE_TYPES, SPB_ASW_STYPES, // Wave 42
   AUX_FALLBACK_STYPES, auxFallbackAllowed, auxFallbackScore, // Wave 41
   auxLoadout, auxAswPlaneOk, anchorageRepairNote, innateRepairFacilities, // Wave 42
+  rangeGuard, auxSlotRangeGuardOf, auxModeLoadout, AUX_MODES, AUX_RANGE_MODES, // Wave 65 (65b: AUX_RANGE_MODES)
   oaswRule, oaswAssignment, oaswCount, isAswItem, isSonarItem, ASW_ROLE_STYPES, OASW_NODE_BUDGET, OASW_TUPLE_BUDGET, // Wave 39 (budgets: Wave 48 tests)
   PLANE_STAT, planeSlotValue, planeAggregateGuard, lbasReservedIds,
   SUB_STYPES, SUB_MODES, subLoadout, isMidgetSub, isLateSubTorp, isSubRadar, isAmpTank, // Wave 46
   planePermutation, planeGroups, permuteCandidatePlanes, PLANE_FTR_CLS, nightPlaneSlotValue, planeValueOf, permutationOpts, // Wave 49
   slotMatchOk, slotsFitWith, slotsFitAdd, legalizeSlots, fillEmptySlots, // Wave 51
   exSlotOpened, isDamconItem, exItemAllowed, exSlotScore, exItemInert, enemyHasAircraft, EX_LIVE_MIN, EX_KEEP_FRAC, exStarValue, pickExItem, samePortItem, exPickScore, EX_PORT_KEEP, // Wave 35
+  planTpPlacements, tpPrefRank, // Wave 61 (transport gauges)
 };

@@ -362,7 +362,10 @@ const LOS_WEIGHT = {
 
 // AAR (対空射撃回避 / anti-air resistance) [加重対空補正 AAR_ship, 艦隊防空補正 AAR_fleet] (wikiwiki「対空砲火」対空射撃回避 table,
 // copied 2026-12-01; en Aerial_Combat §Anti-Air Resistance / Jet Assault for the jets; zh 航空战 §对空射击回避 identical). Used by the
-// LBAS Stage 2 (lbas.js) and the fleet Stage 2 / jet assault (combat.js). Abyssal planes are never listed (1 / 1).
+// LBAS Stage 2 (lbas.js) and the fleet Stage 2 / jet assault (combat.js). Abyssal planes: Wave 62 (audit62 A2) ww「対空砲火」
+// 対空射撃回避「敵艦載機にも対空射撃回避を持つ機種がある」— 1582 夜深海艦爆 / 1583 夜復讐深海艦攻「◯相当(0.6/0.7)」(*60);
+// 1620 / 1621 深海戦爆複座鷹 / 改「詳細不明の回避性能」(*61) -> 0.6 / 0.7 "?" (value assumed = the other two); the only four
+// known (ww, 2023/1/30). They reduce OUR Stage-2 shootdowns of those planes.
 // Planes not listed: 1.0 / 1.0. Ho229 fleet value: EN "0.4?" (WW 0.4).
 const AAR_PLANES = new Map([
   // carrier torpedo bombers
@@ -381,6 +384,8 @@ const AAR_PLANES = new Map([
   // land-based attackers
   [170, [0.6, 1]], [504, [0.6, 1]], [388, [0.6, 1]], [224, [0.6, 0.7]], [404, [0.6, 1]], [444, [0.6, 1]], [484, [0.6, 1]],
   [453, [0.6, 1]], [454, [0.6, 0.7]], [405, [0.6, 1]], [406, [0.6, 1]], [433, [0.6, 1]], [479, [0.6, 0.7]],
+  // abyssal planes (Wave 62 audit62 A2, see above): 夜深海艦爆 / 夜復讐深海艦攻 (ww *60); 深海戦爆複座鷹 / 改 "?" (ww *61)
+  [1582, [0.6, 0.7]], [1583, [0.6, 0.7]], [1620, [0.6, 0.7]], [1621, [0.6, 0.7]],
 ]);
 const getPlaneAAR = (id) => AAR_PLANES.get(Number(id)) || [1, 1];
 

@@ -190,6 +190,13 @@ function loadShipMaster() {
     }
   }
 
+  // Wave 62 (audit62 O7): poi's Chinese ship names (the translated master data poi / navy-album hold) that neither start2 nor
+  // wctf know: wctf calls まるゆ「丸优」 and has no しまね丸 entry. Unknown names would leave masterId 0 (per-ship rules lost).
+  for (const [alias, id] of [['丸输', 163], ['丸输改', 402], ['岛根丸', 1003], ['岛根丸改', 1008]]) {
+    if (!s2ById.has(id)) continue;
+    for (const k of [stripWs(alias), normName(alias)]) if (k && !idByNormName.has(k)) idByNormName.set(k, id);
+  }
+
   cachedShipMaster = { s2ById, wById, idByNormName, idsByNormName, stypeNameById, stypeEquipMap, shipEquipOverride, exslotAllowedTypes, exslotShipRules, exslotLimitByShip };
   return cachedShipMaster;
 }
@@ -260,21 +267,47 @@ function resolveShipMasterId(sh, master) {
   return { id: pick, via: 'ambiguous', ambiguous: true, candidates: tied };
 }
 
+// Wave 62 (audit62 O1): the game client checks equippability with a SPECIAL equip type for a few items instead of api_type[2]
+// (main.js SlotitemMstModel.prototype.equipTypeSp; KC3Kai src/library/modules/Meta.js specialEquipTypeMap, used by
+// Master.js equip_type_sp / equip_on). api_start2 lists these types only on the hulls that may carry the item:
+//   38 大口径主砲(II)  試製51cm連装砲 128 / 51cm連装砲 281 / 試製51cm三連装砲 465 -> 大和型 + 長門型改以上 (api_mst_equip_ship)
+//   93 大型電探(II)    15m二重測距儀+21号電探改二 142 / 同改+熟練射撃指揮所 460 -> stype 8 / 9 / 10 (+ BB overrides)
+//   94 艦上偵察機(II)  試製景雲(艦偵型) 151 -> stype 18 (大鳳 / 翔鶴改二甲 / 瑞鶴改二甲 / Saratoga Mk.II Mod.2 / Victorious)
+//   95 副砲(II)        5inch連装砲(副砲配置) 集中配備 467 -> stype 5 / 8 / 9 / 10 / 11 / 18
+//   91 噴式戦闘爆撃機(II) Ho229 561 -> no ship (land-based only)
+// (noro6 kc-web shipValidation.ts hard-codes the same five restrictions.) The remapped type is used ONLY for legality
+// (canEquipMaster / slotAllows / canEquipExSlotMaster); eq.type2 (the raw api_type[2]) stays what every formula reads.
+const SPECIAL_EQUIP_TYPE = Object.freeze({ 128: 38, 142: 93, 151: 94, 281: 38, 460: 93, 465: 38, 467: 95, 561: 91 });
+const legalEquipType = (eq) => (eq ? SPECIAL_EQUIP_TYPE[eq.id] || eq.type2 : 0);
+const hasOwnKey = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, String(k));
+// The ship's equippable type table { type: null | [allowed item ids] }: its api_mst_equip_ship entry when present (it replaces the
+// stype table), else the api_mst_stype table (every type with value 1, no item lists). null = unknown stype.
+function shipEquipTypeTable(ship, master = loadShipMaster()) {
+  const override = ship.masterId ? master.shipEquipOverride[String(ship.masterId)] : null;
+  if (override && override.api_equip_type) return override.api_equip_type;
+  if (!master.stypeTypeTables) master.stypeTypeTables = new Map(); // (built once per stype: called in the optimizer's inner loops)
+  let t = master.stypeTypeTables.get(ship.stype);
+  if (t === undefined) {
+    const stMap = master.stypeEquipMap.get(ship.stype);
+    t = null;
+    if (stMap) {
+      t = {};
+      for (const [k, v] of Object.entries(stMap)) if (v === 1) t[k] = null;
+      Object.freeze(t);
+    }
+    master.stypeTypeTables.set(ship.stype, t);
+  }
+  return t;
+}
+
 // Official KanColle equipment compatibility check directly from api_start2.json
 function canEquipMaster(ship, eq) {
   if (!ship || !eq || !eq.type2) return false;
-  const master = loadShipMaster();
-  const tKey = String(eq.type2);
-  const override = ship.masterId ? master.shipEquipOverride[String(ship.masterId)] : null;
-  if (override && override.api_equip_type) {
-    if (!Object.prototype.hasOwnProperty.call(override.api_equip_type, tKey)) return false;
-    const allowedIds = override.api_equip_type[tKey];
-    if (Array.isArray(allowedIds)) return allowedIds.includes(eq.id);
-    return true;
-  }
-  const stMap = master.stypeEquipMap.get(ship.stype);
-  if (stMap) return stMap[tKey] === 1;
-  return false;
+  const table = shipEquipTypeTable(ship);
+  const tKey = String(legalEquipType(eq));
+  if (!hasOwnKey(table, tKey)) return false;
+  const allowedIds = table[tKey];
+  return Array.isArray(allowedIds) ? allowedIds.includes(eq.id) : true;
 }
 
 // Wave 51 (audit20 H1): per-slot equipment restrictions. api_start2 has no per-slot data (the client hard-codes it), so the
@@ -348,8 +381,9 @@ function slotAllows(ship, eq, slotIdx) {
   if (!eq) return true;
   const r = slotRestrictionOf(ship, slotIdx);
   if (!r) return true;
-  if (r.only) return r.only.includes(eq.type2);
-  return !(r.deny || []).includes(eq.type2);
+  const t = legalEquipType(eq); // (Wave 62: the client's special equip type, see SPECIAL_EQUIP_TYPE; the tables list 38 / 93 too)
+  if (r.only) return r.only.includes(t);
+  return !(r.deny || []).includes(t);
 }
 // Hull compatibility (api_start2) + the per-slot table. slotIdx = 0-based main slot; a missing slotIdx = hull check only.
 function canEquipInSlot(ship, eq, slotIdx) {
@@ -375,27 +409,42 @@ function slotRestrictionWarnings(ships) {
 }
 
 // Official KanColle Reinforcement Expansion (补强增设 / exSlot) compatibility from api_start2.json
+// Wave 62 (audit62 O2 / O3), the client rule as implemented by noro6 kc-web shipValidation.ts (0 differences over every regular
+// ship x every item, both slot kinds) and KC3Kai Master.js equip_on_ship:
+//   1) a per-item rule (api_mst_equip_exslot_ship[itemId]) that names the ship (api_ship_ids / api_stypes / api_ctypes, or stype
+//      99 = every hull whose type table has the item's type, e.g. turbine 33) decides alone: allowed iff the ship's type table
+//      has the item's (special) type -- an ex-slot rule never lends a type the hull cannot carry at all (Norge / Thonburi-class
+//      + 九五式爆雷 / 二式爆雷(改二) / 三式爆雷投射機(改) / 迫撃砲改: KC3 "since 2025-10-29 ... not equipped by DE Norge-class
+//      in both slot types"; Conte di Cavour (base) + 三式弾; non-K2 夕雲型 + 精鋭水雷戦隊司令部; 神威 / 宗谷 645 / 650 /
+//      山汐丸 / 南海 / 第百一号輸送艦 + 12cm単装高角砲+25mm機銃増備 524 -- wikiwiki 524「増設装備可能な艦」lists exactly the
+//      hulls whose main slots take type 4, so the old 2024 "524 on AO without regular capability" exception is gone) -- and
+//      its ★ requirement api_req_level is met. The item-id lists of the type table are NOT applied here (noro6). "?": 日枝丸 /
+//      日枝丸改 (type 4 limited to [11, 524]) + 8cm高角砲 66 / 8cm高角砲改+増設機銃 220 via the AS stype rule are allowed by
+//      noro6 (and en.kancollewiki's Hie Maru page lists no such ex-slot exception) but refused by KC3 (stype rules also need
+//      the item list); kept allowed, unverified in game.
+//   2) it is checked BEFORE api_mst_equip_limit_exslot: that table bans type 27 in the ex slot of exactly the 15 ships the
+//      北方迷彩(+北方装備) 268 rule (★7) names, so the rule must win (KC3: "except Arctic Camouflage (>+7 furthur [sic]
+//      equippable in exslot)"; en.kancollewiki Reinforcement Expansion: Arctic Camouflage at ★+7).
+//   3) otherwise: an api_mst_equip_exslot type not banned by api_mst_equip_limit_exslot, with full main-slot legality.
 function canEquipExSlotMaster(ship, eq) {
   if (!ship || !eq || !eq.type2) return false;
   const master = loadShipMaster();
-  const limitList = ship.masterId ? master.exslotLimitByShip[String(ship.masterId)] : null;
-  if (Array.isArray(limitList) && limitList.includes(eq.type2)) return false;
-  // Standard exSlot categories (AA gun, Damcon, Bulge, AAFD, Lookout, Ration, etc.) still require base ship compatibility
-  if (master.exslotAllowedTypes.has(eq.type2) && canEquipMaster(ship, eq)) return true;
-  // Per-item exSlot exceptions (Turbine 33, specific radars/guns by shipId / stype / ctype + star requirement)
+  const t = legalEquipType(eq);
   const rule = master.exslotShipRules[String(eq.id)];
   if (rule) {
-    if ((eq.lv || 0) < (rule.api_req_level || 0)) return false;
     const matchEntry = (obj, val) => {
       if (!obj || val == null) return false;
       return Array.isArray(obj) ? obj.includes(val) : Object.prototype.hasOwnProperty.call(obj, String(val));
     };
-    if (matchEntry(rule.api_ship_ids, ship.masterId)) return true;
-    if (matchEntry(rule.api_stypes, ship.stype)) return true;
-    if (matchEntry(rule.api_stypes, 99) && canEquipMaster(ship, eq)) return true; // 99 = wildcard all eligible stypes (e.g. Turbine 33)
-    if (matchEntry(rule.api_ctypes, ship.ctype)) return true;
+    const typeOk = hasOwnKey(shipEquipTypeTable(ship, master), t);
+    const named = matchEntry(rule.api_ship_ids, ship.masterId) || matchEntry(rule.api_stypes, ship.stype)
+      || matchEntry(rule.api_ctypes, ship.ctype) || (matchEntry(rule.api_stypes, 99) && typeOk); // 99 = every capable stype
+    if (named) return typeOk && (eq.lv || 0) >= (rule.api_req_level || 0);
   }
-  return false;
+  const limitList = ship.masterId ? master.exslotLimitByShip[String(ship.masterId)] : null;
+  if (Array.isArray(limitList) && limitList.includes(t)) return false;
+  // Standard exSlot categories (AA gun, Damcon, Bulge, AAFD, Lookout, Ration, etc.) require full main-slot legality
+  return master.exslotAllowedTypes.has(t) && canEquipMaster(ship, eq);
 }
 
 // Load master equipment table with api_start2.json as PRIMARY source (covers ALL new equipment 527+!),
@@ -1057,6 +1106,9 @@ module.exports = {
   loadShipMaster,
   canEquipMaster,
   canEquipExSlotMaster,
+  SPECIAL_EQUIP_TYPE, // Wave 62
+  legalEquipType,
+  shipEquipTypeTable,
   SLOT_RESTRICTIONS, // Wave 51
   slotRestrictionOf,
   hasSlotRestrictions,

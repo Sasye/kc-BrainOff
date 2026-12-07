@@ -5,8 +5,9 @@
 //   opponents have none (otherwise a full-HP opponent could never get the 撃沈判定 and S would be impossible);
 // - damage control never triggers and is not consumed (ally ships carry _practice, see combat.js applyDamage);
 // - ship special attacks (Nelson / Nagato / Mutsu / Colorado / Yamato / Richelieu / QE / Kongou touches, submarine fleet attack) never
-//   fire (zh 舰娘特殊攻击「演习中不发动」, en Special_Attacks) and night contact is also possible at air parity (zh 夜战 触发条件
-//   「出击不可（演习可）」): simulateBattle option practice: true (combat.js bctx.practice);
+//   fire (zh 舰娘特殊攻击「演习中不发动」, en Special_Attacks): simulateBattle option practice: true (combat.js bctx.practice);
+// - night contact: our side follows the sortie rules (none at air parity); at parity only the OPPONENT may get it (Wave 62 audit62
+//   S4: ww 演習 / ww 九八式水上偵察機(夜偵), x.com/CainRavenK 2019-04-27) — the opponent's night contact is not modelled;
 // - opponents: full HP, full supply, plane proficiency 0, morale 49, no fatigue / no sparkle; player ships keep the snapshot HP
 //   unless --full-hp (a taiha flagship cannot do practice battles -> 400);
 // - opponent formation chosen by the practice rules (pvpEnemyFormation), overridable;
@@ -25,7 +26,7 @@ const { getRemodelRootId } = require('../data/equipBonuses');
 
 const NOT_MODELLED = [
   '对手索敌失败导致其空母不参加航空战',
-  '对手的夜间触接（夜侦；引擎只计算我方夜侦，演习中我方在制空均势下也可触接）',
+  '对手的夜间触接（夜侦；引擎只计算我方夜侦。演习中制空均势时只有对手可触接，我方按出击规则不可触接）',
   '对手对空计算按玩家公式（三站均未写明演习对手用哪一个，假设）',
   '经验值与战后士气',
 ];
@@ -203,11 +204,10 @@ function parseEnemyJson(file) {
   return { defs, warnings };
 }
 
-// poi practice logs (battle-detail/<ts>.json.gz with an api_req_practice/battle packet)
+// poi practice logs (battle-detail/<ts>.json.gz with an api_req_practice/battle packet). Wave 62: same resolver as the
+// empirical comp data (POI_BATTLE_DIR > POI_DATA_DIR/battle-detail > platform poi folder; used to ignore POI_DATA_DIR / macOS / Linux)
 function resolvePoiBattleDir() {
-  if (process.env.POI_BATTLE_DIR) return process.env.POI_BATTLE_DIR;
-  const appData = process.env.APPDATA || (process.env.USERPROFILE ? path.join(process.env.USERPROFILE, 'AppData', 'Roaming') : null);
-  return appData ? path.join(appData, 'poi', 'battle-detail') : null;
+  return require('../data/empiricalComps').resolvePoiBattleDir();
 }
 function readPracticePacket(full) {
   let d;

@@ -3,11 +3,12 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { resolvePoiDataDir, resolveDefaultPlanPath } = require('./planBridge');
+const { resolveDefaultPlanPath, resolveDefaultSnapshotPath } = require('./planBridge');
 
 const SKILL_NAME = 'brainoff';
 const PKG_ROOT = path.resolve(__dirname, '..');
 const SKILL_TEMPLATE_PATH = path.join(PKG_ROOT, 'SKILL.md');
+// Wave 62: a file counts as managed only when the marker names THIS package (another package's marker = a foreign file)
 const MANAGED_RE = /<!--\s*managed-by:\s*([^@\s]+)@([^\s]+)\s*-->/;
 
 function toSlash(p) {
@@ -54,10 +55,13 @@ function renderSkillContent(opts = {}) {
     throw new Error(`找不到 Skill 模板文件: ${SKILL_TEMPLATE_PATH}`);
   }
   const pkg = getPackageInfo();
-  const poiDir = opts.poiDataDir || resolvePoiDataDir();
-  const snapshotPath = path.join(poiDir, 'brainoff', 'snapshot.json');
+  // Wave 62: both paths from the same resolvers the CLI uses (planBridge: KC_SNAPSHOT_PATH / KC_PLAN_PATH / POI_DATA_DIR,
+  // legacy claude-bridge fallback), always absolute; the poi plugin passes its own data dir
+  const snapshotPath = opts.poiDataDir
+    ? path.join(path.resolve(opts.poiDataDir), 'brainoff', 'snapshot.json')
+    : resolveDefaultSnapshotPath();
   const planPath = opts.poiDataDir
-    ? path.join(opts.poiDataDir, 'brainoff', 'plan.json')
+    ? path.join(path.resolve(opts.poiDataDir), 'brainoff', 'plan.json')
     : resolveDefaultPlanPath();
   const cliPath = path.join(PKG_ROOT, 'src', 'cli.js');
   const serverPath = path.join(PKG_ROOT, 'src', 'server.js');
@@ -73,7 +77,9 @@ function renderSkillContent(opts = {}) {
     .replace(/\{\{PLAN_PATH\}\}/g, toSlash(planPath));
 }
 
-function inspectSkillTarget(filePath) {
+// expectedContent (optional): the content an install would write now; a managed file of the same version whose content
+// differs (paths moved, POI data dir changed, hand edits) also needs an update (Wave 62: only the version was compared)
+function inspectSkillTarget(filePath, expectedContent = null) {
   const pkg = getPackageInfo();
   if (!fs.existsSync(filePath)) {
     return {
@@ -87,22 +93,25 @@ function inspectSkillTarget(filePath) {
   try {
     const text = fs.readFileSync(filePath, 'utf8');
     const m = MANAGED_RE.exec(text.slice(0, 1200));
-    if (!m) {
+    if (!m || m[1] !== pkg.name) {
       return {
         exists: true,
         managed: false,
+        ...(m ? { managedBy: m[1] } : {}),
         installedVersion: null,
         currentVersion: pkg.version,
         needsUpdate: false,
       };
     }
     const installedVersion = m[2];
+    const contentDiffers = expectedContent != null && text !== expectedContent;
     return {
       exists: true,
       managed: true,
       installedVersion,
       currentVersion: pkg.version,
-      needsUpdate: installedVersion !== pkg.version,
+      contentDiffers,
+      needsUpdate: installedVersion !== pkg.version || contentDiffers,
     };
   } catch (_) {
     return {
@@ -115,11 +124,13 @@ function inspectSkillTarget(filePath) {
   }
 }
 
-function listSkillStatuses(homeDir = os.homedir()) {
+function listSkillStatuses(homeDir = os.homedir(), opts = {}) {
+  let expected = null;
+  try { expected = renderSkillContent(opts); } catch (_) { /* template missing: version check only */ }
   return getAgentTargets(homeDir).map((t) => ({
     ...t,
     agentDetected: fs.existsSync(t.baseDir),
-    ...inspectSkillTarget(t.filePath),
+    ...inspectSkillTarget(t.filePath, expected),
   }));
 }
 
@@ -130,7 +141,13 @@ function installSkillToPath(filePath, opts = {}) {
   let backedUpPath = null;
 
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  if (info.exists && !info.managed && !opts.noBackup) {
+  // Wave 62: back up anything that would be lost -- a foreign / hand-written file, and also a managed file whose content
+  // differs from what is written now (hand edits, older version); an identical managed file is simply rewritten
+  let differs = false;
+  if (info.exists) {
+    try { differs = fs.readFileSync(filePath, 'utf8') !== content; } catch (_) { differs = true; }
+  }
+  if (info.exists && (!info.managed || differs) && !opts.noBackup) {
     backedUpPath = `${filePath}.bak`;
     fs.copyFileSync(filePath, backedUpPath);
   }

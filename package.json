@@ -1,6 +1,6 @@
 {
   "name": "poi-plugin-brainoff",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "关闭大脑 (BrainOff) — 舰队 Collection（KanColle）二期离线出击模拟器、4 阶段全局配队寻优器、港区快照导出与游戏内编成/改装一键筛选 POI 插件",
   "main": "plugin/index.js",
   "bin": {
@@ -37,7 +37,7 @@
   },
   "poiPlugin": {
     "title": "关闭大脑",
-    "description": "二期全40图离线出击模拟、自动寻优配队配装、导出港区快照，并在游戏内编成/改装界面一键筛选推荐舰船与装备",
+    "description": "二期全部 37 张常规图（43 个海域 id）离线出击模拟、自动寻优配队配装、导出港区快照，并在游戏内编成/改装界面一键筛选推荐舰船与装备",
     "icon": "fa/compass",
     "priority": 100
   },

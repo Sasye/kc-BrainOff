@@ -393,11 +393,15 @@ const K_AFTER = [
 ];
 // Q (gauge-2 boss クラガン陣地): zh idx 1 = ww P1 (集積地棲姫II), idx 0 = P2 (II-壊), idx 3 = P3, idx 2 = P4, idx 4 = P5 最終形態, idx 5 =
 // P6 最終形態 (砲台小鬼×3). Formations 輪形 (all sites). After the gauge (post / gauge 3 / cleared): only P2 / P4 (II-壊).
+// Wave 62: enemy air power of the 集積地棲姫II-壊 (1925) + 飛行場姫 (1651) patterns (P2 / P4 / P5 / P6) is 116, not ww / zh / en 114:
+// KCNav raw battles, air state inverted over 338 decisive battles -> exactly 116 (4 battles contradict 114); the local enemy
+// slots of 1925 already give 116 (enemies.json unchanged) -> 7-5-2 targetAirAS 174 / AS+ 348 (below). The 集積地棲姫II (1922)
+// patterns P1 / P3 measure 96 against ww 95 (local data 95): 1 point, unresolved, not changed.
 const Q_PRE = [
   { idx: 1, phases: ['pre'], source: W('Q', 'パターン1（砲台小鬼(B)、飛行場姫、集積地棲姫II(B)、PT×2、ワ級；ww HQ ～111?）') },
   { idx: 0, phases: ['pre', 'post'], source: W('Q', 'パターン2（砲台小鬼(B)、飛行場姫、集積地棲姫II-壊(B)、PT、ワ級×2；ww HQ ～111?）。post = ゲージ破壊後（KCNav 第3ゲージ / 破图后只有 II-壊 编成）') },
   { idx: 3, phases: ['pre'], source: W('Q', 'パターン3（砲台小鬼(B)(A)、飛行場姫、集積地棲姫II(B)、PT(D)(C)；制空 95/143/285）') },
-  { idx: 2, phases: ['pre', 'post'], source: W('Q', 'パターン4（砲台小鬼(B)(A)、飛行場姫、集積地棲姫II-壊(B)、PT(D)、ワ級e；制空 114/171/342）') },
+  { idx: 2, phases: ['pre', 'post'], source: W('Q', 'パターン4（砲台小鬼(B)(A)、飛行場姫、集積地棲姫II-壊(B)、PT(D)、ワ級e；制空 ww 114/171/342，KCNav 实测 116/174/348）') },
 ];
 const Q_FINAL = [
   { idx: 4, phases: ['final'], source: W('Q', 'パターン5 最終形態（砲台小鬼(B)(A)、飛行場姫、集積地棲姫II-壊、PT(C)、ワ級；ww HQ ～111?）') },
@@ -616,8 +620,10 @@ module.exports = {
       route: route751,
     },
     {
-      id: '7-5-2', name: '7-5-2 爪哇岛海域 (P2)', targetAirAS: 171, targetAirASPlus: 342, losCn: 4, losReq: 0,
-      // Q: ww 「確定優勢ラインは制空値171以上」 (P4 / P5 / P6 制空 114 -> 優勢 171, 確保 342; en 171 / 342). The boss route needs no LoS;
+      id: '7-5-2', name: '7-5-2 爪哇岛海域 (P2)', targetAirAS: 174, targetAirASPlus: 348, losCn: 4, losReq: 0,
+      // Q: ww 「確定優勢ラインは制空値171以上」 (P4 / P5 / P6 制空 114 -> 優勢 171, 確保 342; en 171 / 342). Wave 62: KCNav measures 116
+      // for these patterns (air-state inversion over 338 decisive battles, see the Q comps above) -> 優勢 174, 確保 348 (= 116 x 1.5 /
+      // x 3; the local enemy data gives 116 too). The 1922 patterns P1 / P3 measure 96 vs ww 95 (unresolved). The boss route needs no LoS;
       // only the gimmick detour (I, Cn4 55) checks it, so losReq stays 0 (no optimizer top-up for the boss route).
       isEO: true, hasPhases: true, gauge: { kills: 3, clearRank: null }, // ww 「ボス艦隊旗艦(陸上型)の破壊で1/3減少」
       choices: CHOICES_2,

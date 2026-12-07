@@ -2,13 +2,13 @@
 'use strict';
 
 const { FORMATIONS, STYPE_ZH } = require('./engine/constants');
-const { runMonteCarlo, DEFAULT_BUCKET_COST, DEFAULT_REPAIR_MINUTE_COST, describeCompModel, resolveCompModel, resolveGaugeLeft } = require('./engine/sortie');
+const { runMonteCarlo, DEFAULT_BUCKET_COST, DEFAULT_REPAIR_MINUTE_COST, describeCompModel, resolveCompModel, resolveGaugeLeft, resolveTpLeft } = require('./engine/sortie');
 const EC = require('./data/empiricalComps');
 const { loadPort, matchesShipQuery, slotRestrictionWarnings } = require('./data/portLoader');
 const { MAPS, ENEMIES } = require('./data/maps');
 // Phase D (E1): player branch choices (--route-choice A=D,C=D)
 const RK = require('./data/routeKit');
-const { optimizeForMap } = require('./optimizer/optimizer');
+const { optimizeForMap, detectMapCombatTraits } = require('./optimizer/optimizer');
 const { optimizeGlobalForMap, describeTruncation, templateBaselineCutText } = require('./optimizer/globalOptimizer');
 // Wave 26: STYPE_BY_CODE moved to the shared fleetConstraints module (also used by server.js)
 const FC = require('./optimizer/fleetConstraints');
@@ -31,7 +31,7 @@ const { STYPE_BY_CODE } = FC;
 const VALID_PHASES = new Set(['pre', 'final', 'post', 'all']);
 
 const SIM_VALUE_FLAGS = new Set([
-  '--hq', '--phase', '--gauge-left', '--form', '--boss-form', '--cond',
+  '--hq', '--phase', '--gauge-left', '--tp-left', '--form', '--boss-form', '--cond',
   '--bucket-cost', '--repair-min-cost', '--seed', '--strong-maelstrom-prob',
   '--comp-asof', '--comp-source', '--comp-model',
   // Wave 27 (Phase B): resource weights / bucket threshold
@@ -46,8 +46,10 @@ const SIM_VALUE_FLAGS = new Set([
   '--lbas', '--lbas-file', '--lbas-targets', '--lbas-raid', '--lbas-cond', '--lbas-count', '--lbas-defense',
   // Wave 51: 潜水艦補給物資 stock for the submarine fleet attack (default 0 = off)
   '--sub-supplies',
-  // POI 一键筛选方案推送目标舰队 (1~4)
-  '--push-fleet',
+  // POI 一键筛选方案推送目标舰队 (1~4) / 方案标题 (Wave 62)
+  '--push-fleet', '--plan-title',
+  // Wave 62: per-node formations (HTTP nodeFormations), e.g. "C=4,D=3"; --boss-form still wins at the boss node
+  '--node-form',
 ]);
 const SIM_BOOL_FLAGS = new Set([
   '--no-night', '--no-retreat', '--current-hp', '--assume-hq-sub', '--no-empirical',
@@ -57,7 +59,7 @@ const SIM_BOOL_FLAGS = new Set([
 ]);
 
 const OPT_VALUE_FLAGS = new Set([
-  '--hq', '--phase', '--gauge-left', '--flag', '--include', '--obj', '--min-s', '--trials',
+  '--hq', '--phase', '--gauge-left', '--tp-left', '--max-sorties', '--flag', '--include', '--obj', '--min-s', '--trials',
   '--seed', '--budget', '--cond', '--min-lv',
   '--bucket-cost', '--repair-min-cost', '--strong-maelstrom-prob',
   '--comp-asof', '--comp-source', '--comp-model', '--workers', '--stage3',
@@ -78,7 +80,7 @@ const OPT_VALUE_FLAGS = new Set([
   // Phase L (LBAS): constraints.lbas (L45 contract)
   '--lbas', '--lbas-file', '--lbas-targets', '--lbas-raid', '--lbas-cond', '--lbas-count', '--lbas-defense',
   // POI 一键筛选方案推送选项
-  '--push-rank', '--push-fleet',
+  '--push-rank', '--push-fleet', '--plan-title',
 ]);
 const OPT_BOOL_FLAGS = new Set([
   '--global', '--healthy', '--no-exp', '--include-exp', '--no-dock', '--include-dock', '--no-empirical',
@@ -104,6 +106,28 @@ function formatWilsonCI(res, key) {
   if (Array.isArray(b) && b.length === 2) return `[95%CI ${b[0]}–${b[1]}%]`;
   const hw = res.ci95 && res.ci95[key];
   return `(95%CI ±${hw ?? 0}%)`;
+}
+
+// Wave 61: transport gauge line (result key `transport`, only on maps that declare gauge.tp); null otherwise
+function formatTransportLines(res) {
+  const t = res && res.transport;
+  if (!t) return [];
+  const lines = [];
+  const load = t.load ? `揚陆时TP S=${t.load.s}/A=${t.load.a}${t.load.min !== t.load.max ? `（${t.load.min}~${t.load.max}）` : ''}` : '揚陆时TP -';
+  const dr = t.deliverRates;
+  lines.push(`🚚 运输(TP ${t.gauge}${t.tpLeft !== t.gauge ? `，剩余 ${t.tpLeft}` : ''}，揚陆点 ${t.tpNode}): ${load} (到达揚陆点 ${t.landRate}%) | 场均运输 ${t.avgTp} TP ±${t.avgTpCI95} | S运输 ${dr.S}% · A运输 ${dr.A}% · 未运输 ${dr.none}%`);
+  if (t.notice) {
+    lines.push(`⚠️ 运输: ${t.notice}`);
+  } else if (t.expectedSorties != null) {
+    const cw = t.clearWithin || {};
+    const ks = Object.keys(cw).map(Number).filter((k) => cw[k] > 0 && cw[k] < 100).slice(0, 4);
+    const within = ks.length ? ` (${ks.map((k) => `≤${k}次 ${cw[k]}%`).join(' · ')})` : '';
+    const ci = Array.isArray(t.expectedSortiesCI95) ? ` [95%CI ${t.expectedSortiesCI95[0]}–${t.expectedSortiesCI95[1]}]` : '';
+    const rung = t.rung ? ` | 当前档 ${t.rung.runs}(≥${t.rung.tp})` : '';
+    const nxt = t.nextBreakpoints && t.nextBreakpoints.length ? ` | 下一档 ${t.nextBreakpoints.slice(0, 2).map((b) => `TP≥${b.tp}(${b.runs})`).join(' / ')}` : '';
+    lines.push(`   清空期望 ${t.expectedSorties} 次出击${ci}${within} | 清空期望综合成本 ${t.costToClear}${Array.isArray(t.costToClearCI95) ? ` [${t.costToClearCI95[0]}–${t.costToClearCI95[1]}]` : ''} (桶 ${t.bucketsToClear})${rung}${nxt}`);
+  }
+  return lines;
 }
 
 function formatBossAirText(res) {
@@ -245,7 +269,8 @@ function printCostModel(costFields, port, bucketCost, repairMinuteCost) {
 
 const sgn = (x) => ((x ?? 0) >= 0 ? '+' : '');
 // --compare-sparkle line of one TOP entry (Wave 27)
-function formatSparkleLine(idx, sc) {
+// (Wave 61b: noKill = transport map -> the kill-rate part is left out)
+function formatSparkleLine(idx, sc, noKill = false) {
   const r = (k, label) => {
     const o = sc[k];
     if (!o) return null;
@@ -253,7 +278,7 @@ function formatSparkleLine(idx, sc) {
     const z = o.z != null && k === 'bossS' ? `, z=${o.z}` : '';
     return `${label} ${o.low}%→${o.high}% (${sgn(o.deltaPct)}${o.deltaPct}pp${ci}${z})`;
   };
-  const parts = [r('bossS', 'Boss S'), r('bossFlagKill', '斩杀'), r('retreat', '劝退')].filter(Boolean);
+  const parts = [r('bossS', 'Boss S'), noKill ? null : r('bossFlagKill', '斩杀'), r('retreat', '劝退')].filter(Boolean);
   if (sc.buckets) parts.push(`场均桶 ${sc.buckets.low}→${sc.buckets.high} (${sgn(sc.buckets.delta)}${sc.buckets.delta})`);
   if (sc.costPerBossS) parts.push(`每S综合 ${sc.costPerBossS.low ?? '-'}→${sc.costPerBossS.high ?? '-'}${sc.costPerBossS.delta != null ? ` (${sgn(sc.costPerBossS.delta)}${sc.costPerBossS.delta})` : ''}`);
   // Wave 31: target count + cost per target unit (only with metric targets)
@@ -348,6 +373,8 @@ function formatTargetLines(res, bossNode) {
   return lines;
 }
 // Wave 31: " | 每次胜综合 812.4 [95%CI 790.1–835.0]" (composite cost per target unit; omitted when undefined)
+// Wave 61b: costPerTpClear comparisons show the expected sorties to clear instead of the count (gauge clears per sortie)
+const tpCountPart = (v, z) => `期望清空出击 #1 ${v.top1ExpectedSorties ?? '∞'} → 本方案 ${v.expectedSorties ?? '∞'} 次 (z=${z ?? '-'})`;
 function costPerTag(x, label) {
   if (!x || x.costPer == null) return '';
   const ci = Array.isArray(x.costPerCI95) ? ` [95%CI ${OBJ.fmtCostPer(x.costPerCI95[0])}–${OBJ.fmtCostPer(x.costPerCI95[1])}]` : '';
@@ -388,11 +415,13 @@ function printResult(title, res, extra = {}) {
   if (res.underwayReplenishment) console.log(`⛽ 洋上補給: ${res.underwayReplenishment.rate}% 的出击在 Boss 前使用，场均消耗 ${res.underwayReplenishment.itemsPerSortie} 个（补给量计入油弹消耗）`);
   if (res.unsupportedBoss) {
     // Phase L (addendum A5 / design §3.6): boss battle not simulated -> rank rates are null
-    console.log(`Boss到达率: ${res.rates.bossReach}% ${formatWilsonCI(res, 'bossReach')} | Boss S/A胜率、斩杀率: 不可用`);
+    console.log(`Boss到达率: ${res.rates.bossReach}% ${formatWilsonCI(res, 'bossReach')} | Boss S/A胜率${res.transport ? '' : '、斩杀率'}: 不可用`);
     if (res.unsupportedWarning) console.log(`⚠️ ${res.unsupportedWarning}`);
   } else {
-    console.log(`Boss到达率: ${res.rates.bossReach}% ${formatWilsonCI(res, 'bossReach')} | Boss S胜率: ${res.rates.bossS}% ${formatWilsonCI(res, 'bossS')} (进Boss后S: ${res.rates.bossSGivenReach}%) | A胜+: ${res.rates.bossA}% ${formatWilsonCI(res, 'bossA')} | 斩杀率: ${res.rates.bossFlagKill}% ${formatWilsonCI(res, 'bossFlagKill')}`);
+    // (Wave 61b: a transport gauge is not depleted by sinking the boss flagship -> no kill rate on transport maps)
+    console.log(`Boss到达率: ${res.rates.bossReach}% ${formatWilsonCI(res, 'bossReach')} | Boss S胜率: ${res.rates.bossS}% ${formatWilsonCI(res, 'bossS')} (进Boss后S: ${res.rates.bossSGivenReach}%) | A胜+: ${res.rates.bossA}% ${formatWilsonCI(res, 'bossA')}${res.transport ? '' : ` | 斩杀率: ${res.rates.bossFlagKill}% ${formatWilsonCI(res, 'bossFlagKill')}`}`);
   }
+  for (const l of formatTransportLines(res)) console.log(l); // Wave 61 (transport gauge only)
   const w = res.avgCost.costWeights || { bucketCost: DEFAULT_BUCKET_COST, repairMinuteCost: DEFAULT_REPAIR_MINUTE_COST };
   const cCi = Array.isArray(res.avgCost.costPerBossSCI95) ? ` [95%CI ${res.avgCost.costPerBossSCI95[0]}–${res.avgCost.costPerBossSCI95[1]}]` : '';
   // Wave 27: non-default resource weights are always shown next to the cost (cost per S is not comparable across weights)
@@ -438,7 +467,7 @@ function printResult(title, res, extra = {}) {
   if (extra.vsTop1 && extra.vsTop1.kind === 'costCount' && !extra.vsTop1.tied && !extra.vsTop1.better) {
     // Wave 31 (review P3-5b): neither tied nor better (count differs significantly / infeasible / costlier): show both numbers
     const vt = extra.vsTop1;
-    console.log(`ℹ️ 与 #1 对比: ${costPerDeltaText(vt.metric, vt.deltaCostPer, vt.ci95CostPer, vt.z)} | 计数 ${countDeltaText(vt.delta, vt.ci95, vt.metric)} (z=${vt.zCount ?? '-'})${vt.feasible === false ? '（低于最低目标速率）' : ''}`);
+    console.log(`ℹ️ 与 #1 对比: ${costPerDeltaText(vt.metric, vt.deltaCostPer, vt.ci95CostPer, vt.z)} | ${vt.metric === 'costPerTpClear' ? tpCountPart(vt, vt.zCount) : `计数 ${countDeltaText(vt.delta, vt.ci95, vt.metric)} (z=${vt.zCount ?? '-'})`}${vt.feasible === false ? (vt.metric === 'costPerTpClear' ? '（超过期望清空出击上限或从未运输成功）' : '（低于最低目标速率）') : ''}`);
   }
   if (extra.vsTop1 && (extra.vsTop1.tied || extra.vsTop1.better)) {
     const vt = extra.vsTop1;
@@ -447,9 +476,11 @@ function printResult(title, res, extra = {}) {
     const diffText = vt.metric === 'costPerS'
       ? `每S ${vt.deltaCostPerS != null ? sg(vt.deltaCostPerS) + vt.deltaCostPerS : '-'} ± ${vt.ci95CostPerS ?? '-'} 95%CI, z=${vt.z ?? '-'} | S率 ${sg(vt.deltaSPct)}${vt.deltaSPct}% ± ${vt.ci95SPct}%`
       : vt.kind === 'costCount' // Wave 31: cost per target unit (z > 0 = cheaper than #1); count diff delta / ci95
-        ? `${costPerDeltaText(vt.metric, vt.deltaCostPer, vt.ci95CostPer, vt.z)} | 计数 ${countDeltaText(vt.delta, vt.ci95, vt.metric)} (z=${vt.zCount ?? '-'})`
+        ? `${costPerDeltaText(vt.metric, vt.deltaCostPer, vt.ci95CostPer, vt.z)} | ${vt.metric === 'costPerTpClear' ? tpCountPart(vt, vt.zCount) : `计数 ${countDeltaText(vt.delta, vt.ci95, vt.metric)} (z=${vt.zCount ?? '-'})`}`
       : vt.kind === 'count'
         ? `${sg(vt.delta)}${OBJ.fmtCount(vt.delta)} ${vt.metric === 'kills' ? '艘' : '次'} ± ${OBJ.fmtCount(vt.ci95)} 95%CI, z=${vt.z}`
+      : vt.metric === 'tpScore' // Wave 61: transport objective -> expected sorties to clear (the rate is clears per 100 sorties)
+        ? `期望清空出击 #1 ${vt.top1ExpectedSorties ?? '-'} → 本方案 ${vt.expectedSorties ?? '-'} 次 (每百次出击清空次数 ${sg(vt.deltaPct)}${vt.deltaPct} ± ${vt.ci95Pct}, z=${vt.z})`
         : `${sg(vt.deltaPct)}${vt.deltaPct}% ± ${vt.ci95Pct}% 95%CI, z=${vt.z}`;
     if (vt.tied) {
       console.log(`≈ 与 #1 统计上无显著差异 (${diffText})，可按资源/练度自选`);
@@ -460,7 +491,11 @@ function printResult(title, res, extra = {}) {
   if (extra.vsBaseline) {
     const vb = extra.vsBaseline;
     const unreachTag = vb.baselineUnreachable ? ' [基线0%到达]' : '';
-    if (vb.kind === 'costCount') {
+    if (vb.kind === 'costCount' && vb.metric === 'costPerTpClear') {
+      // Wave 61b: clear cost of the transport gauge vs the template baseline (paired 1-DoF linearized z > 0 = cheaper to clear)
+      const sv = vb.sortieCostSaving;
+      console.log(`相对模板基线成本 (${vb.baselineLabel}, 清空期望综合成本=${OBJ.fmtCostPer(vb.baselineCostPer)}${unreachTag}): ${costPerDeltaText(vb.metric, vb.deltaCostPer, vb.ci95CostPer, vb.z)} | 期望清空出击 基线 ${vb.baselineExpectedSorties ?? '∞'} → 本方案 ${vb.expectedSorties ?? '∞'} 次 | 单次节省 ${sv != null ? sgn(sv) + sv + ' ± ' + vb.sortieCostCi95 : '-'} (配对 z=${vb.sortieCostZ ?? '-'}) | Boss S率 ${sgn(vb.deltaSPct)}${vb.deltaSPct}%`);
+    } else if (vb.kind === 'costCount') {
       // Wave 31: cost-count objective vs the template baseline (cost per target unit, paired 1-DoF linearized z > 0 = cheaper)
       const unit = OBJ.COUNT_UNIT[vb.metric] || '次/出击';
       const sv = vb.sortieCostSaving;
@@ -474,6 +509,9 @@ function printResult(title, res, extra = {}) {
       const svSign = (sv ?? 0) >= 0 ? '+' : '';
       const zSign = (vb.sortieCostZ ?? 0) >= 0 ? '+' : '';
       console.log(`相对模板基线成本 (${vb.baselineLabel}, 每S=${vb.baselineCostPerS ?? '-'}${unreachTag}): 每S ${vb.deltaCostPerS != null ? cSign + vb.deltaCostPerS : '-'}${vb.ci95CostPerS != null ? ' ± ' + vb.ci95CostPerS : ''} (z=${vb.z ?? '-'}) | 单次节省 ${sv != null ? svSign + sv + ' ± ' + vb.sortieCostCi95 : '-'} (配对 z=${vb.sortieCostZ != null ? zSign + vb.sortieCostZ : '-'}) | S率 ${(vb.deltaSPct ?? 0) >= 0 ? '+' : ''}${vb.deltaSPct}% ± ${vb.ci95SPct}% (z=${vb.zS})`);
+    } else if (vb.metric === 'tpScore') {
+      // Wave 61: transport objective -> expected sorties to clear the TP left (the paired z is on 1 / E[N])
+      console.log(`相对模板基线 (${vb.baselineLabel}, 期望清空出击 ${vb.baselineExpectedSorties ?? '∞'} 次${unreachTag}): 本方案 ${vb.expectedSorties ?? '∞'} 次 (每百次出击清空次数 ${vb.deltaPct >= 0 ? '+' : ''}${vb.deltaPct} ± ${vb.ci95Pct}, 配对 z=${vb.z})`);
     } else {
       console.log(`相对模板基线 (${vb.baselineLabel}, ${vb.baselineRate}%${unreachTag}): ${vb.deltaPct >= 0 ? '+' : ''}${vb.deltaPct}% ± ${vb.ci95Pct}% 95%CI (配对 z=${vb.z})`);
     }
@@ -527,6 +565,7 @@ function printPhaseAStats(stats, rawSkeletons) {
   if (tc) {
     const raw = rawSkeletons != null && !tc.fixed ? `  可行骨架 ${rawSkeletons}` : '';
     console.log(`📋 任务约束: ${tc.text}${raw}${tc.dpFallback ? '（约束状态过多，已回退为逐个过滤：骨架截断时可能漏掉可行编成）' : ''}${tc.droppedAtStage4 ? `（第 4 阶段剔除 ${tc.droppedAtStage4} 个不满足约束的候选）` : ''}`);
+    for (const l of tc.minLvExempt || []) console.log(`ℹ️ ${l}`); // Wave 65: named ships admitted below minLv
   }
 }
 
@@ -560,10 +599,10 @@ function printSparkleFooter(top, skipped) {
 }
 
 function printUsage() {
-  console.log('Usage:');
+  console.log('Usage:（全局安装后可用 brainoff 代替 node src/cli.js）');
   console.log('  node src/cli.js sim <mapId> [fleetNum=1] [trials=3000 (1~100000；HTTP /api/sim 为 100~10000)]');
-  console.log('      [--hq <1..120>] [--phase pre|final|post|all] [--gauge-left N] [--assume-hq-sub]');
-  console.log('      [--form 1..6] [--boss-form 1..6] [--no-night] [--no-retreat]');
+  console.log('      [--hq <1..120>] [--phase pre|final|post|all] [--gauge-left N] [--tp-left N] [--assume-hq-sub]');
+  console.log('      [--form 1..6] [--boss-form 1..6] [--node-form C=4,D=3] [--no-night] [--no-retreat]');
   console.log('      [--no-empirical] [--cond 0..100] [--current-hp]');
   console.log('      [--bucket-cost 300] [--repair-min-cost 桶价/阈值] [--seed 123] [--strong-maelstrom-prob 0.25]');
   console.log('      [--comp-asof <ISO时间(无时区按UTC)|毫秒时间戳>] [--comp-source auto|live|seed] [--comp-model smooth|window]');
@@ -571,9 +610,12 @@ function printUsage() {
   console.log('      [--bucket-minutes 60] [--bucket-rule time|legacy] [--bucket-min-minutes 0 --bucket-cv-chuuha (仅 legacy)]');
   console.log('      [--route-choice A=D,C=D (能動分岐/玩家选路点；缺省按海域默认路线)]');
   console.log('      [--sub-supplies 0..99 (潜水艦補給物資库存；>0 时潜水母舰旗舰+潜艇编成可发动潜水艦隊攻撃，每发动一战消耗 1 个；缺省 0=不发动)]');
-  console.log('  node src/cli.js opt <mapId> [--global] [--hq <1..120>] [--phase pre|final|post|all] [--gauge-left N]');
-  console.log('      [--flag CL,DD] [--include Ranger] [--obj bossS|bossA|bossFlagKill|costPerS|nodeS|kills|costPerNodeS|costPerKill] [--min-s 80]');
-  console.log('      [--per-cost] [--min-rate 0.1]');
+  console.log('  node src/cli.js opt <mapId> [--global] [--hq <1..120>] [--phase pre|final|post|all] [--gauge-left N] [--tp-left N]');
+  console.log('      [--flag CL,DD] [--include Ranger] [--obj bossS|bossA|bossFlagKill|costPerS|nodeS|kills|costPerNodeS|costPerKill|tp|costPerTpClear] [--min-s 80]');
+  console.log('      [--per-cost] [--min-rate 0.1] [--max-sorties K (仅 costPerTpClear)]');
+  console.log('  sim 与 opt 的参数不完全相同：--form / --boss-form / --node-form / --no-night / --no-retreat / --current-hp / --sub-supplies 仅 sim；');
+  console.log('    --trials 仅 opt（sim 的场次是第 3 个位置参数）；opt 的阵形与夜战由寻优器决定。');
+  console.log('  --node-form C=4,D=3 （sim）指定节点阵形（1~6，同 HTTP nodeFormations）；--boss-form 在 Boss 点优先');
   console.log('      [--min-lv 10] [--trials 100..6000 (全局默认3000/模板默认2000)] [--seed 42]');
   console.log('      [--cond 49] [--sparkle] [--use-snapshot-cond] [--healthy]');
   console.log('      [--no-exp | --include-exp] [--no-dock | --include-dock]');
@@ -586,6 +628,9 @@ function printUsage() {
   console.log('      [--route-choice A=D,C=D (固定能動分岐；全局模式会搜索未固定且可优化的分岐)]');
   console.log('  --gauge-left N 剩余击沉数（sim / opt；有击沉血条的海域，1~血条次数）：1 = 最终形态(final)，≥2 = 磨血(pre)；未给 --phase 时自动设定阶段，');
   console.log('    给了则须一致。有按剩余次数实测编成的海域（6-5）按该次数的编成与基地空袭模拟，其余海域只决定阶段。');
+  console.log('  --tp-left N 剩余运输量 TP（sim / opt；运输血条海域，1~TP 总量，如 5-6 第一段 280）：只决定「期望清空出击次数 / 清空成本」的起点，');
+  console.log('    不改变敌编成与阶段（不可与 --phase post / all 同用）。--obj tp = 运输条期望出击次数最少（按揚陆点 TP 与 Boss S / A 胜运输，');
+  console.log('    自动给运输装备：大发 8 / 桶 5 / 内火艇 2 / 粮食 1；综合成本为并列时的次级比较），仅运输血条海域可用，自动使用全局寻优。');
   console.log('  经验编成权重默认实时读取本地 poi 战斗记录 (增量缓存)；--comp-asof 只纳入该时间(含)之前的出击以复现结果；');
   console.log('    --comp-asof 时间按 UTC 解释：2026-11-20 = 该日 23:59:59.999 UTC，2026-11-20T12:00 = 12:00 UTC；');
   console.log('    也可写带时区的 ISO (如 2026-11-20T21:00+09:00) 或毫秒时间戳 (≥1e11；8 位日期数字 / 秒时间戳会被拒绝)；');
@@ -597,6 +642,7 @@ function printUsage() {
   console.log('  --keep-ex-slot 保留港区补强增设现有装备（不参与联合分配；默认：已开的补强增设与主格一起分配，现有增设装备可被替换/挪用）');
   console.log('  --workers 0..64 寻优并行线程数（默认 min(12, CPU核数-2)；0/1 = 单线程；结果与单线程逐位一致，只影响速度）');
   console.log('  --s-guard 【仅全局模式, --obj bossA】S 胜率非劣约束：每一步被接受时，配对 S 胜差的单侧 95% 下界须 ≥ -2pp（默认关闭：bossA 只看 A 胜，S 只在 A 打平时比较）');
+  console.log('    模板模式忽略并提示（与 HTTP sGuard 列入 ignoredOptions 一致）；全局模式下目标不是 bossA 时报错');
   console.log('  --stage3 greedy|race|both 全局寻优第 3 阶段微调方式（默认 both：贪心与赛跑+组合确认都跑，第 4 阶段择优；costPerS 缺省 greedy，可用 --stage3 race/both 显式启用）');
   console.log('  资源成本口径（sim 与 opt 均可用）:');
   console.log('    --fuel-w/--ammo-w/--steel-w/--baux-w 四资单位价值（默认 1/1/1/3 = 自然回复速度的倒数；只给部分时其余取默认）');
@@ -625,7 +671,9 @@ function printUsage() {
   console.log('      nodeS / kills 自动使用全局模式（模板仅作基线）；sim 也接受 --target-nodes / --target-stype 打印目标行');
   console.log('    --obj costPerNodeS | costPerKill（或 nodeS / kills 加 --per-cost）   每次目标节点胜 / 每艘目标击沉的综合资源成本最低');
   console.log('      [--min-rate 0.1]  最低目标速率（次或艘/出击，默认 0.1；低于它先提高目标计数，相当于 costPerS 的 --min-s）');
-  console.log('      --per-cost: bossS→costPerS、nodeS→costPerNodeS、kills→costPerKill（--preset sanma --per-cost = 每次渔点胜成本）');
+  console.log('      --per-cost: bossS→costPerS、nodeS→costPerNodeS、kills→costPerKill、tp→costPerTpClear（--preset sanma --per-cost = 每次渔点胜成本）');
+  console.log('    --obj costPerTpClear（= --obj tp --per-cost；仅运输血条海域，自动全局）   清空剩余 TP 的期望综合成本（期望出击次数 × 场均综合成本）最低');
+  console.log('      [--max-sorties K]  期望清空出击次数上限（超过视为不可行；不可与 --min-s / --min-rate 同用）');
   console.log('    --ban-equip DC,#226,t15,装备名   禁用装备（类别: ' + ER.CAT_NAMES.join(' ') + '）');
   console.log('    --require-equip "LIGHT>=2,ASONAR>=2,FISH>=6@spread"   必带装备（@spread = 至少 min(N,舰数) 艘各带 1 件）');
   console.log('    --preset sanma[:2026] [--fish-gear N[@spread]] [--allow-dc] [--sanma-a-rank wiki|zh]   秋刀鱼预设（sim / opt）：');
@@ -648,13 +696,83 @@ function printUsage() {
   console.log('    --lbas-virtual 允许港区没有的虚拟机体（缺省 熟练7，结果标注虚拟）  --lbas-release 【仅 opt】允许舰娘使用当前在基地中的机体');
   console.log('  node src/cli.js lbas [mapId]   显示快照中的基地航空队：半径（计算值 vs 游戏值）、出击 / 防空制空、该海域可达节点');
   console.log('  POI 一键筛选与快捷工具:');
-  console.log('    --push-plan | --append-plan [--push-rank N] [--push-fleet 1..4]   推送（替换或追加）方案到 POI 一键筛选与出击阵型提示');
+  console.log('    --push-plan | --append-plan [--push-rank N（仅 opt）] [--push-fleet 1..4] [--plan-title 标题]   推送（替换或追加）方案到 POI 一键筛选与出击阵型提示');
+  console.log('      方案带上寻优/模拟实际使用的阵形（默认 + 各点）、分歧与 Boss 夜战设定；追加时同一海域同一舰队（按舰娘）更新原方案，');
+  console.log('      不同舰队追加为新方案；给了 --plan-title 则按「标题 + 海域」识别同一方案');
   console.log('    node src/cli.js plan [show|use N|remove N|clear]                  查看、切换、删除或清空当前 POI 方案集');
-  console.log('    node src/cli.js server [port=3456]                启动本地 Web UI 模拟器 (http://127.0.0.1:port)');
+  console.log('    node src/cli.js server [port]                启动本地 Web UI 模拟器 (http://127.0.0.1:port)；端口: 参数 > BRAINOFF_PORT > PORT > 3456');
   console.log('    node src/cli.js install-skill [claude|gemini|codex|all] [--dir <path>]   安装/更新 AI Skill (SKILL.md)');
 }
 
 const GLOBAL_ONLY_FLAGS = ['--budget', '--allow-vanguard', '--allow-damcon', '--stage3', '--pareto', '--pareto-gap', '--max-wall', '--s-guard'];
+
+// Wave 62: POI push options are checked BEFORE the simulation / search (the --push-rank upper bound needs the TOP and is still
+// checked after the run); push options without --push-plan / --append-plan get a hint instead of being ignored silently, and
+// --append-plan onto an unreadable plan.json stops here instead of after a long run.
+function parsePushFlags(flags) {
+  const push = !!(flags['--push-plan'] || flags['--append-plan']);
+  const append = !!flags['--append-plan'];
+  let rank = null;
+  let fleet = null;
+  if (flags['--push-rank'] != null) {
+    rank = toInt(flags['--push-rank']);
+    if (!Number.isInteger(rank) || rank < 1) fail(`无效 --push-rank 值 "${flags['--push-rank']}" (需为 ≥1 的整数，上限为寻优返回的方案数)`);
+  }
+  if (flags['--push-fleet'] != null) {
+    fleet = toInt(flags['--push-fleet']);
+    if (!Number.isInteger(fleet) || fleet < 1 || fleet > 4) fail(`无效 --push-fleet 值 "${flags['--push-fleet']}" (需为 1~4)`);
+  }
+  let title = null;
+  if (flags['--plan-title'] != null) {
+    title = String(flags['--plan-title']).trim();
+    if (!title) fail('无效 --plan-title 值（不能为空）');
+  }
+  if (!push) {
+    const given = ['--push-rank', '--push-fleet', '--plan-title'].filter((k) => flags[k] != null);
+    if (given.length) console.log(`⚠️ 提示: ${given.join(' / ')} 只在 --push-plan / --append-plan 时有意义，本次不会推送方案。`);
+  } else if (append) {
+    try { PB.readPoiPlan(); } catch (err) { fail(err.message || String(err)); }
+  }
+  return { push, append, rank, fleet, title };
+}
+function printPlanWritten(written, what) {
+  console.log(`\n已${what} POI 一键筛选 (当前共 ${written.plans.length} 套，激活 #${written.activeIndex + 1}): ${written.path}`);
+  if (written.backupPath) console.log(`⚠️ 原方案文件已损坏（不是有效的 JSON），已备份至 ${written.backupPath} 后覆盖写入`);
+}
+// opt --push-plan / --append-plan (template and global). The plan's boss night = what both optimizers simulated
+// (nightOnBoss = !isPureASWMap, e.g. false on 1-5; Wave 62: it used to default to true); formations = item.formation /
+// item.nodeFormations overlaid with the per-node effective formations (PB.extractOptFormations).
+function pushOptTop(mapId, mapDef, top, optPush, constraints) {
+  const pr = optPush.rank != null ? optPush.rank : 1;
+  if (pr > top.length) fail(`无效 --push-rank 值 "${pr}" (当前可选: 1~${top.length})`);
+  const planObj = PB.buildPlanFromOptItem(mapId, top[pr - 1], {
+    fleetIndex: optPush.fleet != null ? optPush.fleet : 1,
+    title: optPush.title,
+    nightNodes: constraints.nightNodes,
+    bossNode: OBJ.bossNodeOf(mapDef),
+    nightOnBoss: !detectMapCombatTraits(mapDef).isPureASWMap,
+  });
+  const written = PB.writePoiPlan(planObj, null, { append: optPush.append });
+  printPlanWritten(written, `${optPush.append ? '追加' : '推送'}方案 #${pr} 到`);
+}
+
+// Wave 62: sim --node-form "C=4,D=3" (HTTP nodeFormations): node letters of this map, formations 1..6
+function parseNodeFormFlag(raw, mapDef) {
+  const out = {};
+  const parts = String(raw).split(/[,，]+/).map((x) => x.trim()).filter(Boolean);
+  if (!parts.length) fail('无效 --node-form 参数：不能为空（格式: C=4,D=3）');
+  for (const part of parts) {
+    const m = /^([A-Za-z][A-Za-z0-9]*)\s*[=:]\s*(\d+)$/.exec(part);
+    if (!m) fail(`无效 --node-form 项 "${part}"（格式: 节点=阵形编号，如 C=4,D=3）`);
+    const node = m[1].toUpperCase();
+    const f = Number(m[2]);
+    if (!Object.prototype.hasOwnProperty.call(mapDef.nodes, node)) fail(`--node-form: ${mapDef.id} 没有节点 ${node}`);
+    if (!Number.isInteger(f) || f < 1 || f > 6) fail(`--node-form: ${node} 的阵形编号 "${m[2]}" 无效 (需为 1~6)`);
+    if (Object.prototype.hasOwnProperty.call(out, node)) fail(`--node-form: 节点 ${node} 重复`);
+    out[node] = f;
+  }
+  return out;
+}
 
 // Phase D3: map-level caveats declared by a map module (mapDef.mapWarnings, e.g. 7-4: no LBAS / no map damage bonuses)
 // Phase L: effectiveMapWarnings drops the "LBAS not configured" caveat when LBAS is on (same list as before otherwise)
@@ -702,7 +820,7 @@ function parseCliTokens(tokens, valueFlags, boolFlags, cmdName) {
         if (hasInlineVal) fail(`开关选项 ${name} 不接受参数值`);
         flags[name] = true;
       } else {
-        fail(`${cmdName} 不支持选项 "${name}"。请运行 node src/cli.js 查看可用参数。`);
+        fail(`${cmdName} 不支持选项 "${name}"。请运行 brainoff --help（或 node src/cli.js --help）查看可用参数。`);
       }
     } else {
       positionals.push(tok);
@@ -872,7 +990,9 @@ function main() {
       console.log(`=== 关闭大脑 (brainoff) AI Skill 安装状态 (当前版本 v${SI.getPackageInfo().version}) ===`);
       for (const item of list) {
         const st = item.exists
-          ? (item.managed ? (item.needsUpdate ? `已安装 v${item.installedVersion} (可更新)` : `已是最新 v${item.installedVersion}`) : '存在自定义版本')
+          ? (item.managed
+            ? (item.needsUpdate ? `已安装 v${item.installedVersion} (可更新${item.contentDiffers && item.installedVersion === item.currentVersion ? '：内容与当前路径/模板不一致' : ''})` : `已是最新 v${item.installedVersion}`)
+            : (item.managedBy ? `由其他包 ${item.managedBy} 管理（安装时会先备份为 .bak）` : '存在自定义版本（安装时会先备份为 .bak）'))
           : (item.agentDetected ? '未安装 (已检测到目录)' : '未安装');
         console.log(`  [${item.id}] ${item.label}: ${st} → ${item.filePath}`);
       }
@@ -918,8 +1038,9 @@ function main() {
     if (sub === 'remove') {
       const n = toInt(args[2]);
       if (!Number.isInteger(n) || n < 1) fail('请指定要删除的方案编号（从 1 开始），例如: brainoff plan remove 2');
+      // no plans -> removePoiPlan throws 「当前没有方案，无需删除」 (exit 1; Wave 62: used to print 「已清空全部方案」)
       const r = PB.removePoiPlan(n - 1);
-      console.log(r.cleared ? `已清空全部方案 (${r.path})` : `已删除方案 #${n}，当前剩余 ${r.plans.length} 套，激活 #${r.activeIndex + 1} ${r.plan.title}`);
+      console.log(r.cleared ? `已删除方案 #${n}，方案集已清空 (${r.path})` : `已删除方案 #${n}，当前剩余 ${r.plans.length} 套，激活 #${r.activeIndex + 1} ${r.plan.title}`);
       return;
     }
     if (sub === 'clear') {
@@ -930,12 +1051,12 @@ function main() {
     fail(`未知 plan 子命令 "${sub}" (支持: show, use, remove, clear)`);
   }
   if (cmd === 'server') {
-    const { createAppServer } = require('./server');
-    const portNum = Number(process.env.PORT || args[1] || 3456);
-    const server = createAppServer();
-    server.listen(portNum, '127.0.0.1', () => {
-      console.log(`关闭大脑 (BrainOff) Web UI listening at http://127.0.0.1:${portNum}`);
-    });
+    // Wave 62: shared resolver (argument > BRAINOFF_PORT > PORT > 3456, 1..65535) and the actually bound port is printed
+    const { createAppServer, resolveListenPort, listenLocal } = require('./server');
+    if (args.length > 2) fail(`server 只接受一个端口参数（收到: ${args.slice(1).join(' ')}）`);
+    let portNum;
+    try { portNum = resolveListenPort(args[1]); } catch (err) { fail(err.message); }
+    listenLocal(createAppServer(), portNum);
     return;
   }
   if (cmd === 'pvp') {
@@ -949,7 +1070,7 @@ function main() {
 
   const mapId = args[1];
   if (!mapId || mapId.startsWith('-')) {
-    fail(`请显式指定目标海域 <mapId>（例如: node src/cli.js ${cmd} 2-2）。支持的海域: ${Object.keys(MAPS).join(', ')}`);
+    fail(`请显式指定目标海域 <mapId>（例如: brainoff ${cmd} 2-2，或 node src/cli.js ${cmd} 2-2）。支持的海域: ${Object.keys(MAPS).join(', ')}`);
   }
 
   const mapDef = getValidMap(mapId);
@@ -979,6 +1100,7 @@ function main() {
     if (!Number.isInteger(trials) || trials < 1 || trials > 100000) {
       fail(`无效模拟场次 "${rawTrials}" (需为 1~100000 的整数)`);
     }
+    const simPush = parsePushFlags(flags); // Wave 62: validated before the run
     let seed = null;
     if (flags['--seed'] != null) {
       seed = toInt(flags['--seed']);
@@ -1020,12 +1142,22 @@ function main() {
         fail(`--gauge-left: ${err.message}`);
       }
     }
+    // Wave 61: --tp-left N (TP left on a transport gauge; only the horizon of the clear statistics)
+    let tpLeft = null;
+    if (flags['--tp-left'] != null) {
+      try {
+        tpLeft = resolveTpLeft(mapDef, flags['--tp-left'], flags['--phase'] != null ? flags['--phase'] : null).tpLeft;
+      } catch (err) {
+        fail(`--tp-left: ${err.message}`);
+      }
+    }
     let formation = 1;
     if (flags['--form'] != null) {
       formation = toInt(flags['--form']);
       if (!Number.isInteger(formation) || formation < 1 || formation > 6) fail(`无效 --form 值 "${flags['--form']}" (需为 1~6)`);
     }
-    const nodeFormations = {};
+    // Wave 62: --node-form C=4,D=3 (HTTP nodeFormations); --boss-form below still wins at the boss node (same order as /api/sim)
+    const nodeFormations = flags['--node-form'] != null ? parseNodeFormFlag(flags['--node-form'], mapDef) : {};
     if (flags['--boss-form'] != null) {
       const bf = toInt(flags['--boss-form']);
       if (!Number.isInteger(bf) || bf < 1 || bf > 6) fail(`无效 --boss-form 值 "${flags['--boss-form']}" (需为 1~6)`);
@@ -1062,6 +1194,8 @@ function main() {
       try { simPreset = PRESETS.resolvePreset(flags['--preset']); } catch (err) { fail(err.message); }
       simPresetNodes = PRESETS.presetTargetNodes(simPreset, mapId, flags['--sanma-a-rank']);
       if (!simPresetNodes) fail(`${simPreset.name}:${simPreset.year} 预设：${mapId} 不是渔点海域（渔点海域: ${PRESETS.presetMaps(simPreset).join(', ')}）`);
+    } else if (flags['--sanma-a-rank'] != null) {
+      console.log('⚠️ 提示: --sanma-a-rank 只在 --preset sanma 时有意义，本次无影响。'); // Wave 62: same hint as opt
     }
     let simTargets;
     try {
@@ -1107,6 +1241,7 @@ function main() {
     };
     if (simLbas) simOpts.lbas = simLbas;
     if (gaugeLeft != null) simOpts.gaugeLeft = gaugeLeft;
+    if (tpLeft != null) simOpts.tpLeft = tpLeft; // Wave 61
     if (bucketCost != null) simOpts.bucketCost = bucketCost;
     if (repairMinuteCost != null) simOpts.repairMinuteCost = repairMinuteCost;
     if (strongMaelstromProb != null) simOpts.strongMaelstromProb = strongMaelstromProb;
@@ -1146,30 +1281,35 @@ function main() {
     }
     if (simLbas && res.lbas) LIO.annotateDeploy(res.lbas, simLbas, port, mapDef); // review: 配置铝 only for moved planes
     const condDesc = condOverride != null ? `士气=${condOverride}` : '快照实时士气';
-    printResult(`当前第${fleetIdx + 1}舰队模拟 ${mapId} (${trials}场, HQ Lv${hqLevel}, phase=${gaugePhase}${gaugeLeft != null ? `（剩余击沉 ${gaugeLeft}）` : ''}, ${condDesc})`, res, { bossNode: OBJ.bossNodeOf(mapDef) });
+    printResult(`当前第${fleetIdx + 1}舰队模拟 ${mapId} (${trials}场, HQ Lv${hqLevel}, phase=${gaugePhase}${gaugeLeft != null ? `（剩余击沉 ${gaugeLeft}）` : ''}${tpLeft != null ? `（剩余TP ${tpLeft}）` : ''}, ${condDesc})`, res, { bossNode: OBJ.bossNodeOf(mapDef) });
     for (const w of slotRestrictionWarnings(ships)) console.log(`⚠️ 提示: ${w}`); // Wave 51: per-slot equipment table
     // review: raidOff keeps the "raid losses not counted" caveat when --lbas-raid off (maps.effectiveMapWarnings, L3)
     printMapWarnings(mapDef, { lbasConfigured: !!simLbas, raidOff: !!(simLbas && simLbas.raid === 'off') });
     printLbasHint(mapDef, port, 'sim', !!simLbas);
-    if (flags['--push-plan'] || flags['--append-plan']) {
-      const pf = flags['--push-fleet'] != null ? toInt(flags['--push-fleet']) : (fleetIdx + 1);
-      if (!Number.isInteger(pf) || pf < 1 || pf > 4) fail(`无效 --push-fleet 值 "${flags['--push-fleet']}" (需为 1~4)`);
+    if (simPush.push) {
+      // Wave 62: requested formations (--form / --node-form / --boss-form) overlaid with what the engine fought per node
+      // (res.effectiveFormations node entries are { reach, forms }, not formation ids -- they used to be dropped)
+      const simItem = { result: res, formation, nodeFormations, routeChoices: simRouteChoices };
       const planObj = PB.buildPlanFromSimShips(mapId, ships, {
-        fleetIndex: pf,
-        formations: res && res.effectiveFormations ? res.effectiveFormations : { default: formation, nodes: nodeFormations },
+        fleetIndex: simPush.fleet != null ? simPush.fleet : Math.min(4, fleetIdx + 1),
+        title: simPush.title,
+        formations: PB.extractOptFormations(simItem),
+        note: PB.formatFormationNote(simItem),
         routeChoices: simRouteChoices,
         nightNodes: simNightNodes,
-        nightOnBoss,
+        // Wave 62: on pure-sub boss maps the engine skips the boss night whatever --no-night says -> the HUD must say 不进夜战
+        nightOnBoss: nightOnBoss && !detectMapCombatTraits(mapDef).isPureASWMap,
         bossNode: OBJ.bossNodeOf(mapDef),
       });
-      const written = PB.writePoiPlan(planObj, null, { append: Boolean(flags['--append-plan']) });
-      console.log(`\n已${flags['--append-plan'] ? '追加' : '推送'}模拟编队到 POI 一键筛选 (当前共 ${written.plans.length} 套，激活 #${written.activeIndex + 1}): ${written.path}`);
+      const written = PB.writePoiPlan(planObj, null, { append: simPush.append });
+      printPlanWritten(written, `${simPush.append ? '追加' : '推送'}模拟编队到`);
     }
   } else if (cmd === 'opt') {
     const { positionals, flags } = parseCliTokens(args.slice(2), OPT_VALUE_FLAGS, OPT_BOOL_FLAGS, 'opt');
     if (positionals.length > 0) {
       fail(`opt 不接受额外位置参数: ${positionals.join(' ')}`);
     }
+    const optPush = parsePushFlags(flags); // Wave 62: validated before the search
     const useGlobal = !!flags['--global'];
     const constraints = { mustInclude: [], flagshipTypes: [], finalTrials: 2000 };
     const validObjs = new Set(OBJ.VALID_OBJECTIVES);
@@ -1191,6 +1331,14 @@ function main() {
         constraints.gaugePhase = r.gaugePhase;
       } catch (err) {
         fail(`--gauge-left: ${err.message}`);
+      }
+    }
+    // Wave 61: --tp-left N -> constraints.tpLeft (TP left on a transport gauge)
+    if (flags['--tp-left'] != null) {
+      try {
+        constraints.tpLeft = resolveTpLeft(mapDef, flags['--tp-left'], flags['--phase'] != null ? flags['--phase'] : null).tpLeft;
+      } catch (err) {
+        fail(`--tp-left: ${err.message}`);
       }
     }
     if (flags['--flag'] != null) {
@@ -1256,6 +1404,8 @@ function main() {
     if (flags['--obj'] != null) {
       if (!validObjs.has(flags['--obj'])) fail(`不支持的优化目标 "${flags['--obj']}" (可选: ${[...validObjs].join(', ')})`);
       constraints.objective = flags['--obj'];
+      // Wave 61: tp only on transport-gauge maps (phase pre / final)
+      try { OBJ.checkTpObjective(constraints.objective, mapDef, constraints.gaugePhase || 'pre'); } catch (err) { fail(err.message); }
     }
     // Wave 28 (Phase C): targets / equipment rules / saury preset / extra night nodes
     let presetInfo = null;
@@ -1295,14 +1445,16 @@ function main() {
       if (!OBJ.isCostCountObjective(constraints.objective)) fail('--min-rate 仅在 --obj costPerNodeS / costPerKill（或 nodeS / kills 加 --per-cost）中使用；costPerS 用 --min-s');
       constraints.minRate = v;
     }
-    // Wave 57b: --s-guard (bossA only): an accepted step must keep boss S non-inferior (one-sided 95% bound >= -2pp)
-    if (flags['--s-guard']) {
-      if (constraints.objective !== 'bossA') fail('--s-guard 仅在 --obj bossA 中使用（S 胜率非劣约束）');
-      constraints.sGuard = true;
-    }
+    // Wave 57b: --s-guard (bossA only): an accepted step must keep boss S non-inferior (one-sided 95% bound >= -2pp).
+    // Wave 62: checked once the mode is known (below, after isGlobalOpt) -- template mode lists it as ignored like HTTP sGuard.
     // Wave 31 (review P3-4): --min-s is the boss S floor of costPerS only
     if (flags['--min-s'] != null && OBJ.isCostCountObjective(constraints.objective)) {
       fail('--min-s 是 costPerS 的最低 Boss S 胜率门槛，对 costPerNodeS / costPerKill 无效；请改用 --min-rate（最低目标速率，次或艘/出击，默认 0.1）');
+    }
+    // Wave 61b: --max-sorties K = clear-cost floor of costPerTpClear (expected sorties to empty the TP left <= K); --min-s does not apply
+    if (flags['--min-s'] != null && OBJ.isTpCostObjective(constraints.objective)) fail('--min-s 是 costPerS 的最低 Boss S 胜率门槛，对 costPerTpClear 无效；可用 --max-sorties（期望清空出击次数上限）');
+    if (flags['--max-sorties'] != null) {
+      try { constraints.maxSorties = OBJ.checkMaxSorties(flags['--max-sorties'], constraints.objective); } catch (err) { fail(err.message); }
     }
     let optTargets;
     try {
@@ -1341,7 +1493,14 @@ function main() {
     }
     // Wave 28: count objectives (nodeS / kills) also force the global mode (templates are designed for the boss)
     // Wave 31: the cost-count objectives (costPerNodeS / costPerKill) too
-    const isGlobalOpt = useGlobal || constraints.objective === 'costPerS' || OBJ.isCountTarget(constraints.objective);
+    // Wave 61: the transport objective tp too (templates are screened at the TP rungs but only serve as the baseline)
+    const isGlobalOpt = useGlobal || constraints.objective === 'costPerS' || OBJ.isCountTarget(constraints.objective) || OBJ.isTpObjective(constraints.objective);
+    // --s-guard: global mode + bossA only (exit 1 for another objective, before any search; same as HTTP 400); template mode
+    // ignores it with the GLOBAL_ONLY_FLAGS hint (same as HTTP ignoredOptions)
+    if (flags['--s-guard'] && isGlobalOpt) {
+      if (constraints.objective !== 'bossA') fail('--s-guard 仅在 --obj bossA 中使用（S 胜率非劣约束）');
+      constraints.sGuard = true;
+    }
     if (flags['--trials'] != null) {
       const v = toInt(flags['--trials']);
       // Same range as HTTP /api/optimize finalTrials (100~6000) for both global and template mode
@@ -1473,7 +1632,8 @@ function main() {
     }
 
     const dispHq = constraints.hqLevel != null ? constraints.hqLevel : (port.admiral?.level || 65);
-    const dispPhase = (constraints.gaugePhase || 'pre') + (constraints.gaugeLeft != null ? `（剩余击沉 ${constraints.gaugeLeft}）` : '');
+    const dispPhase = (constraints.gaugePhase || 'pre') + (constraints.gaugeLeft != null ? `（剩余击沉 ${constraints.gaugeLeft}）` : '')
+      + (constraints.tpLeft != null ? `（剩余TP ${constraints.tpLeft}）` : ''); // (Wave 61)
     if (constraints.useEmpirical !== false) {
       constraints.empiricalCompWeights = resolveCliCompTable(compFlags);
       if (compFlags.model) constraints.compModel = compFlags.model;
@@ -1489,6 +1649,18 @@ function main() {
       const unitTxt = constraints.objective === 'kills' ? '场均击沉数' : '场均次数';
       console.log(`🎯 目标: ${constraints.objective === 'kills' ? '指定舰种击沉' : `指定节点${cliNodeNoun}`} ${OBJ.targetSpecText(optTargets, mapDef)} ${unitTxt}${constraints.objective === 'nodeS' && cliNodeNoun !== '到达' ? '（不含掉率，掉率另受装备/渔场衰竭影响）' : ''}`);
       if (!useGlobal) console.log('ℹ️ nodeS / kills 目标自动使用全局寻优（模板只作基线）。');
+    }
+    // Wave 61: transport gauge -- objective banner (tp) or a one-line hint on a transport map optimised with another objective
+    if (OBJ.isTpCostObjective(constraints.objective)) {
+      // Wave 61b: clear cost = E[N] x E[composite cost per sortie]
+      console.log(`🎯 目标: 运输条清空期望综合成本最低 (costPerTpClear = 期望出击次数 × 场均综合成本) | ${mapId} 运输血条 TP ${mapDef.gauge.tp}${constraints.tpLeft != null ? `，剩余 ${constraints.tpLeft}` : ''}（揚陆点 ${mapDef.gauge.tpNode || OBJ.bossNodeOf(mapDef)}）${constraints.maxSorties != null ? ` | 期望清空出击上限 ${constraints.maxSorties} 次（--max-sorties）` : ''}`);
+      if (!useGlobal) console.log('ℹ️ costPerTpClear 目标自动使用全局寻优（模板按运输档位与期望出击次数筛选，只作基线）。');
+    } else if (OBJ.isTpObjective(constraints.objective)) {
+      console.log(`🎯 目标: 运输条期望出击次数最少 (tp) | ${mapId} 运输血条 TP ${mapDef.gauge.tp}${constraints.tpLeft != null ? `，剩余 ${constraints.tpLeft}` : ''}（揚陆点 ${mapDef.gauge.tpNode || OBJ.bossNodeOf(mapDef)}；综合成本为并列时的次级比较）`);
+      if (!useGlobal) console.log('ℹ️ tp 目标自动使用全局寻优（模板按运输档位筛选，只作基线）。');
+    } else {
+      const tpHint = OBJ.tpObjectiveHint(constraints.objective, mapDef);
+      if (tpHint) console.log(`ℹ️ ${tpHint}`);
     }
     const cliRules = ER.rulesFromConstraints(constraints);
     if (cliRules) {
@@ -1575,22 +1747,12 @@ function main() {
         const gl = gearLineFor(item);
         if (gl) console.log(gl);
         if (item.variants) console.log(`🔀 ${item.variants.text}`); // Wave 40: folded same-fleet variants
-        if (item.sparkleCompare) console.log(formatSparkleLine(idx + 1, item.sparkleCompare));
+        if (item.sparkleCompare) console.log(formatSparkleLine(idx + 1, item.sparkleCompare, !!(item.result && item.result.transport)));
       });
       printSparkleFooter(gRes.top, gRes.sparkleCompareSkipped);
-      if ((flags['--push-plan'] || flags['--append-plan']) && gRes.top.length) {
-        const pr = flags['--push-rank'] != null ? toInt(flags['--push-rank']) : 1;
-        const pf = flags['--push-fleet'] != null ? toInt(flags['--push-fleet']) : 1;
-        if (!Number.isInteger(pr) || pr < 1 || pr > gRes.top.length) fail(`无效 --push-rank 值 "${flags['--push-rank']}" (当前可选: 1~${gRes.top.length})`);
-        if (!Number.isInteger(pf) || pf < 1 || pf > 4) fail(`无效 --push-fleet 值 "${flags['--push-fleet']}" (需为 1~4)`);
-        const planObj = PB.buildPlanFromOptItem(mapId, gRes.top[pr - 1], {
-          fleetIndex: pf,
-          nightNodes: constraints.nightNodes,
-          bossNode: bossNodeId,
-        });
-        const written = PB.writePoiPlan(planObj, null, { append: Boolean(flags['--append-plan']) });
-        console.log(`\n已${flags['--append-plan'] ? '追加' : '推送'}方案 #${pr} 到 POI 一键筛选 (当前共 ${written.plans.length} 套，激活 #${written.activeIndex + 1}): ${written.path}`);
-      }
+      if (gRes.costTieHint) console.log(`
+💡 ${gRes.costTieHint.text}`); // Wave 65 (P3b)
+      if (optPush.push && gRes.top.length) pushOptTop(mapId, mapDef, gRes.top, optPush, constraints);
       const pa = gRes.paretoAlt;
       if (pa && pa.kind === 'count') {
         // Wave 31: --pareto of the count objectives (cost per target unit; gap relative to #1's count)
@@ -1665,22 +1827,10 @@ function main() {
         printItemLbas(item);
         const gl = gearLineFor(item);
         if (gl) console.log(gl);
-        if (item.sparkleCompare) console.log(formatSparkleLine(idx + 1, item.sparkleCompare));
+        if (item.sparkleCompare) console.log(formatSparkleLine(idx + 1, item.sparkleCompare, !!(item.result && item.result.transport)));
       });
       printSparkleFooter(top, top.stats && top.stats.sparkleCompareSkipped);
-      if ((flags['--push-plan'] || flags['--append-plan']) && top.length) {
-        const pr = flags['--push-rank'] != null ? toInt(flags['--push-rank']) : 1;
-        const pf = flags['--push-fleet'] != null ? toInt(flags['--push-fleet']) : 1;
-        if (!Number.isInteger(pr) || pr < 1 || pr > top.length) fail(`无效 --push-rank 值 "${flags['--push-rank']}" (当前可选: 1~${top.length})`);
-        if (!Number.isInteger(pf) || pf < 1 || pf > 4) fail(`无效 --push-fleet 值 "${flags['--push-fleet']}" (需为 1~4)`);
-        const planObj = PB.buildPlanFromOptItem(mapId, top[pr - 1], {
-          fleetIndex: pf,
-          nightNodes: constraints.nightNodes,
-          bossNode: OBJ.bossNodeOf(mapDef),
-        });
-        const written = PB.writePoiPlan(planObj, null, { append: Boolean(flags['--append-plan']) });
-        console.log(`\n已${flags['--append-plan'] ? '追加' : '推送'}方案 #${pr} 到 POI 一键筛选 (当前共 ${written.plans.length} 套，激活 #${written.activeIndex + 1}): ${written.path}`);
-      }
+      if (optPush.push && top.length) pushOptTop(mapId, mapDef, top, optPush, constraints);
     }
   }
 }

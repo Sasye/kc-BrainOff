@@ -31,12 +31,20 @@ const MAELSTROM_TABLE = {
 // Rules ONLY encode explicit HQ cutoffs & gauge phases stated on wikiwiki; nodes without published cutoffs
 // remain equal-weight pools with zero fabricated thresholds, unless KCNav measured them: 7-2-1 / 7-2-2 since Wave 33e, and 1-5,
 // 1-6, 2-1 ~ 2-5, 3-1, 3-2 C, 3-5 since Wave 38 (HQ bands / phases / weights measured, not from wikiwiki; see KC_72 / KC_15 /
-// KC_LEG / KC35 below).
+// KC_LEG / KC35 below) and the other legacy maps 1-1 ~ 1-4, 3-3, 3-4, 4-1 ~ 4-3, 7-1 since Wave 64 (KCB_LEG).
 const SRC_15 = 'https://wikiwiki.jp/kancolle/%E9%8E%AE%E5%AE%88%E5%BA%9C%E6%B5%B7%E5%9F%9F/1-5';
 const SRC_35 = 'https://wikiwiki.jp/kancolle/%E5%8C%97%E6%96%B9%E6%B5%B7%E5%9F%9F/3-5';
 const SRC_2X = 'https://wikiwiki.jp/kancolle/%E5%8D%97%E8%A5%BF%E8%AB%B8%E5%B3%B6%E6%B5%B7%E5%9F%9F';
 const SRC_35_KCWIKI = 'https://zh.kcwiki.cn/wiki/3-5';
 const SRC_72 = 'https://wikiwiki.jp/kancolle/%E5%8D%97%E8%A5%BF%E6%B5%B7%E5%9F%9F/7-2';
+// Wave 64: wikiwiki area page by world (鎮守府海域 / 南西諸島海域 / 北方海域 / 西方海域 / 南西海域), for the KCNav source texts of
+// KCB_LEG (legSrc); the Wave 38 / 51 texts of 1-6, 3-1 and 3-2 C had named every legacy map under the 南西諸島海域 page (SRC_2X) and
+// now point at their own area pages too
+const WW_AREA = {
+  1: '%E9%8E%AE%E5%AE%88%E5%BA%9C%E6%B5%B7%E5%9F%9F', 2: '%E5%8D%97%E8%A5%BF%E8%AB%B8%E5%B3%B6%E6%B5%B7%E5%9F%9F',
+  3: '%E5%8C%97%E6%96%B9%E6%B5%B7%E5%9F%9F', 4: '%E8%A5%BF%E6%96%B9%E6%B5%B7%E5%9F%9F', 7: '%E5%8D%97%E8%A5%BF%E6%B5%B7%E5%9F%9F',
+};
+const legSrc = (map) => `https://wikiwiki.jp/kancolle/${WW_AREA[map[0]]}`;
 // Wave 33e follow-up (user-approved): 7-2 comp weights / phases / HQ bands / formations from KCNav enemycomps (tsunkit.net,
 // window 2026-06-01~11-30; queries in data/kcnav/7-2.json enemycomps; gauge 1 = minGauge=1, gauge 2 = minGauge=2; pre =
 // cleared=0&minGaugeLevel=2, final = cleared=0&maxGaugeLevel=1, post = cleared=1). HQ bands from HQ-filtered queries by subtraction
@@ -283,11 +291,33 @@ function kc15(node) {
 // the same ships twice, 単横 and 梯形: matched by formation). Comps KCNav never shows (1-6 F パターン5 / 7, the Wave 19 ww additions:
 // 0 of 15367) keep a nominal 0.01 %. Two KCNav-only low-HQ comps were added to 2-5 B / E (EXTRA_COMPS_BY_MAP). 1-2 stray records
 // (2-3 E, 2-5 F) are ignored. Typical pattern: the weak wiki patterns only at low HQ, the strongest only from HQ ~71~101.
-// Not calibrated: 2-1 C (no HQ effect), 2-3 M, 3-1 B (too few battles).
+// Not calibrated: 2-1 C (no HQ effect), 2-3 M, 3-1 B (too few battles). (Wave 64: 2-1 C, 2-3 M and 3-2 A / H / J / K / L calibrated, see below.)
 // Wave 51 (audit20 F): 2-1 F, 2-5 L, 1-6 I / L have only the survey queries (HQ <= 60: 1~10 battles; HQ >= 95: 1956~5164) and
 // KCNav shows comps that never appear at HQ >= 95 (2-1 F P1~P3 0 of 5164, 2-5 L P1 0 of 1956) or far-from-equal shares (1-6 I,
 // 1-6 L P2 4.6 %). These nodes get two bands: HQ <= 94 = the wiki's equal pool (no HQ column on any wiki; rateN n = KC_N_WIKI),
 // HQ >= 95 = the measured KCNav shares (comps with 0 there get maxHq 94). 1-6 I formation weights = the HQ >= 95 KCNav shares.
+// Wave 64: the rest of the legacy maps -- 1-1 ~ 1-4, 3-3, 3-4, 4-1 ~ 4-3 and 7-1 -- plus the Wave 38 leftovers 2-1 C, 2-3 M and
+// 3-2 A / H / J / K / L draw the KCNav shares too (data/kcnav/<map>.json; 2-1 / 2-3 / 3-2: calibrationWave64). One full-window
+// query per node (2026-06-01~11-30, the Wave 38 window, no HQ / phase filter); minimum sample n >= 50 battles (shares as measured,
+// whatever their distance from equal) -> not calibrated: 4-1 E (15), 3-1 B (27), wiki equal pools (their queries are in the files).
+// HQ evidence (survey_wave38.json HQ <= 60 vs >= 95, 61~94 (= all - <= 60 - >= 95) vs >= 95; 3-x / 4-x also <= 94 vs >= 103): no
+// comp with |z| >= 3 (n >= 25 on both sides) -> one band [[120, shares, n]]. 19 nodes have < 25 low-HQ battles in every test
+// (3-3 B K, 3-4 M N, 4-1 G, 4-2 B D E G H, 4-3 A F G I L N, 2-3 M, 3-2 J K; 4-2 / 4-3: 0 at HQ <= 60): 低 HQ 样本不足，未检验，按
+// HQ>=95 份额外推 (91~100 % of their battles are at HQ >= 95). 1-3 C: 61~94 vs >= 95 idx 5 27.2 vs 19.9 % (|z| 3.54, n=386) -> its
+// 10-level bands (queries in 1-3.json) and the split rule, applied as documented (no multiple-testing exception, like every other
+// node): <= 70 / 71~90 / 91~120 (boundaries |z| 3.5 / 3.6; 71~90 n=201: idx 4 / 5 10.0 / 28.9 % vs ~20 / 20 %). <= 70 and 91~120
+// agree (max |z| 1.2), so the middle band may be noise; its rateN n=201 keeps that prior weak. 7-1 (not in the survey; <= 60: 4~23
+// battles per node) was split
+// <= 94 / >= 95, <= 106 / >= 107 and 107~119 / 120: G / H / K depend on HQ below ~100 (|z| 4.2 / 9.5 / 6.0 at <= 94 vs >= 95; none
+// above 106: 107~119 vs 120 |z| < 1.8) -> the Wave 38 10-level bands (<= 60 queried as one band) and split rule: G <= 90 / 91~120,
+// H <= 90 / 91~100 / 101~120, K <= 80 / 81~100 / 101~120 (weak patterns at low HQ: H idx 0 / 1 (no ソ級) 23 / 30 % at <= 90 vs
+// 10 / 10 %, K idx 0 (ソ級fs + カ級×2) 49 % at <= 80 vs 20 %; G idx 2 (ヘ級fs + ホ級fs + ロ級後期型×3) 22.5 % at <= 90 vs 40 %; K
+// 101~106 vs 107~120 differs a little, |z| 3.2, inside the standard last band). B C D F: no effect (max |z| 2.6). Formation weights
+// as in Wave 38. KCNav vs the module pools: 7-1 B パターン3 is recorded with 軽巡ヘ級flagship 1555 (62 of 62), 4-3 I パターン1 as
+// 輪形 (88 of 88) and 4-1 H as 単縦 only (1344 of 1344) -- zh in all three -> the Wave 19 ww corrections are undone
+// (COMP_RULES_BY_MAP). 1-4 H idx 1 / 2 = ww パターン2 / パターン3「パターン2と同じ」(identical; KCNav cannot tell them apart) -> the
+// P2 + P3 records are split equally. Strays: 7-1 G 1 record (a K sub comp), 2-3 M 1 record. 1-4 L replaces the Wave 51 fixed wiki
+// rates (KCNav agrees).
 // KCB_LEG[map][node] = { b: [[maxHq, [% by comp idx], battles], ...], fw?: { idx: [weights parallel to formations] }, ph?: { pre /
 // final / post: [[% by comp idx] per band], n: { pre / final: [battles per band] } } }
 const KC_LEG = 'KCNav(tsunkit.net enemycomps) 2026-06-01~11-30';
@@ -295,6 +325,32 @@ const KC_LEG = 'KCNav(tsunkit.net enemycomps) 2026-06-01~11-30';
 const KC_N_WIKI = 1;
 /* KCB_LEG_BEGIN */
 const KCB_LEG = {
+  // Wave 64: 1-1 ~ 1-4, 3-3, 3-4, 4-1 ~ 4-3, 7-1 and the leftovers 2-1 C, 3-2 A / H / J / K / L (one band except 7-1 G / H / K)
+  '1-1': {
+    A: { b: [[120, [40, 30, 30], 297195]] },
+    B: { b: [[120, [40.3, 35, 24.8], 71802]] },
+    C: { b: [[120, [34.9, 35.1, 30.1], 214957]] },
+  },
+  '1-2': {
+    A: { b: [[120, [15.4, 24.8, 24.4, 20.5, 15], 24595]] },
+    C: { b: [[120, [15.3, 24.4, 25.2, 19.4, 15.7], 3728]] },
+    D: { b: [[120, [19.3, 14.7, 14.7, 20.6, 16.3, 14.4], 3676]] },
+    E: { b: [[120, [20.4, 20.2, 19.5, 19.8, 20.1], 23528]] },
+  },
+  '1-3': {
+    C: { b: [[70, [15.2, 14.4, 15.6, 13.7, 20.2, 20.9], 1311], [90, [16.9, 16.9, 13.4, 13.9, 10, 28.9], 201], [120, [14.9, 14.9, 15, 15, 20.3, 19.9], 12404]] },
+    E: { b: [[120, [15, 14.9, 14.9, 15, 20, 20.2], 83443]] },
+    F: { b: [[120, [19.5, 30.2, 19.7, 30.6], 24582]], fw: { 0: [50.7, 49.3], 1: [50.6, 49.4], 2: [49.8, 50.2], 3: [49.7, 50.3] } },
+    J: { b: [[120, [20, 30, 50], 22954]], fw: { 0: [49.7, 50.3], 1: [49.7, 50.3], 2: [50.6, 49.4] } },
+  },
+  '1-4': {
+    B: { b: [[120, [30, 30, 40], 21425]], fw: { 0: [66.7, 33.3], 1: [66.9, 33.1], 2: [74.8, 25.2] } },
+    D: { b: [[120, [29.8, 30.3, 39.9], 23099]], fw: { 0: [66.3, 33.7], 1: [66, 34], 2: [75.4, 24.6] } },
+    H: { b: [[120, [40.1, 29.9, 29.9], 31873]] }, // P2 + P3 (identical) split equally, see COMP_RULES_BY_MAP['1-4']
+    I: { b: [[120, [34.6, 38.5, 26.9], 156]] },
+    J: { b: [[120, [30.2, 40.3, 29.5], 9794]], fw: { 0: [67.9, 32.1], 1: [61.9, 38.1], 2: [64.9, 35.1] } },
+    L: { b: [[120, [20.2, 20.2, 19.4, 20.2, 10.2, 9.9], 38514]] },
+  },
   '1-6': {
     B: { b: [[60, [42.4, 28.8, 5.3, 12.1, 11.4], 132], [70, [34.8, 17.4, 26.1, 13, 8.7], 46], [120, [17.4, 12, 18.9, 27.1, 24.6], 14422]], fw: { 0: [99.6, 0.4] } },
     C: { b: [[80, [13.3, 18.7, 30.7, 21.3, 6.7, 9.3], 75], [120, [2.9, 20.1, 19, 18.9, 19.7, 19.4], 12283]] },
@@ -309,6 +365,7 @@ const KCB_LEG = {
   },
   '2-1': {
     A: { b: [[40, [95.7, 4.3, 0], 116], [70, [40.8, 59.2, 0], 130], [80, [26.5, 50, 23.5], 34], [100, [0.8, 29, 70.2], 131], [120, [0, 36, 64], 5638]], fw: { 0: [59.2, 40.8], 1: [55.1, 44.9], 2: [54.2, 45.8] } },
+    C: { b: [[120, [25, 40, 35], 233654]], fw: { 0: [80.1, 19.9], 1: [62.6, 37.4], 2: [57.1, 42.9] } }, // Wave 64
     D: { b: [[50, [52, 23.7, 24.3, 0, 0, 0], 666], [90, [21.7, 21.5, 19.6, 19, 18, 0.2], 954], [100, [2, 2.1, 1.8, 19.6, 30.8, 43.8], 1968], [120, [0, 0, 0, 19.9, 30, 50], 167183]] },
     // Wave 51: F survey only (HQ >= 95: 0 / 0 / 0 / 1042 / 1514 / 2608); P1~P3 -> maxHq 94, HQ <= 94 = wiki equal pool
     F: { b: [[94, [16.7, 16.7, 16.7, 16.7, 16.7, 16.7], KC_N_WIKI], [120, [0, 0, 0, 20.2, 29.3, 50.5], 5164]] },
@@ -327,6 +384,7 @@ const KCB_LEG = {
     F: { b: [[50, [49.9, 49.9, 0.3], 345], [60, [31.2, 40.4, 28.4], 141], [120, [19.8, 35, 45.1], 17713]], fw: { 0: [49.4, 50.6], 1: [56.5, 43.5], 2: [56.6, 43.4] } },
     J: { b: [[40, [21.6, 44.3, 34.1, 0, 0], 167], [50, [10.4, 29.2, 50.9, 9.4, 0], 106], [70, [9.3, 16.9, 39.1, 34.7, 0], 248], [80, [4.5, 15.7, 28.8, 37.4, 13.6], 198], [90, [0, 0.4, 1.5, 46.7, 51.3], 261], [120, [0, 0, 0, 49.6, 50.4], 13694]], fw: { 1: [52.5, 47.5], 2: [100, 0.1], 3: [49.2, 50.8], 4: [49.7, 50.3] } },
     K: { b: [[40, [21.2, 38.6, 40.2, 0, 0], 132], [50, [17.9, 28.6, 44.6, 8.9, 0], 112], [70, [10.2, 21.1, 39.6, 29.1, 0], 265], [80, [3.3, 13.1, 28.8, 41.8, 13.1], 153], [90, [0, 0.4, 1.1, 45.3, 53.2], 267], [120, [0, 0, 0, 50, 50], 14701]], fw: { 1: [43.8, 56.3], 2: [100, 0.1], 3: [50.2, 49.8], 4: [49.8, 50.2] } },
+    M: { b: [[120, [16.9, 28.2, 31.7, 23.2], 142]] }, // Wave 64
     N: { b: [[40, [19.7, 34.7, 45.6, 0, 0, 0, 0, 0], 193], [50, [23.9, 35.5, 29.7, 5.8, 0, 5.2, 0, 0], 155], [70, [20, 17.3, 20.5, 18.5, 0, 23.7, 0, 0], 405], [80, [4, 14.1, 22, 19.9, 13.4, 17.3, 9.4, 0], 277], [90, [0, 9, 17.5, 22.6, 14, 20.6, 16, 0.3], 399], [100, [0, 1.9, 4, 17.7, 18, 20.8, 20.8, 16.8], 1556], [120, [0, 0, 0, 20.3, 20.1, 19.5, 20.4, 19.7], 24052]] },
   },
   '2-4': {
@@ -355,11 +413,74 @@ const KCB_LEG = {
     G: { b: [[100, [18.7, 22.6, 14.2, 14.5, 15.3, 14.8], 359], [120, [9.6, 10.7, 15.4, 19.7, 20, 24.7], 5462]] },
   },
   '3-2': {
+    A: { b: [[120, [10, 10.1, 19.9, 20, 20.1, 19.9], 94303]] }, // Wave 64
     C: { b: [[100, [29.3, 36.5, 34.2], 532], [120, [26.9, 28, 45.1], 199549]], fw: { 0: [51.8, 48.2], 1: [53.4, 46.6], 2: [55.5, 44.5] } },
+    H: { b: [[120, [20.4, 35.2, 44.3], 1759]], fw: { 0: [52.9, 47.1], 1: [57.3, 42.7], 2: [53.5, 46.5] } }, // Wave 64
+    J: { b: [[120, [13.7, 15.4, 15.6, 19.7, 21.4, 14.2], 1820]] }, // Wave 64
+    K: { b: [[120, [8.9, 14.9, 13.8, 18.5, 22, 21.8], 1602]] }, // Wave 64
+    L: { b: [[120, [25, 35.1, 39.9], 189185]], fw: { 0: [59.8, 40.2], 1: [57.1, 42.9], 2: [62.4, 37.6] } }, // Wave 64
+  },
+  '3-3': {
+    A: { b: [[120, [29.8, 35.2, 35], 33725]], fw: { 0: [66.1, 33.9], 1: [71.6, 28.4], 2: [71.7, 28.3] } },
+    B: { b: [[120, [26, 20.4, 24.6, 29], 1239]] },
+    E: { b: [[120, [11.2, 30.2, 28.7, 29.9], 1627]] },
+    G: { b: [[120, [20, 20.1, 19.9, 20, 20], 31611]] },
+    K: { b: [[120, [14.9, 15.9, 21.2, 21.7, 26.3], 604]] },
+    M: { b: [[120, [15.1, 24.7, 20.7, 19.8, 19.8], 29367]] },
+  },
+  '3-4': {
+    A: { b: [[120, [25.3, 40.1, 34.6], 10958]], fw: { 0: [61.3, 38.7], 1: [63, 37], 2: [56.5, 43.5] } },
+    B: { b: [[120, [24.9, 39.7, 35.4], 257]], fw: { 0: [60.9, 39.1], 1: [60.8, 39.2], 2: [58.2, 41.8] } },
+    C: { b: [[120, [29.8, 35.2, 35], 10823]], fw: { 0: [65, 35], 1: [57, 43], 2: [41.9, 58.1] } },
+    G: { b: [[120, [45.4, 54.6], 6956]], fw: { 0: [44.2, 22.6, 33.2], 1: [34.6, 28.3, 37.1] } },
+    H: { b: [[120, [15.1, 15.1, 35.2, 34.6], 14238]], fw: { 2: [56.1, 43.9], 3: [57, 43] } },
+    M: { b: [[120, [17.6, 37, 45.4], 119]], fw: { 2: [51.9, 48.1] } },
+    N: { b: [[120, [24.1, 37.3, 38.6], 83]] },
+    P: { b: [[120, [20.2, 19.8, 20.4, 19.7, 19.8], 22050]] },
+  },
+  '4-1': {
+    A: { b: [[120, [33.4, 25, 41.6], 1364]], fw: { 0: [59.6, 40.4], 1: [56.3, 43.7], 2: [74.6, 25.4] } },
+    C: { b: [[120, [41.8, 23.5, 34.7], 1396]], fw: { 0: [67.2, 32.8], 1: [59.5, 40.5], 2: [60.8, 39.2] } },
+    D: { b: [[120, [13.8, 20.8, 14.9, 15.3, 14.7, 20.5], 2498]] },
+    G: { b: [[120, [35.3, 30.8, 33.9], 1215]], fw: { 0: [52.9, 47.1], 1: [50.8, 49.2], 2: [57.3, 42.7] } },
+    H: { b: [[120, [30.2, 25, 23.7, 21.1], 1344]] },
+    J: { b: [[120, [15.7, 18.8, 21.4, 13.9, 15.1, 15.1], 2136]] },
+  },
+  '4-2': {
+    A: { b: [[120, [40.1, 25.1, 34.8], 31422]], fw: { 0: [62.3, 37.7], 1: [60.4, 39.6], 2: [57.5, 42.5] } },
+    B: { b: [[120, [34.5, 25.2, 40.4], 17316]], fw: { 0: [56.7, 43.3], 1: [59.9, 40.1], 2: [62.9, 37.1] } },
+    C: { b: [[120, [35.5, 34.9, 29.7], 36652]], fw: { 0: [43.2, 28.7, 28.1], 1: [28.4, 28.3, 43.4], 2: [33.1, 33.2, 33.7] } },
+    D: { b: [[120, [19.5, 25.6, 24.7, 30.1], 16679]] },
+    E: { b: [[120, [29.6, 41, 29.4], 4326]], fw: { 0: [49.6, 31.6, 18.8], 1: [49.6, 29.8, 20.6], 2: [40, 28.8, 31.2] } },
+    G: { b: [[120, [30, 35.5, 34.5], 20527]], fw: { 0: [50.7, 49.3], 1: [56.2, 43.8], 2: [57.2, 42.8] } },
+    H: { b: [[120, [40.4, 25.6, 34], 4482]], fw: { 0: [59.2, 40.8], 1: [60.5, 39.5], 2: [60.7, 39.3] } },
+    L: { b: [[120, [25.1, 39.9, 34.9], 41914]], fw: { 0: [60.2, 39.8], 1: [62.3, 37.7], 2: [57.3, 42.7] } },
+  },
+  '4-3': {
+    A: { b: [[120, [28.3, 34.9, 36.8], 307]], fw: { 0: [41.4, 58.6], 1: [61.7, 38.3], 2: [57.5, 42.5] } },
+    C: { b: [[120, [35.3, 35, 29.7], 2468]], fw: { 0: [53.9, 46.1], 1: [56.5, 43.5], 2: [48.7, 51.3] } },
+    D: { b: [[120, [40.2, 30, 29.8], 3663]], fw: { 0: [49, 51], 1: [46.5, 53.5], 2: [49.5, 50.5] } },
+    F: { b: [[120, [24.6, 25.9, 28.7, 20.8], 1377]] },
+    G: { b: [[120, [36.4, 24.8, 38.8], 250]], fw: { 0: [54.9, 45.1], 1: [53.2, 46.8], 2: [58.8, 41.2] } },
+    H: { b: [[120, [21.3, 19.3, 20.8, 19.4, 19.2], 4358]] },
+    I: { b: [[120, [22.6, 22.1, 26.7, 28.5], 389]] },
+    L: { b: [[120, [39.8, 27, 33.2], 352]], fw: { 0: [63.6, 36.4], 1: [65.3, 34.7], 2: [64.1, 35.9] } },
+    N: { b: [[120, [10.6, 19.4, 19.9, 10.9, 19.9, 19.3], 3620]] },
+  },
+  '7-1': {
+    B: { b: [[120, [36.8, 32.3, 30.8], 201]], fw: { 0: [60.8, 39.2], 1: [36.9, 63.1], 2: [54.8, 45.2] } },
+    C: { b: [[120, [29.4, 32.1, 38.5], 109]] },
+    D: { b: [[120, [29.9, 30.1, 25, 15], 291402]], fw: { 0: [50, 50], 1: [67.1, 32.9], 2: [59.9, 40.1] } },
+    F: { b: [[120, [40.1, 25.4, 13.9, 13.1, 7.5], 2346]], fw: { 0: [64, 36], 1: [62.5, 37.5], 2: [48.2, 51.8], 3: [50.2, 49.8] } },
+    G: { b: [[90, [33.7, 43.8, 22.5], 249], [120, [24.9, 35, 40.1], 289728]], fw: { 0: [59.8, 40.2], 1: [57.2, 42.8], 2: [62.3, 37.7] } },
+    H: { b: [[90, [23.2, 29.7, 21.3, 16.8, 9], 155], [100, [11.6, 19.1, 27.1, 26.2, 16], 424], [120, [10, 10.1, 25, 34.9, 20], 279517]], fw: { 0: [50.3, 49.7], 1: [50.2, 49.8], 2: [60.2, 39.8], 3: [57.1, 42.9] } },
+    K: { b: [[80, [48.8, 37.2, 14], 43], [100, [18.7, 49.6, 31.7], 454], [120, [20.1, 30, 49.9], 277898]] },
   },
 };
 /* KCB_LEG_END */
-function kcLeg(map, node) {
+// wiki = the map's wiki rules of the node (withLeg): a rule with a source (e.g. 7-1 B P3, 4-3 I P1) replaces the default
+// 「<area page>/<map> <node>マス（ships）」 head of that comp's text
+function kcLeg(map, node, wiki = []) {
   const d = KCB_LEG[map][node];
   // per-phase tables (ph) are written per KCB band; they are looked up by the band's maxHq (never by the post-merge position)
   const phAt = (tbl, maxHq) => tbl[d.b.findIndex((x) => x[0] === maxHq)];
@@ -368,7 +489,8 @@ function kcLeg(map, node) {
   const fw = d.fw || {};
   return kcBandRules(map, node, bands, (idx, c, range) => {
     const txt = bands.map((b, j) => `${lbl(j)} ${b.n === KC_N_WIKI ? 'wiki 等权（无 KCNav 样本）' : b.w[idx] > 0 ? `${b.w[idx]}%` : `0（0/${b.n}）`}`).join(' / ');
-    return `${SRC_2X}/${map} ${node}マス（${shipsName15(c.ships)}）；${KC_LEG} ${txt}${range ? `；出现范围 ${range}` : ''}${fw[idx] ? `；阵型 ${fw[idx].join('/')}` : ''}`;
+    const w = wiki.find((x) => x.idx === idx && x.source);
+    return `${w ? w.source : `${legSrc(map)}/${map} ${node}マス（${shipsName15(c.ships)}）`}；${KC_LEG} ${txt}${range ? `；出现范围 ${range}` : ''}${fw[idx] ? `；阵型 ${fw[idx].join('/')}` : ''}`;
   }).map((r) => {
     let out = fw[r.idx] ? { ...r, formationWeights: fw[r.idx].slice() } : r;
     // optional gauge phases (2-5 O): ph = { pre / final / post: [[% by comp idx] per band], n: { pre / final: [battles per band] } };
@@ -486,18 +608,25 @@ const with35 = (rules) => {
 // the map's wiki rules (formation fixes etc., applied first) + the KCNav band rules of every node in KCB_LEG[map]
 const withLeg = (map, rules = {}) => {
   const out = { ...rules };
-  for (const node of Object.keys(KCB_LEG[map] || {})) out[node] = [...(rules[node] || []), ...kcLeg(map, node)];
+  for (const node of Object.keys(KCB_LEG[map] || {})) out[node] = [...(rules[node] || []), ...kcLeg(map, node, rules[node])];
   return out;
 };
 
-const SRC_14 = 'https://wikiwiki.jp/kancolle/%E9%8E%AE%E5%AE%88%E5%BA%9C%E6%B5%B7%E5%9F%9F/1-4';
 const COMP_RULES_BY_MAP = {
-  // Wave 51 (audit20 F1): wikiwiki 1-4 Lマス「司令部Lv120の場合のボス編成各出現確率」パターン1~4 約20% / パターン5~6 約10%
-  // (map_nodes idx 0~5 = パターン1~6, same ships). KCNav agrees with no HQ effect (survey_wave38.json 1-4 L, HQ >= 95 n=37076:
-  // 20.2 / 20.2 / 19.4 / 20.2 / 10.2 / 9.8 %; HQ <= 60 n=758, max |z| 0.9) -> fixed weights at every HQ.
-  '1-4': {
-    L: [20, 20, 20, 20, 10, 10].map((weight, idx) => ({ idx, weight, source: `${SRC_14} Lマス パターン${idx + 1}（出現率 約${weight}%，司令部Lv120；KCNav 无 HQ 差异）` })),
-  },
+  // Wave 64: every battle node of 1-1 ~ 1-4, 3-3, 3-4, 4-1 ~ 4-3 (except 4-1 E: n < 50) and 7-1 draws the KCNav shares (KCB_LEG, see the
+  // Wave 64 note above KCB_LEG)
+  '1-1': withLeg('1-1'),
+  '1-2': withLeg('1-2'),
+  '1-3': withLeg('1-3'),
+  // Wave 51 (audit20 F1) had fixed 1-4 L to wikiwiki「司令部Lv120の場合のボス編成各出現確率」パターン1~4 約20% / パターン5~6 約10%
+  // (map_nodes idx 0~5 = パターン1~6). Wave 64: L draws the KCNav single band like every other 1-4 node -- it agrees with the wiki
+  // (20.2 / 20.2 / 19.4 / 20.2 / 10.2 / 9.9 %, n=38514; survey HQ <= 60 vs >= 95 max |z| 0.9).
+  '1-4': withLeg('1-4', {
+    // Wave 64: 1-4 H idx 1 / idx 2 = wikiwiki パターン2 (EXP 120) / パターン3「パターン2と同じ」(EXP 130; zh lists the same third row,
+    // 輪形, EXP 130; en lists two patterns): the same ships, equipment and formation, so KCNav cannot tell them apart -- its P2 + P3
+    // records (19089 of 31873 battles, 59.9 %) are split equally between idx 1 and idx 2 (29.9 % each; battle results are identical)
+    H: [1, 2].map((idx) => ({ idx, source: `${legSrc('1-4')}/1-4 Hマス パターン${idx + 1}（軽母ヌ級×2、重巡リ級、軽巡ヘ級、駆逐ロ級×2；wikiwiki パターン3「パターン2と同じ」（EXP 120 / 130），舰船、装备、阵型相同，KCNav 无法区分：P2 + P3 共 19089 场（59.9%），两者各半）` })),
+  }),
   '1-5': Object.fromEntries(['A', 'C', 'D', 'E', 'F', 'H', 'I', 'J'].map((node) => [node, kc15(node)])),
   '2-1': withLeg('2-1'),
   '2-2': withLeg('2-2'),
@@ -607,18 +736,24 @@ const COMP_RULES_BY_MAP = {
     ],
     M: M72('M', ''),
   },
-  '4-1': {
-    H: [0, 1, 2, 3].map((idx) => ({ idx, addFormations: [2] })),
-  },
-  '4-3': {
-    // Wave 19: wikiwiki 4-3 Iマス パターン1 (タ級fs、タ級elite、ヌ級elite、ホ級elite、ロ級後期型×2) = 複縦 (en agrees); zh scrape had 輪形.
-    I: [{ idx: 0, setFormations: [2] }],
-  },
-  '7-1': {
-    // Wave 19: wikiwiki/en 7-1 Bマス パターン3 = 軽母ヌ級fs、リ級fs×2、軽巡ホ級flagship (1554)、ロ級後期型×2 (複縦/輪形);
-    // zh scrape had 軽巡ヘ級flagship (1555).
-    B: [{ idx: 2, ships: [1560, 1527, 1527, 1554, 1576, 1576], source: 'https://wikiwiki.jp/kancolle/%E5%8D%97%E8%A5%BF%E6%B5%B7%E5%9F%9F/7-1 Bマス パターン3（軽巡ホ級flagship；zh 误作ヘ級flagship）' }],
-  },
+  '3-3': withLeg('3-3'),
+  '3-4': withLeg('3-4'),
+  // Wave 19 had added wikiwiki 複縦 to every 4-1 Hマス pattern (addFormations [2]; zh: 単縦 only). Wave 64: KCNav shows 単縦 only
+  // (1344 of 1344 battles, every pattern) -> the rule is gone, the zh 単縦 of map_nodes.json is kept (like 4-3 I P1)
+  '4-1': withLeg('4-1'),
+  '4-2': withLeg('4-2'),
+  '4-3': withLeg('4-3', {
+    // Wave 19 had set wikiwiki / en 複縦 on 4-3 Iマス パターン1 (タ級fs、タ級elite、ヌ級elite、ホ級elite、ロ級後期型×2; zh scrape: 輪形).
+    // Wave 64: KCNav (2026-06-01~11-30) records this pattern 88 times, always 輪形 (0 複縦) -> the zh 輪形 of map_nodes.json is kept
+    // (the setFormations [2] rule is gone), like 3-5 G P3's ships in Wave 38.
+    I: [{ idx: 0, source: `${legSrc('4-3')}/4-3 Iマス パターン1（戦艦タ級flagship、タ級elite、軽母ヌ級elite、軽巡ホ級elite、駆逐ロ級後期型×2；輪形 = zh，wikiwiki / en 写作複縦，KCNav 88 场全部为輪形）` }],
+  }),
+  '7-1': withLeg('7-1', {
+    // Wave 19 had changed 7-1 Bマス パターン3 to wikiwiki / en 軽巡ホ級flagship (1554) (軽母ヌ級fs、リ級fs×2、…、ロ級後期型×2; zh scrape:
+    // 軽巡ヘ級flagship 1555). Wave 64: KCNav (2026-06-01~11-30) records this pattern 62 times, always with ヘ級flagship 1555 (the
+    // 1554 variant never) -> the zh ships of map_nodes.json are kept (the ships rule is gone), like 3-5 G P3 in Wave 38.
+    B: [{ idx: 2, source: `${legSrc('7-1')}/7-1 Bマス パターン3（軽母ヌ級flagship、重巡リ級flagship×2、軽巡ヘ級flagship、駆逐ロ級後期型×2；ヘ級flagship = zh，wikiwiki / en 写作ホ級flagship 1554，KCNav 62 场全部为ヘ級flagship 1555）` }],
+  }),
 };
 
 function cloneMapNodes(baseMapId, overrides = {}, ruleMapId = baseMapId) {
@@ -848,7 +983,9 @@ const MAPS = {
       L: { type: 'aerial_battle' },
       B: { type: 'battle', beforeGoal: true },
       H: { type: 'empty' },
-      N: { type: 'empty', isGoal: true },
+      // Wave 62: the goal N is a resource node (ww 1-6「N：ゴール地点 … 燃料、弾薬、鋼材、ボーキの中からいずれかを入手」); the sortie loop
+      // adds its gauge-phase reward (RESOURCE_NODE_GAINS['1-6'].N.byPhase) and then ends at isGoal as before
+      N: { type: 'resource', isGoal: true },
     }),
     route(cur, fleet, hq, calcLoS) {
       const c = fleetCounts(fleet);
@@ -1072,6 +1209,10 @@ const MAPS = {
           // zh.kcwiki-only rule kept (wikiwiki/en silent, not contradicted beyond the generic G-biased fallback):
           //   補給1+重巡級1+軽巡1+駆逐3 -> G (quest fleet). The zh-only「(DD+DE)===3 -> 60% G」rule is dropped: under the
           //   wikiwiki structure DD+DE>=3 always reaches the same G-biased fallback (60% G), so it is subsumed.
+          // Wave 62: the light-fleet G rule below is zh.kcwiki's「CL+CT=1 且 DD+DE>=4 且 DD+DE+CL+CT+CA+CAV=6 去G」, NOT wikiwiki's
+          //   「(軽巡+練巡)1 かつ 駆逐4 に加えて (重巡級+駆逐+海防?)1隻」 / en「CL = 1, DD ≥ 4, 6 ships」(駆逐 only): 海防 counts.
+          //   KCNav (tsunkit.net edges 3 B->C / 7 B->G, 2020-07-01~2026-12-06, exact comps): CL+3DD+2DE 9/9, CL+2DD+3DE 33/33,
+          //   CL+DD+4DE 3/3, CL+5DE 4/4 -> G 49/49, where the 駆逐-only reading gives the ~60% G random (0.6^49 ~ 1e-11).
           if (c.AO === 1 && c.CAAll === 1 && c.CL + c.CT === 1 && c.DD + c.DE === 3) return 'G';
           if (c.DD === 6) return 'G';
           if (c.CL + c.CT === 1 && c.DD + c.DE >= 4 && c.DD + c.DE + c.CL + c.CT + c.CAAll === 6) return 'G';
@@ -1169,6 +1310,18 @@ const MAPS = {
           // the SS random applies ONLY with 空母系 or 水母>=2 (and 戦艦級<=3); every other SS fleet continues down the list
           // (e.g. SS+CL+4DD -> B via「軽巡1隻以上 かつ (駆逐+海防)3隻以上でB」). Previously any SS -> B/C 50%.
           if (c.SSAll >= 1 && c.BBAll <= 3 && (c.CVAll >= 1 || c.AV >= 2)) return prob(0.5, 'B', 'C');
+          // Wave 62: from here on these are zh.kcwiki's DD+DE tiers (incl. its「舰队船数<=2 去C？」), deliberately NOT wikiwiki's
+          // (2020/06/11) tail「戦艦級を含むとC / (軽巡+雷巡)1 かつ 航巡2以上でC / (軽巡+雷巡)1 かつ 航巡1以上 かつ (重巡級+軽巡+雷巡)5以上でC /
+          // 6隻編成でB寄り(80%?) / それ以外はかなりC寄り?」. KCNav (tsunkit.net edges 2 START->B / 3 START->C, 2020-07-01~2026-12-06,
+          // maxDrums=1 so the drum rule cannot fire; B / n, code vs ww):
+          //   CL+2CAV+CA+2DD 6/7 (80% vs 0%) · CL+CAV+3CA+DD 8/12 (80% vs 0%) · CL+3CAV+2DD 4/4 (80% vs 0%) ·
+          //   2CAV+4CA 18/157 = 11.5% (15% vs 80%; 2025-01~2026-12 alone 2/38) · CL+5CA 0/32 (C vs 80%) · 3CAV+3CA 0/8 (15% vs 80%) ·
+          //   2CAV+3CA+DD 0/3 (C vs 80%) · 4CA+CLT+CL 0/5 (C vs 80%) · 4- / 5-ship fleets with CL / DD that ww sends「かなりC」: 16/17 B.
+          //   Shared 80% tier: CA+2CLT+2CL+DD 2842/3557 = 79.9%, 3CA+CL+2DD 98/122. Log-likelihood over 222 comps: zh -2567, ww -2926
+          //   (ww's「かなりC」taken as 15% B). Untested: CLT+2CAV+3DD (0 records); 2-ship fleets with >= 2 drums (0 records; ww would
+          //   send them to B, the「船数<=2」rule to C). The only 2-ship records are SS-only (SS+SS 2/9 B, SSV+SS 1/2 B): weak evidence
+          //   that「船数<=2 → C」is not absolute, kept (zh marks it「？」). Open: CA系>=4 with DD+DE 1~2 measured 100% B
+          //   (4CA+2DD 45/45, CAV+3CA+2DD 25/25, 4CA+CL+DD 24/24) against 80% here and on ww -- not changed (cause unknown).
           if (c.n <= 2 || c.CVAll >= 1 || c.AV >= 2) return 'C';
           if (c.drumShips >= 2 || c.DD + c.DE >= 4 || (c.CL >= 1 && c.DD + c.DE >= 3)) return 'B';
           if (c.BBAll >= 1) return 'C';
@@ -1248,16 +1401,24 @@ const MAPS = {
         case 'C':
           // wikiwiki 3-1 C (2020/04/13), top-down first match:
           // 1. (DD+DE)<=1 -> D
-          // 2. (BBV+CL+AV+AO)>=3: (BB+CV)>=3 -> B/D random, else B/F random (single roll, excl. AS)
-          // 3. (AV+AO)>=1 && (DD+DE)>=3 -> B/F random
+          // 2. (BBV+CL+AV+AO+AS)>=3: (BB+CV)>=3 -> B/D random, else B/F random (single roll)
+          // 3. (AV+AO+AS)>=1 && (DD+DE)>=3 -> B/F random
           // 4. SS>=3 -> D/F random
           // 5. (BB+CV)>=3 -> D
           // 6. else F
+          // Wave 62: 潜水母艦 (AS) counts in rules 2 and 3. ww's sums omit it, but zh.kcwiki 3-1 C「BBV+AV+AO+AS+CL>=3：50%去B /
+          // AV+AO+AS=0 去F / DD+DE=2 去F / 其余50%去B」 and en「BBV+CL+AS ≥ 3 (50%)」 count it, and so does KCNav (tsunkit.net edges
+          // 2 C->B / 4 C->D / 6 C->F, 2020-07-01~2026-12-06; exact comps + "AS 5XX" / "AS CL 4XX" / "AS BBV 4XX"): >= 22 B records on
+          // ~15 AS comps the AS-free rule sends to F 100% — rule 3: AS+2CVL+3DD B 4/8, AS+CA+CL+3DD 2/4, AS+CVL+CAV+3DD 2/2,
+          // AS+2CVB+3DD 2/2, AS+CV+CVL+DD+2DE 2/2, AS+BB+CL+2DD+DE 1/3 (all rule-3-only AS comps: B 13 / F 13); rule 2 (DD+DE=2):
+          // AS+BBV+CA+CL+2DD 1/2 (ww comment 2026-03-01: 5 of 6 to B; with FBB instead of BBV it went east), AS+AV+CL+2DD+SS,
+          // AS+AV+CA+CL+2DD, AS+AV+CVL+CL+2DD, AS+BBV+CVL+CL+2DD, 2AS+CV+CL+2DD 1/1 each (against: AS+CA+2CL+2DD 0/2).
+          // The code had dropped AS in the claudereview P1-3 fix (ww text only, no data).
           if (c.DD + c.DE <= 1) return 'D';
-          if (c.BBV + c.AV + c.AO + c.CL >= 3) {
+          if (c.BBV + c.AV + c.AO + c.AS + c.CL >= 3) {
             return c.BBAll + c.CVAll >= 3 ? prob(0.5, 'B', 'D') : prob(0.5, 'B', 'F');
           }
-          if (c.AV + c.AO >= 1 && c.DD + c.DE >= 3) return prob(0.5, 'B', 'F');
+          if (c.AV + c.AO + c.AS >= 1 && c.DD + c.DE >= 3) return prob(0.5, 'B', 'F');
           if (c.SSAll >= 3) return prob(0.5, 'D', 'F');
           if (c.BBAll + c.CVAll >= 3) return 'D';
           return 'F';
@@ -1530,7 +1691,17 @@ const MAPS = {
       const c = fleetCounts(fleet);
       switch (cur) {
         case 'START': {
-          const pA = [0.0996, 0.172, 0.5772, 0.7169, 0.8606, 0.9144, 0.9114][Math.min(6, c.DD + c.DE)];
+          // Wave 62: DD+DE = 2 / 3 depend on the carrier count (wikiwiki 4-2「(駆逐+海防)、空母の数と分岐先」 table, footnote *6 = KCNav:
+          // 2隻 正規空母2以上 約55% / 空母系2以上 約60% / 空母系1 約65% / 空母系0 70~75%; 3隻 空母系2以上 70~75% / 1以下 75~80%), replacing
+          // the zh.kcwiki single values 57.72% / 71.69%. KCNav (tsunkit.net edges 1 START->A / 2 START->B, 2025-06-01~2026-12-06):
+          // DD+DE=2: CV系0 2360/3185 = 74.1%, CV系1 5284/8402 = 62.9%, CVBig>=2 36686/65594 = 55.9%, CV系>=2 & CVBig<=1 37583/62195 =
+          // 60.4%; DD+DE=3: CV系<=1 4804/6294 = 76.3%, CV系>=2 49040/67998 = 72.1%; DD+DE=4 87.0% (n=4958, zh 86.06% kept).
+          // DD+DE = 0 / 1 / 4 / 5 / 6 keep the zh.kcwiki table. Still one prob() draw (RNG order unchanged).
+          const dd = c.DD + c.DE;
+          let pA;
+          if (dd === 2) pA = c.CVBig >= 2 ? 0.56 : c.CVAll >= 2 ? 0.60 : c.CVAll === 1 ? 0.63 : 0.74;
+          else if (dd === 3) pA = c.CVAll >= 2 ? 0.72 : 0.76;
+          else pA = [0.0996, 0.172, null, null, 0.8606, 0.9144, 0.9114][Math.min(6, dd)];
           return prob(pA, 'A', 'B');
         }
         case 'B': return 'D';
@@ -1730,9 +1901,12 @@ const MAPS = {
   '7-2-1': {
     id: '7-2-1', name: '7-2-1 塔威塔威泊地冲 (P1)', targetAirAS: 0, targetAirASPlus: 0, losCn: 4, losReq: 47,
     // P1: A -> B -> C (NOT a dead end!); D is a dead end (H~M unlocked only in P2!)
+    // Wave 62: M (7-2's gauge-2 boss) is a plain terminal battle here, so every map has exactly one boss (G; checked at load
+    // below). H~M are unreachable in gauge 1 (lint whitelist); I / J / K are flagged dead ends like H / L (no gauge-1 route).
     nodes: cloneMapNodes('7-2', {
       D: { isDeadEnd: true }, F: { isDeadEnd: true }, G: { type: 'boss' },
-      H: { isDeadEnd: true }, L: { isDeadEnd: true },
+      H: { isDeadEnd: true }, I: { isDeadEnd: true }, J: { isDeadEnd: true }, K: { isDeadEnd: true }, L: { isDeadEnd: true },
+      M: { type: 'battle', isDeadEnd: true },
     }, '7-2-1'),
     route(cur, fleet, hq, calcLoS) {
       const c = fleetCounts(fleet);
@@ -1814,11 +1988,14 @@ const MAPS = {
 // baseMapId = RAW_MAP_NODES / MAELSTROM_TABLE / poi map key; isEO = extra-operation map; hasPhases = enemy pools depend on
 // the gauge phase (pre / final / post: the optimizer's phase warning); minFleetSize = smallest fleet the global optimizer
 // enumerates (1-1 / 1-2 route by fleet size down to 3 ships). gauge = { kills, clearRank } (optional, informational).
+// Wave 62: 1-5 hasPhases false (Wave 38: KCNav shows no gauge-phase dependence, its pools carry no phases -> the optimizer's
+// phase notice was misleading); 1-6 keeps it because the gauge phase sets the goal N's resource reward (RESOURCE_NODE_GAINS
+// byPhase) although its enemy pools do not depend on it -> phaseOnlyGains: the notice says so.
 const LEGACY_MAP_META = {
   '1-1': { minFleetSize: 3 },
   '1-2': { minFleetSize: 3 },
-  '1-5': { isEO: true, hasPhases: true },
-  '1-6': { isEO: true, hasPhases: true },
+  '1-5': { isEO: true },
+  '1-6': { isEO: true, hasPhases: true, phaseOnlyGains: true },
   // Wave 51: the boss pool O depends on the gauge phase (KCB_LEG['2-5'].O.ph: final form = P5 / P6 only) -> phase notice
   '2-5': { isEO: true, hasPhases: true },
   '3-5': { isEO: true, hasPhases: true },
@@ -1830,7 +2007,15 @@ for (const [id, m] of Object.entries(MAPS)) {
   m.baseMapId = meta.baseMapId || id;
   m.isEO = !!meta.isEO;
   m.hasPhases = !!meta.hasPhases;
+  if (meta.phaseOnlyGains) m.phaseOnlyGains = true;
   if (meta.minFleetSize != null) m.minFleetSize = meta.minFleetSize;
+  // Wave 62: the module loader's「exactly one boss node」check, now for the legacy maps too (a goal map such as 1-6 has none
+  // and needs an isGoal node instead). 7-2-1 used to keep 7-2's gauge-2 boss M typed 'boss' (two bosses G / M).
+  const bossCount = Object.values(m.nodes).filter((n) => n && n.type === 'boss').length;
+  const hasGoal = Object.values(m.nodes).some((n) => n && n.isGoal);
+  if (!(bossCount === 1 || (bossCount === 0 && hasGoal))) {
+    throw new Error(`maps.js: legacy map ${id} must have exactly one boss node (or none and a goal node), has ${bossCount}`);
+  }
 }
 
 // ---- Phase D (§4.1): map modules src/data/maps_phaseD/<baseMapId>.js ----------------------------------------------------
@@ -2176,6 +2361,31 @@ function mergeTable(target, key, add, what, src) {
   }
 }
 
+// Wave 61: map gauge field. Kill gauge { kills, clearRank } (unchanged meaning) or transport gauge { tp, tpNode } (5-6 P1:
+// { tp: 280, tpNode: 'E' }): tp = TP at the start of the gauge (integer 1..9999), tpNode = the landing (揚陸) node where the TP of
+// the fleet is counted (optional: absent = counted on arrival at the boss node). kills and tp are mutually exclusive.
+const GAUGE_KEYS = ['kills', 'clearRank', 'tp', 'tpNode'];
+function validateGauge(g, nodes, where) {
+  if (g == null) return;
+  if (typeof g !== 'object' || Array.isArray(g)) throw new Error(`${where} must be an object { kills, clearRank } or { tp, tpNode }`);
+  const extra = Object.keys(g).filter((k) => !GAUGE_KEYS.includes(k));
+  if (extra.length) throw new Error(`${where}: unknown field(s) ${extra.join(', ')}`);
+  const hasK = g.kills != null;
+  const hasT = g.tp != null;
+  if (hasK === hasT) throw new Error(`${where}: needs exactly one of kills (kill gauge) / tp (transport gauge)`);
+  if (hasK) {
+    if (!(Number.isInteger(g.kills) && g.kills >= 1)) throw new Error(`${where}.kills must be an integer >= 1`);
+    if (g.clearRank != null && !['S', 'A', 'B'].includes(g.clearRank)) throw new Error(`${where}.clearRank must be S / A / B or null`);
+    if (g.tpNode != null) throw new Error(`${where}.tpNode is only used by a transport gauge (tp)`);
+    return;
+  }
+  if (!(Number.isInteger(g.tp) && g.tp >= 1 && g.tp <= 9999)) throw new Error(`${where}.tp must be an integer 1..9999`);
+  if (g.clearRank != null) throw new Error(`${where}.clearRank is not used by a transport gauge`);
+  if (g.tpNode != null && (typeof g.tpNode !== 'string' || !nodes || !nodes[g.tpNode] || g.tpNode === 'START')) {
+    throw new Error(`${where}.tpNode: unknown node ${JSON.stringify(g.tpNode)}`);
+  }
+}
+
 function registerMapModule(mod, src = 'map module') {
   if (!mod || typeof mod !== 'object') throw new Error(`${src}: module must export an object`);
   const base = mod.baseMapId;
@@ -2220,6 +2430,7 @@ function registerMapModule(mod, src = 'map module') {
       ...(gains ? { resourceGains: gains } : {}),
     };
     if (m.minFleetSize != null && !(Number.isInteger(m.minFleetSize) && m.minFleetSize >= 1 && m.minFleetSize <= 6)) throw new Error(`${src}: ${id}.minFleetSize must be an integer 1..6`);
+    validateGauge(m.gauge, nodes, `${src}: ${id}.gauge`); // Wave 61 (kill or transport gauge)
     if (m.choices != null) {
       if (typeof m.choices !== 'object') throw new Error(`${src}: ${id}.choices must be an object`);
       for (const [node, c] of Object.entries(m.choices)) {
@@ -2290,6 +2501,7 @@ module.exports = {
   EXTRA_COMPS_BY_MAP,
   // comp-field validation used by registerMapModule (exported for the lint's negative cases)
   validateCompExtras,
+  validateGauge, // Wave 61 (lint / tests)
   // Phase L (design_lbas §4.2): LBAS / fleet-limit validation (lint negative cases) and per-run map warnings
   validateLbasDef,
   validateFleetLimits,

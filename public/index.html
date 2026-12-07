@@ -201,6 +201,8 @@
             <option value="kills">指定舰种击沉数 (周常)</option>
             <option value="costPerNodeS">每次指定节点胜资源成本最低 (低耗渔点/任务)</option>
             <option value="costPerKill">每艘指定舰种击沉资源成本最低 (低耗周常)</option>
+            <option value="tp">运输条期望出击次数最少 (运输血条海域)</option>
+            <option value="costPerTpClear">运输条清空期望综合成本最低 (运输血条海域，低耗)</option>
           </select>
         </div>
         <!-- Wave 28 (Phase C): nodeS / kills targets -->
@@ -224,6 +226,10 @@
         <div class="field" id="optMinRateWrap" style="min-width:110px;display:none;" title="低于该速率时先提高目标计数（相当于 costPerS 的最低S胜）">
           <label>最低目标速率 (/出击)</label>
           <input id="optMinRate" type="number" value="0.1" min="0" max="100" step="0.05" />
+        </div>
+        <div class="field" id="optMaxSortiesWrap" style="min-width:110px;display:none;" title="清空运输血条的期望出击次数上限（可留空）；超过上限的方案视为不可行（相当于 costPerS 的最低S胜）">
+          <label>期望清空出击上限 (次)</label>
+          <input id="optMaxSorties" type="number" min="1" max="1000" step="1" placeholder="不限" />
         </div>
         <div class="field">
           <label>旗舰舰种限制 (可选)</label>
@@ -309,6 +315,10 @@
           <label>剩余击沉数</label>
           <input id="optGaugeLeft" type="number" min="1" step="1" placeholder="不指定" oninput="onGaugeLeftInput('opt')" />
         </div>
+        <div class="field" style="min-width:95px" title="剩余运输量 TP（运输血条海域，如 5-6 第一段 280）：只决定期望清空出击次数 / 清空成本的起点，不改变敌编成；留空 = 整条">
+          <label>剩余TP</label>
+          <input id="optTpLeft" type="number" min="1" step="1" placeholder="不指定" />
+        </div>
         <div class="field" style="min-width:85px">
           <label>桶权重(资材)</label>
           <input id="optBucketCost" type="number" min="0" max="10000" step="10" value="300" />
@@ -345,6 +355,16 @@
         <label class="check opt-bucket-legacy" style="display:none" title="旧规则：正规空母/轻空母中破无法放飞机，总是计桶（装甲空母不适用）；仅在 N &gt; 0 时有效"><input type="checkbox" id="optBucketCv" /> 空母中破必桶</label>
         <label class="check" title="寻优后用同一种子把 TOP3 按另一士气(49↔85)复跑，显示刷闪收益（不能与「按港区当前快照」士气同用）"><input type="checkbox" id="optCompareSparkle" /> 刷闪对照(TOP3)</label>
         <label class="check" title="仅全局模式：在第4阶段候选中找 S 率不低于 #1 −5pp 且每S综合成本最低的方案"><input type="checkbox" id="optPareto" /> 省资备选(仅全局)</label>
+        <label class="check" title="仅全局模式且目标为 Boss A胜：每一步微调被接受时，配对 S 胜差的单侧 95% 下界须 ≥ -2pp（模板模式忽略；其他目标报错）"><input type="checkbox" id="optSGuard" /> S胜非劣约束(仅全局·A胜)</label>
+        <div class="field" style="min-width:100px" title="「推送到 POI」/「+ 追加方案」时方案对应的舰队（POI 一键筛选按该舰队比对编成）">
+          <label>推送到舰队</label>
+          <select id="optPushFleet">
+            <option value="1" selected>第1舰队</option>
+            <option value="2">第2舰队</option>
+            <option value="3">第3舰队</option>
+            <option value="4">第4舰队</option>
+          </select>
+        </div>
         <div id="optAutoRWPreview" style="width:100%;font-size:11.5px;color:var(--muted, #94a3b8);display:none;"></div>
         <div class="field" style="min-width:110px">
           <label>士气设定</label>
@@ -471,6 +491,10 @@
           <label>剩余击沉数</label>
           <input id="simGaugeLeft" type="number" min="1" step="1" placeholder="不指定" oninput="onGaugeLeftInput('sim')" />
         </div>
+        <div class="field" style="min-width:95px" title="剩余运输量 TP（运输血条海域，如 5-6 第一段 280）：只决定期望清空出击次数 / 清空成本的起点，不改变敌编成；留空 = 整条">
+          <label>剩余TP</label>
+          <input id="simTpLeft" type="number" min="1" step="1" placeholder="不指定" />
+        </div>
         <div class="field" style="min-width:85px">
           <label>桶权重(资材)</label>
           <input id="simBucketCost" type="number" min="0" max="10000" step="10" value="300" />
@@ -513,6 +537,10 @@
         <label class="check"><input type="checkbox" id="simAssumeHqSub" /> 1-5 J 按HQ≥80筛ソfs</label>
         <label class="check" title="纯潜艇 Boss（如 1-5 J / 7-1）按单舰队规则自动跳过夜战"><input type="checkbox" id="simNight" checked /> Boss进夜战(纯潜艇自动跳过)</label>
         <label class="check"><input type="checkbox" id="simFullHp" checked /> 满血出击</label>
+        <div class="field" style="min-width:95px" title="潜水艦補給物資库存（0~99）：&gt;0 时潜水母舰旗舰 + 潜艇编成可发动潜水艦隊攻撃，每发动一战消耗 1 个；留空 = 0（不发动）">
+          <label>潜水艦補給物資</label>
+          <input id="simSubSupplies" type="number" min="0" max="99" step="1" placeholder="0" />
+        </div>
         <div class="field" style="min-width:150px" title="只纳入该时间(含)之前的 poi 出击记录计算经验编成权重，用于复现以前的结果；留空 = 实时(全部记录)。时间按 UTC 解释：2026-11-20 = 该日 23:59:59.999 UTC，2026-11-20T12:00 = 12:00 UTC；也可写带时区的 ISO（如 2026-11-20T21:00+09:00）或毫秒时间戳（≥1e11）">
           <label>经验编成截止(可选)</label>
           <input id="simCompAsOf" type="text" placeholder="实时 / 2026-11-20 (UTC)" />
@@ -534,6 +562,13 @@
         <label class="check" title="一键配装时保留港区补强增设栏现有装备；默认已开的补强增设与主格一起分配"><input type="checkbox" id="simKeepEx" /> 保留现有补强增设</label>
         <button class="btn-sec" onclick="optimizeCustomFleet()" title="把当前自定义配队作为固定阵容，切到寻优页，只寻优配装/格位/站位/阵型">固定此阵容去寻优</button>
         <label class="check" style="font-size:12px;"><input type="checkbox" id="customLockOrder" /> 锁定站位</label>
+        <label class="check" style="font-size:12px;" title="推送方案对应的舰队（POI 一键筛选按该舰队比对编成）">推送到
+          <select id="simPushFleet" style="margin-left:4px;">
+            <option value="1" selected>第1舰队</option>
+            <option value="2">第2舰队</option>
+            <option value="3">第3舰队</option>
+            <option value="4">第4舰队</option>
+          </select></label>
         <button class="btn-sec" onclick="pushCustomToPoi(this, false)" title="将当前自定义阵容与装备写入 poi/brainoff/plan.json，替换当前方案">推送到 POI</button>
         <button class="btn-sec" onclick="pushCustomToPoi(this, true)" title="将当前自定义阵容追加到 POI 方案集，可多套切换">+ 追加方案</button>
       </div>
@@ -846,6 +881,35 @@ function updateGaugeLeftInput(prefix) {
   inp.max = kills ? String(kills) : '';
   inp.placeholder = kills ? `1~${kills}` : '未建模血条';
   if (!kills || (inp.value !== '' && Number(inp.value) > kills)) inp.value = '';
+  updateTpLeftInput(prefix); // (Wave 61)
+}
+// Wave 61: 剩余TP (tpLeft) input + the tp objective option: enabled only on maps with a transport gauge (/api/maps gauge.tp)
+function updateTpLeftInput(prefix) {
+  const m = MAPS_BY_ID[document.getElementById(prefix + 'Map').value];
+  const tp = m && m.gauge && Number.isInteger(m.gauge.tp) ? m.gauge.tp : 0;
+  const inp = document.getElementById(prefix + 'TpLeft');
+  if (inp) {
+    inp.disabled = !tp;
+    inp.max = tp ? String(tp) : '';
+    inp.placeholder = tp ? `1~${tp}` : '非运输血条';
+    if (!tp || (inp.value !== '' && Number(inp.value) > tp)) inp.value = '';
+  }
+  if (prefix === 'opt') {
+    // transport objectives only on transport maps; the kill-rate objective never there (Wave 61b: no kill gauge to deplete)
+    const sel = document.getElementById('optObj');
+    for (const o of sel ? [...sel.options] : []) {
+      if (o.value === 'tp' || o.value === 'costPerTpClear') o.disabled = !tp;
+      if (o.value === 'bossFlagKill') o.disabled = !!tp;
+    }
+    if (sel && ((!tp && (sel.value === 'tp' || sel.value === 'costPerTpClear')) || (tp && sel.value === 'bossFlagKill'))) { sel.value = 'bossS'; onOptObjChange(); }
+  }
+}
+// request field: { tpLeft } when the input holds a value (the server validates it), {} otherwise
+function tpLeftField(prefix) {
+  const inp = document.getElementById(prefix + 'TpLeft');
+  if (!inp || inp.disabled || inp.value === '') return {};
+  const v = Number(inp.value);
+  return { tpLeft: Number.isFinite(v) ? v : inp.value };
 }
 function onGaugeLeftInput(prefix) {
   const inp = document.getElementById(prefix + 'GaugeLeft');
@@ -1115,12 +1179,13 @@ function costRuleStatus(data) {
   return rule + (data.costHint ? ` · ⚠️ ${data.costHint}` : '');
 }
 // --compare-sparkle block of one TOP entry
-function sparkleHtml(sc) {
+// (Wave 61b: noKill = transport map -> no kill-rate part)
+function sparkleHtml(sc, noKill = false) {
   if (!sc) return '';
   const sg = (x) => ((x ?? 0) >= 0 ? '+' : '');
   const r = (o, label) => (o ? `${label} ${esc(o.low)}%→${esc(o.high)}% (${sg(o.deltaPct)}${esc(o.deltaPct)}pp${o.ci95Pct != null ? ' ±' + esc(o.ci95Pct) : ''})` : '');
   const toC = sc.optimizedCond === sc.condLow ? sc.condHigh : sc.condLow;
-  const parts = [r(sc.bossS, 'Boss S'), r(sc.bossFlagKill, '斩杀'), r(sc.retreat, '劝退'),
+  const parts = [r(sc.bossS, 'Boss S'), noKill ? '' : r(sc.bossFlagKill, '斩杀'), r(sc.retreat, '劝退'),
     sc.buckets ? `场均桶 ${esc(sc.buckets.low)}→${esc(sc.buckets.high)} (${sg(sc.buckets.delta)}${esc(sc.buckets.delta)})` : '',
     sc.costPerBossS ? `每S综合 ${esc(sc.costPerBossS.low ?? '-')}→${esc(sc.costPerBossS.high ?? '-')}` : '',
     // Wave 31: target count + cost per target unit (only with metric targets)
@@ -1147,7 +1212,7 @@ function targetKpiHtml(res) {
   return `<div class="kpi-row">${cards.join('')}</div>`;
 }
 // Wave 31 (C2b): composite cost per target unit (engine targetMetrics.<x>.costPer / costPerCI95)
-const COST_PER_LABEL = { costPerNodeS: '每次目标胜', costPerKill: '每艘目标击沉', nodeS: '每次目标胜', kills: '每艘目标击沉' };
+const COST_PER_LABEL = { costPerNodeS: '每次目标胜', costPerKill: '每艘目标击沉', nodeS: '每次目标胜', kills: '每艘目标击沉', costPerTpClear: '清空期望' };
 const isCostCountObj = (o) => o === 'costPerNodeS' || o === 'costPerKill';
 const fmtCp = (x) => (x == null || !Number.isFinite(x) ? '-' : (Math.abs(x) >= 1000 ? String(Math.round(x)) : x.toFixed(1)));
 function costPerSub(x, label) {
@@ -1177,6 +1242,7 @@ function onOptObjChange() {
   const v = document.getElementById('optObj').value;
   document.getElementById('optMinSWrap').style.display = v === 'costPerS' ? 'flex' : 'none';
   document.getElementById('optMinRateWrap').style.display = isCostCountObj(v) ? 'flex' : 'none';
+  document.getElementById('optMaxSortiesWrap').style.display = v === 'costPerTpClear' ? 'flex' : 'none'; // (Wave 61b)
   document.getElementById('optTargetNodesWrap').style.display = v === 'nodeS' || v === 'costPerNodeS' ? 'flex' : 'none';
   document.getElementById('optTargetStypeWrap').style.display = v === 'kills' || v === 'costPerKill' ? 'flex' : 'none';
   updateBattleNodesHint();
@@ -1220,6 +1286,23 @@ function effFormHtml(res) {
   return t ? `<div style="margin-top:6px;font-size:12px;color:var(--muted);">阵形: ${esc(t)}</div>` : '';
 }
 
+// Wave 61: transport gauge row (result key `transport`, maps with gauge.tp only)
+function transportHtml(res) {
+  const t = res && res.transport;
+  if (!t) return '';
+  const dr = t.deliverRates || {};
+  const load = t.load ? `揚陆时TP S=<b>${esc(t.load.s)}</b>/A=${esc(t.load.a)}${t.load.min !== t.load.max ? `（${esc(t.load.min)}~${esc(t.load.max)}）` : ''}` : '揚陆时TP -';
+  let clear = '';
+  if (t.notice) clear = `<div style="font-size:12px;color:var(--amber);">⚠️ ${esc(t.notice)}</div>`;
+  else if (t.expectedSorties != null) {
+    const cw = t.clearWithin || {};
+    const ks = Object.keys(cw).map(Number).filter((k) => cw[k] > 0 && cw[k] < 100).slice(0, 4);
+    const ci = Array.isArray(t.expectedSortiesCI95) ? ` [${esc(t.expectedSortiesCI95[0])}–${esc(t.expectedSortiesCI95[1])}]` : '';
+    const nxt = (t.nextBreakpoints || []).slice(0, 2).map((b) => `TP≥${esc(b.tp)}(${esc(b.runs)})`).join(' / ');
+    clear = `<div style="font-size:12px;">清空期望 <b>${esc(t.expectedSorties)}</b> 次出击${ci}${ks.length ? ' · ' + ks.map((k) => `≤${k}次 ${esc(cw[k])}%`).join(' · ') : ''} · 清空期望综合成本 <b>${esc(t.costToClear)}</b> (桶 ${esc(t.bucketsToClear)})${t.rung ? ` · 当前档 ${esc(t.rung.runs)}(≥${esc(t.rung.tp)})` : ''}${nxt ? ` · 下一档 ${nxt}` : ''}</div>`;
+  }
+  return `<div style="margin-top:6px;font-size:12px;">🚚 运输 (TP ${esc(t.gauge)}${t.tpLeft !== t.gauge ? `，剩余 ${esc(t.tpLeft)}` : ''}，揚陆点 ${esc(t.tpNode)}): ${load} · 到达揚陆点 ${esc(t.landRate)}% · 场均运输 <b>${esc(t.avgTp)}</b> TP · S运输 ${esc(dr.S)}% / A运输 ${esc(dr.A)}% / 未运输 ${esc(dr.none)}%</div>${clear}`;
+}
 function renderResultBlock(res, titleHtml, extraHtml = '', plan = null) {
   const r = res.rates;
   const ci = res.ci95 || {};
@@ -1274,10 +1357,10 @@ function renderResultBlock(res, titleHtml, extraHtml = '', plan = null) {
         <div class="kpi"><div class="k">Boss 到达率</div><div class="v v-blue">${r.bossReach}%</div><div class="sub">95% CI ${fmtCi('bossReach')} · 劝退 ${r.retreat}% / 沟 ${r.offRoute}%</div></div>
         <div class="kpi"><div class="k">Boss S 胜率</div><div class="v v-green">${fmtRate(r.bossS)}</div><div class="sub">95% CI ${fmtCi('bossS')} · 进Boss后S: ${fmtRate(r.bossSGivenReach)}</div></div>
         <div class="kpi"><div class="k">Boss A 胜+</div><div class="v v-blue">${fmtRate(r.bossA)}</div><div class="sub">95% CI ${fmtCi('bossA')} · B胜+: ${fmtRate(r.bossB)}</div></div>
-        <div class="kpi"><div class="k">Boss 旗舰斩杀</div><div class="v v-amber">${fmtRate(r.bossFlagKill)}</div><div class="sub">95% CI ${fmtCi('bossFlagKill')} · EO削血/斩杀</div></div>
+        ${res.transport ? '' : `<div class="kpi"><div class="k">Boss 旗舰斩杀</div><div class="v v-amber">${fmtRate(r.bossFlagKill)}</div><div class="sub">95% CI ${fmtCi('bossFlagKill')} · EO削血/斩杀</div></div>`}<!-- (Wave 61b: no kill rate on transport-gauge maps) -->
         <div class="kpi"><div class="k">场均桶耗 / 综合成本</div><div class="v">${cost.buckets} 🪣</div><div class="sub">油${cost.fuel ?? '-'} 弹${cost.ammo ?? '-'} 钢${cost.steel ?? '-'} 铝${cost.bauxite} · 每S综合 ${cost.costPerBossS ?? '-'}${costCiText}${gainText} (${bucketRuleText(cw)}${esc(cwRw)})${bbText}</div></div>
       </div>
-      ${res.routeChoices && Object.keys(res.routeChoices).length ? `<div style="margin-top:6px;font-size:12px;">🧭 能動分岐(选路): <b>${esc(routeChoicesText(res.routeChoices))}</b></div>` : ''}${targetKpiHtml(res)}${nodeStatsHtml(res)}
+      ${res.routeChoices && Object.keys(res.routeChoices).length ? `<div style="margin-top:6px;font-size:12px;">🧭 能動分岐(选路): <b>${esc(routeChoicesText(res.routeChoices))}</b></div>` : ''}${transportHtml(res)}${targetKpiHtml(res)}${nodeStatsHtml(res)}
       ${compNoticeHtml}${compDataHtml}${sunkWarn}${unsupHtml}${res.formationNotice ? `<div style="margin-top:6px;font-size:12px;color:var(--amber);">⚠️ 阵形提示: ${esc(res.formationNotice)}</div>` : ''}${specialAttackHtml(res, plan)}${lbasResultHtml(res.lbas)}
       <div class="grid-2">
         <div>
@@ -1321,6 +1404,7 @@ async function runCustomSim() {
       hqLevel: document.getElementById('simHq').value || undefined,
       gaugePhase: document.getElementById('simPhase').value || 'pre',
       ...gaugeLeftField('sim'), // Wave 33d
+      ...tpLeftField('sim'), // Wave 61
       assumeHqSub: document.getElementById('simAssumeHqSub').checked,
       bucketCost: document.getElementById('simBucketCost').value !== '' ? Number(document.getElementById('simBucketCost').value) : undefined,
       repairMinuteCost: document.getElementById('simRepairMinCost').value !== '' ? Number(document.getElementById('simRepairMinCost').value) : undefined,
@@ -1331,6 +1415,8 @@ async function runCustomSim() {
       seed: document.getElementById('simSeed').value !== '' ? Number(document.getElementById('simSeed').value) : undefined,
       nightOnBoss: document.getElementById('simNight').checked,
       fullHpStart: document.getElementById('simFullHp').checked,
+      // Wave 62: 潜水艦補給物資 stock (HTTP subFleetSupplies 0..99; empty = 0)
+      ...(document.getElementById('simSubSupplies').value !== '' ? { subFleetSupplies: Number(document.getElementById('simSubSupplies').value) } : {}),
       noEmpirical: document.getElementById('simNoEmpirical').checked,
       compAsOf: document.getElementById('simCompAsOf').value.trim() || undefined,
       ...costPayload('sim'),
@@ -1349,6 +1435,8 @@ async function runCustomSim() {
     });
     const data = await res.json();
     if (data.error) throw new Error(data.error);
+    // Wave 62: the per-node formations this run fought, reused by 「推送到 POI」 while map / fleet / formations are unchanged
+    LAST_CUSTOM_SIM = { key: customSimKey(), ef: data.result && data.result.effectiveFormations };
     const qSimInfo = (data.queueWaitMs >= 200) ? ` · 排队 ${(data.queueWaitMs / 1000).toFixed(2)}s / 总耗时 ${((data.totalElapsedMs ?? data.elapsedMs) / 1000).toFixed(2)}s` : '';
     const cmSim = (data.costModel && data.costModel.auto ? ` · 权重 ${rwText(data.costModel.resourceWeights)}(自动)` : '') + costRuleStatus(data);
     st.textContent = `完成 (${data.elapsedMs}ms${qSimInfo})${cmSim}${data.gaugeLeft != null ? ` · phase=${data.gaugePhase}${gaugeLeftText(data)}` : ''}`;
@@ -1367,6 +1455,8 @@ async function runCustomSim() {
 let LAST_OPT_TOP = [];
 let LAST_OPT_PARETO = null;
 let LAST_OPT_MAP = '';
+let LAST_OPT_NIGHT_ON_BOSS = null; // Wave 62: response nightOnBoss (the boss night setting the TOP was simulated with)
+let LAST_CUSTOM_SIM = null; // Wave 62: { key: customSimKey(), ef: effectiveFormations } of the last custom simulation
 async function runOptimize() {
   const btn = document.getElementById('btnOpt');
   const st = document.getElementById('optStatus');
@@ -1413,15 +1503,19 @@ async function runOptimize() {
         hqLevel: document.getElementById('optHq').value || undefined,
         gaugePhase: document.getElementById('optPhase').value || 'pre',
         ...gaugeLeftField('opt'), // Wave 33d
+        ...tpLeftField('opt'), // Wave 61
         assumeHqSub: document.getElementById('optAssumeHqSub').checked,
         bucketCost: document.getElementById('optBucketCost').value !== '' ? Number(document.getElementById('optBucketCost').value) : undefined,
         repairMinuteCost: document.getElementById('optRepairMinCost').value !== '' ? Number(document.getElementById('optRepairMinCost').value) : undefined,
         objective: document.getElementById('optObj').value,
         // Wave 31: minS only for the non-count objectives (costPerNodeS / costPerKill use minRate; the server rejects minS there)
-        minS: isCostCountObj(document.getElementById('optObj').value) ? undefined : Number(document.getElementById('optMinS').value || 80),
+        minS: isCostCountObj(document.getElementById('optObj').value) || document.getElementById('optObj').value === 'costPerTpClear' ? undefined : Number(document.getElementById('optMinS').value || 80),
+        // Wave 61b: clear-cost floor (costPerTpClear only; empty = no bound)
+        ...(document.getElementById('optObj').value === 'costPerTpClear' && document.getElementById('optMaxSorties').value !== '' ? { maxSorties: Number(document.getElementById('optMaxSorties').value) } : {}),
         routeChoices: collectRouteChoices('opt'),
         flagshipCodes: flagVal ? flagVal.split(',') : [],
-        mustInclude: (incVal && !fixSel) ? incVal.split(/[,，\s]+/).filter(Boolean) : [],
+        // Wave 62: commas only, like the CLI --include (ship names may contain spaces: 伊 19, Prinz Eugen)
+        mustInclude: (incVal && !fixSel) ? incVal.split(/[,，]+/).map((x) => x.trim()).filter(Boolean) : [],
         onlyHealthy: document.getElementById('optHealthy').checked,
         includeExpedition: document.getElementById('optIncludeExp').checked,
         includeDock: document.getElementById('optIncludeDock').checked,
@@ -1440,6 +1534,7 @@ async function runOptimize() {
         ...costPayload('opt'),
         ...(document.getElementById('optCompareSparkle').checked ? { compareSparkle: true } : {}),
         ...(document.getElementById('optPareto').checked ? { pareto: true } : {}),
+        ...(document.getElementById('optSGuard').checked ? { sGuard: true } : {}), // Wave 62 (global + bossA only)
         ...phaseCPayload(),
         ...(lbasPayload('opt') ? { lbas: lbasPayload('opt') } : {}),
       }),
@@ -1456,6 +1551,7 @@ async function runOptimize() {
     LAST_OPT_TOP = data.top || [];
     LAST_OPT_PARETO = data.paretoAlt || null;
     LAST_OPT_MAP = data.mapId || document.getElementById('optMap').value || '';
+    LAST_OPT_NIGHT_ON_BOSS = typeof data.nightOnBoss === 'boolean' ? data.nightOnBoss : null;
     const statInfo = data.stats ? ` · 普查 ${data.stats.rawSkeletons}${data.stats.truncatedSkeletons ? '(已截断)' : ''} 骨架 / 评估 ${data.stats.evaluatedConfigs} 方案 / ${data.stats.totalSimSorties.toLocaleString()} 场` : '';
     const condInfo = data.condUsed === 'snapshot' ? '快照士气' : `士气=${data.condUsed ?? 49}`;
     const weightInfo = (data.compWeightMode === 'empirical' ? '经验编成权重' : (data.compPrior === 'rates' ? 'Wiki/KCNav出现率' : 'Wiki等权'))
@@ -1496,23 +1592,29 @@ async function runOptimize() {
       ? `<div class="panel" style="border-color:rgba(56,189,248,0.45);padding:8px 14px;font-size:12.5px;">🐟 预设 ${esc(data.preset.name)}:${esc(data.preset.year)}${data.preset.nodes ? ' 渔点 ' + esc(data.preset.nodes.map((t) => t.node + '(' + t.minRank + ')').join(' ')) : ''}${(data.preset.notes || []).map((n) => `<div style="color:var(--muted);">ℹ️ ${esc(n)}</div>`).join('')}<div style="color:var(--muted);">${esc(data.preset.info || '')}</div></div>`
       : '';
     const phaseABanner = (fr || tc)
-      ? `<div class="panel" style="border-color:rgba(56,189,248,0.45);padding:8px 14px;font-size:12.5px;">${fr ? `<div>固定阵容（${fr.source === 'fleet' ? '第' + esc(fr.fleetNo) + '舰队' : (fr.source === 'rosterIds' ? '自定义配队' : '指定舰名')}${fr.lockOrder ? '，锁定站位' : ''}）：只寻优配装/格位/${fr.lockOrder ? '' : '站位/'}阵型</div>` : ''}${cur ? (cur.kind === 'costCount' ? `<div style="color:${(cur.top1DeltaCostPer ?? 0) <= 0 ? 'var(--green)' : 'var(--amber)'};">相对当前配装: 成本 <b>${esc(fmtCp(cur.costPer))} → ${esc(fmtCp(cur.top1CostPer))}</b> (${cur.top1DeltaCostPer != null ? (cur.top1DeltaCostPer >= 0 ? '+' : '') + esc(fmtCp(cur.top1DeltaCostPer)) : '-'}${cur.ci95CostPer != null ? ' ± ' + esc(fmtCp(cur.ci95CostPer)) : ''}, z=${esc(cur.costPerZ ?? '-')}) · 计数 ${cur.top1Delta >= 0 ? '+' : ''}${esc(cur.top1Delta)} ± ${esc(cur.ci95)} (配对 z=${esc(cur.z)}) · 当前配装 ${esc(cur.metric)} ${esc(cur.value)}/出击${cur.notice ? ' · ' + esc(cur.notice) : ''}</div>` : cur.kind === 'count' ? `<div style="color:${cur.top1Delta >= 0 ? 'var(--green)' : 'var(--amber)'};">相对当前配装: <b>${cur.top1Delta >= 0 ? '+' : ''}${esc(cur.top1Delta)} ± ${esc(cur.ci95)}</b> (95%CI, 配对 z=${esc(cur.z)}) · 当前配装 ${esc(cur.metric)} ${esc(cur.value)}/出击${cur.notice ? ' · ' + esc(cur.notice) : ''}</div>` : `<div style="color:${cur.top1DeltaPct >= 0 ? 'var(--green)' : 'var(--amber)'};">相对当前配装: <b>${cur.top1DeltaPct >= 0 ? '+' : ''}${esc(cur.top1DeltaPct)}% ± ${esc(cur.ci95Pct)}%</b> (95%CI, 配对 z=${esc(cur.z)}) · 当前配装 ${esc(cur.metric)} ${esc(cur.rates[cur.metric])}%${cur.notice ? ' · ' + esc(cur.notice) : ''}</div>`) : ''}${fr && fr.exemptions && fr.exemptions.length ? `<div style="color:var(--amber);">${fr.exemptions.map(esc).join(' | ')}</div>` : ''}${tc ? `<div>任务约束: ${esc(tc.text)}${tc.dpFallback ? '（约束状态过多，已回退为逐个过滤）' : ''}${(tc.warnings || []).length ? ' · ' + tc.warnings.map(esc).join(' | ') : ''}</div>` : ''}</div>`
+      ? `<div class="panel" style="border-color:rgba(56,189,248,0.45);padding:8px 14px;font-size:12.5px;">${fr ? `<div>固定阵容（${fr.source === 'fleet' ? '第' + esc(fr.fleetNo) + '舰队' : (fr.source === 'rosterIds' ? '自定义配队' : '指定舰名')}${fr.lockOrder ? '，锁定站位' : ''}）：只寻优配装/格位/${fr.lockOrder ? '' : '站位/'}阵型</div>` : ''}${cur ? (cur.kind === 'costCount' ? `<div style="color:${(cur.top1DeltaCostPer ?? 0) <= 0 ? 'var(--green)' : 'var(--amber)'};">相对当前配装: 成本 <b>${esc(fmtCp(cur.costPer))} → ${esc(fmtCp(cur.top1CostPer))}</b> (${cur.top1DeltaCostPer != null ? (cur.top1DeltaCostPer >= 0 ? '+' : '') + esc(fmtCp(cur.top1DeltaCostPer)) : '-'}${cur.ci95CostPer != null ? ' ± ' + esc(fmtCp(cur.ci95CostPer)) : ''}, z=${esc(cur.costPerZ ?? '-')}) · 计数 ${cur.top1Delta >= 0 ? '+' : ''}${esc(cur.top1Delta)} ± ${esc(cur.ci95)} (配对 z=${esc(cur.z)}) · 当前配装 ${esc(cur.metric)} ${esc(cur.value)}/出击${cur.notice ? ' · ' + esc(cur.notice) : ''}</div>` : cur.kind === 'count' ? `<div style="color:${cur.top1Delta >= 0 ? 'var(--green)' : 'var(--amber)'};">相对当前配装: <b>${cur.top1Delta >= 0 ? '+' : ''}${esc(cur.top1Delta)} ± ${esc(cur.ci95)}</b> (95%CI, 配对 z=${esc(cur.z)}) · 当前配装 ${esc(cur.metric)} ${esc(cur.value)}/出击${cur.notice ? ' · ' + esc(cur.notice) : ''}</div>` : `<div style="color:${cur.top1DeltaPct >= 0 ? 'var(--green)' : 'var(--amber)'};">相对当前配装: <b>${cur.top1DeltaPct >= 0 ? '+' : ''}${esc(cur.top1DeltaPct)}% ± ${esc(cur.ci95Pct)}%</b> (95%CI, 配对 z=${esc(cur.z)}) · 当前配装 ${esc(cur.metric)} ${esc(cur.rates[cur.metric])}%${cur.notice ? ' · ' + esc(cur.notice) : ''}</div>`) : ''}${fr && fr.exemptions && fr.exemptions.length ? `<div style="color:var(--amber);">${fr.exemptions.map(esc).join(' | ')}</div>` : ''}${tc ? `<div>任务约束: ${esc(tc.text)}${tc.dpFallback ? '（约束状态过多，已回退为逐个过滤）' : ''}${(tc.warnings || []).length ? ' · ' + tc.warnings.map(esc).join(' | ') : ''}${(tc.minLvExempt || []).length ? `<div style="color:var(--muted);">ℹ️ ${tc.minLvExempt.map(esc).join(' | ')}</div>` : ''}</div>` : ''}</div>`
       : '';
-    document.getElementById('optResults').innerHTML = incompleteBanner + truncBanner + tplCutBanner + ignoredHtml + presetBanner + phaseABanner + mapWarnHtml(data.mapWarnings) + lbasRequestHtml(data) + LAST_OPT_TOP.map((item, idx) => {
+    // Wave 61: transport map optimised with another objective -> one hint (server tpNotice)
+    const tpNoticeHtml = data.tpNotice ? `<div class="panel" style="border-color:rgba(56,189,248,0.45);color:var(--accent);padding:8px 14px;font-size:12.5px;">ℹ️ ${esc(data.tpNotice)}</div>` : '';
+    document.getElementById('optResults').innerHTML = incompleteBanner + truncBanner + tplCutBanner + ignoredHtml + tpNoticeHtml + presetBanner + phaseABanner + mapWarnHtml(data.mapWarnings) + lbasRequestHtml(data) + LAST_OPT_TOP.map((item, idx) => {
       const vb = item.vsBaseline;
       // costPerS (Wave 19 P2-25): vsTop1 delta/CI/z describe cost per S (z > 0 = cheaper); S-rate diff is deltaSPct/ci95SPct
       const vt = item.vsTop1;
       const vtDiff = vt ? (vt.metric === 'costPerS'
         ? `每S ${vt.deltaCostPerS != null ? (vt.deltaCostPerS >= 0 ? '+' : '') + vt.deltaCostPerS : '-'} ± ${vt.ci95CostPerS ?? '-'} 95%CI, z=${vt.z ?? '-'} · S率 ${(vt.deltaSPct ?? 0) >= 0 ? '+' : ''}${vt.deltaSPct}% ± ${vt.ci95SPct}%`
         : vt.kind === 'costCount' // Wave 31: cost per target unit (z > 0 = cheaper than #1)
-          ? `${costPerDiff(vt.metric, vt.deltaCostPer, vt.ci95CostPer, vt.z)} · 计数 ${vt.delta >= 0 ? '+' : ''}${vt.delta} ± ${vt.ci95} (z=${vt.zCount ?? '-'})`
+          ? `${costPerDiff(vt.metric, vt.deltaCostPer, vt.ci95CostPer, vt.z)} · ${vt.metric === 'costPerTpClear' ? `期望清空出击 #1 ${vt.top1ExpectedSorties ?? '∞'} → ${vt.expectedSorties ?? '∞'} 次 (z=${vt.zCount ?? '-'})` : `计数 ${vt.delta >= 0 ? '+' : ''}${vt.delta} ± ${vt.ci95} (z=${vt.zCount ?? '-'})`}`
         : vt.kind === 'count'
           ? `${vt.delta >= 0 ? '+' : ''}${vt.delta} ${vt.metric === 'kills' ? '艘' : '次'} ± ${vt.ci95} 95%CI, z=${vt.z}`
+        : vt.metric === 'tpScore' // Wave 61: transport objective -> expected sorties to clear
+          ? `期望清空出击 #1 ${vt.top1ExpectedSorties ?? '-'} → ${vt.expectedSorties ?? '-'} 次 (每百次出击清空次数 ${vt.deltaPct >= 0 ? '+' : ''}${vt.deltaPct} ± ${vt.ci95Pct}, z=${vt.z})`
           : `${vt.deltaPct >= 0 ? '+' : ''}${vt.deltaPct}% ± ${vt.ci95Pct}% 95%CI, z=${vt.z}`) : '';
       // Wave 31 (review P3-5b): cost-count, neither tied nor better -> informational line with both numbers
       const tiedHtml = (vt && vt.kind === 'costCount' && !vt.tied && !vt.better) ? `<div style="margin-top:6px;font-size:12px;color:var(--muted);">ℹ️ 与 #1 对比 (${esc(vtDiff)})${vt.feasible === false ? '（低于最低目标速率）' : ''}</div>` : (vt && vt.tied) ? `<div style="margin-top:6px;font-size:12px;color:var(--accent);">≈ 与 #1 统计上无显著差异 (${esc(vtDiff)})，可按铝耗/桶耗/练度自选</div>` : ((vt && vt.better) ? `<div style="margin-top:6px;font-size:12px;color:var(--amber);">⬆️ 独立复验中显著优于 #1 (${esc(vtDiff)})：排名沿用排序样本以避免赢家诅咒，实际可能比 #1 更好，可考虑选用</div>` : '');
       const vbHtml = vb
-        ? (vb.kind === 'costCount'
+        ? (vb.kind === 'costCount' && vb.metric === 'costPerTpClear' // Wave 61b: transport clear cost vs the template baseline
+          ? `<div style="margin-top:8px;font-size:12px;color:${(vb.deltaCostPer ?? 0) <= 0 ? 'var(--green)' : 'var(--amber)'};">📊 相对模板基线 (${esc(vb.baselineLabel)}, 清空期望综合成本=${esc(fmtCp(vb.baselineCostPer))}): <b>${costPerDiff(vb.metric, vb.deltaCostPer, vb.ci95CostPer, vb.z)}</b> · 期望清空出击 基线 ${esc(vb.baselineExpectedSorties ?? '∞')} → ${esc(vb.expectedSorties ?? '∞')} 次 · 单次节省 ${vb.sortieCostSaving >= 0 ? '+' : ''}${esc(vb.sortieCostSaving)} ± ${esc(vb.sortieCostCi95)} (配对 z=${esc(vb.sortieCostZ)}) · Boss S率 ${(vb.deltaSPct ?? 0) >= 0 ? '+' : ''}${esc(vb.deltaSPct)}%</div>`
+          : vb.kind === 'costCount'
           ? `<div style="margin-top:8px;font-size:12px;color:${(vb.deltaCostPer ?? 0) <= 0 ? 'var(--green)' : 'var(--amber)'};">📊 相对模板基线成本 (${esc(vb.baselineLabel)}, ${esc(COST_PER_LABEL[vb.metric] || '')}=${esc(fmtCp(vb.baselineCostPer))}): <b>${costPerDiff(vb.metric, vb.deltaCostPer, vb.ci95CostPer, vb.z)}</b> · 单次节省 ${vb.sortieCostSaving >= 0 ? '+' : ''}${esc(vb.sortieCostSaving)} ± ${esc(vb.sortieCostCi95)} (配对 z=${esc(vb.sortieCostZ)}) · 计数 ${vb.delta >= 0 ? '+' : ''}${esc(vb.delta)} ± ${esc(vb.ci95)} (基线 ${esc(vb.baselineValue)}/出击, z=${esc(vb.zCount ?? '-')}) · Boss S率 ${(vb.deltaSPct ?? 0) >= 0 ? '+' : ''}${esc(vb.deltaSPct)}%</div>`
           : vb.kind === 'count'
           ? `<div style="margin-top:8px;font-size:12px;color:${vb.delta >= 0 ? 'var(--green)' : 'var(--amber)'};">📊 相对模板基线 (${esc(vb.baselineLabel)}, ${esc(vb.baselineValue)} ${vb.metric === 'kills' ? '艘' : '次'}/出击): <b>${vb.delta >= 0 ? '+' : ''}${esc(vb.delta)} ± ${esc(vb.ci95)}</b> (95%CI, 配对 z=${esc(vb.z)}) · Boss S率 ${(vb.deltaSPct ?? 0) >= 0 ? '+' : ''}${esc(vb.deltaSPct)}%</div>`
@@ -1523,6 +1625,8 @@ async function runOptimize() {
             const zStr = vb.sortieCostZ != null ? `${vb.sortieCostZ >= 0 ? '+' : ''}${vb.sortieCostZ}` : '-';
             return `<div style="margin-top:8px;font-size:12px;color:${(vb.deltaCostPerS ?? 0) <= 0 ? 'var(--green)' : 'var(--amber)'};">📊 相对模板基线成本 (${esc(vb.baselineLabel)}, 每S=${esc(vb.baselineCostPerS ?? '-')}): 每S <b>${vb.deltaCostPerS != null ? (vb.deltaCostPerS >= 0 ? '+' : '') + vb.deltaCostPerS : '-'}</b>${vb.ci95CostPerS != null ? ' ± ' + esc(vb.ci95CostPerS) : ''} (z=${esc(vb.z ?? '-')}) · 单次节省 ${svStr} (配对 z=${zStr}) · S率 ${(vb.deltaSPct ?? 0) >= 0 ? '+' : ''}${esc(vb.deltaSPct)}% ± ${esc(vb.ci95SPct)}%</div>`;
           })()
+          : vb.metric === 'tpScore' // Wave 61: transport objective -> expected sorties to clear
+          ? `<div style="margin-top:8px;font-size:12px;color:${vb.deltaPct >= 0 ? 'var(--green)' : 'var(--amber)'};">📊 相对模板基线 (${esc(vb.baselineLabel)}, 期望清空出击 ${esc(vb.baselineExpectedSorties ?? '∞')} 次): 本方案 <b>${esc(vb.expectedSorties ?? '∞')}</b> 次 (每百次出击清空次数 ${vb.deltaPct >= 0 ? '+' : ''}${vb.deltaPct} ± ${vb.ci95Pct}, 配对 z=${vb.z})</div>`
           : `<div style="margin-top:8px;font-size:12px;color:${vb.deltaPct >= 0 ? 'var(--green)' : 'var(--amber)'};">📊 相对模板基线 (${esc(vb.baselineLabel)}, ${esc(vb.baselineRate)}%): <b>${vb.deltaPct >= 0 ? '+' : ''}${vb.deltaPct}% ± ${vb.ci95Pct}%</b> (95%CI, 配对 z=${vb.z})</div>`)
         : '';
       // audit18 P3-3: entries rebuilt from the third-seed tie-break sample after a Pass B reversal
@@ -1542,7 +1646,7 @@ async function runOptimize() {
       // Wave 40: same-fleet variants folded into this entry (server-built text: count + metric range on the ranking sample)
       const variantsHtml = item.variants ? `<div style="margin-top:6px;font-size:12px;color:var(--muted);">🔀 ${esc(item.variants.text)}</div>` : '';
       const shipTable = `
-        ${formHtml}${variantsHtml}${tbHtml}${tiedHtml}${vbHtml}${sparkleHtml(item.sparkleCompare)}${movesHtml}${warnHtml}${optItemLbasHtml(item.lbas)}
+        ${formHtml}${variantsHtml}${tbHtml}${tiedHtml}${vbHtml}${sparkleHtml(item.sparkleCompare, !!(item.result && item.result.transport))}${movesHtml}${warnHtml}${optItemLbasHtml(item.lbas)}
         <table class="ship-table">
           <thead><tr><th>位次</th><th>舰娘</th><th>装备配置</th></tr></thead>
           <tbody>
@@ -1566,12 +1670,20 @@ async function runOptimize() {
         shipTable,
         item.specialAttack || null
       );
-    }).join('') + paretoHtml(data) + (data.finalTrialsReduced ? `<div class="panel" style="border-color:rgba(251,191,36,0.55);background:rgba(251,191,36,0.08);color:var(--amber);padding:8px 14px;font-size:12.5px;">⚠️ ${esc(data.finalTrialsReduced.notice || '最终复验场次因剩余时间不足被压缩')}</div>` : '') + ((data.sparkleCompareSkipped || data.templateStats?.sparkleCompareSkipped) ? `<div class="panel" style="color:var(--amber);padding:8px 14px;font-size:12.5px;">⚠️ 刷闪对照已跳过：${esc(data.sparkleCompareSkipped || data.templateStats.sparkleCompareSkipped)}</div>` : '');
+    }).join('') + costTieHtml(data) + paretoHtml(data) + (data.finalTrialsReduced ? `<div class="panel" style="border-color:rgba(251,191,36,0.55);background:rgba(251,191,36,0.08);color:var(--amber);padding:8px 14px;font-size:12.5px;">⚠️ ${esc(data.finalTrialsReduced.notice || '最终复验场次因剩余时间不足被压缩')}</div>` : '') + ((data.sparkleCompareSkipped || data.templateStats?.sparkleCompareSkipped) ? `<div class="panel" style="color:var(--amber);padding:8px 14px;font-size:12.5px;">⚠️ 刷闪对照已跳过：${esc(data.sparkleCompareSkipped || data.templateStats.sparkleCompareSkipped)}</div>` : '');
   } catch (e) {
     st.textContent = '错误: ' + e.message;
   } finally {
     btn.disabled = false;
   }
+}
+
+// Wave 65 (P3b): #2 statistically tied with #1 and >= 10 % cheaper per objective unit (server costTieHint; ranking unchanged)
+function costTieHtml(data) {
+  const h = data.costTieHint;
+  if (!h) return '';
+  const head = String(h.text || '').split('；排名只按目标值')[0];
+  return `<div class="panel" style="border-color:rgba(56,189,248,0.45);color:var(--accent);padding:8px 14px;font-size:12.5px;">💡 ${esc(head)}；排名只按目标值，不因成本改动。想要更省的方案可推送 #2${data.paretoAlt ? '' : '，或勾选「省资备选(仅全局)」重跑'}</div>`;
 }
 
 // Wave 27 --pareto card (global mode)
@@ -1606,19 +1718,66 @@ function paretoCountHtml(pa, objective) {
     `<div style="margin-top:6px;font-size:12px;color:var(--green);">${head}</div>${ships}`, pa.specialAttack || null);
 }
 
+// Wave 62: plan formations / identity, same rules as src/planBridge.js (mergePlanFormations, fleetPlanId, shipNameDigest):
+// the requested default + per-node overrides overlaid with the engine's effective formation at every visited node
+// (result.effectiveFormations.nodes[n] is { reach, forms: [{ formation, ... }] }, most frequent first -- not a formation id);
+// nodes equal to the default are dropped.
+function planNodeForm(v) {
+  if (v && typeof v === 'object') return (Array.isArray(v.forms) && v.forms[0]) ? Number(v.forms[0].formation) : (Number(v.formation) || null);
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 1 && n <= 6 ? n : null;
+}
+function planFormationsFrom(requested, ef) {
+  const def = planNodeForm(requested && requested.default) || planNodeForm(ef && ef.default);
+  const nodes = {};
+  const add = (src, onlyMissing) => {
+    for (const [k, v] of Object.entries(src || {})) {
+      const nk = String(k).trim().toUpperCase();
+      const f = planNodeForm(v);
+      if (nk && f && !(onlyMissing && Object.prototype.hasOwnProperty.call(nodes, nk))) nodes[nk] = f;
+    }
+  };
+  add(ef && ef.nodes, false);
+  add(requested && requested.nodes, true);
+  for (const k of Object.keys(nodes)) if (nodes[k] === def) delete nodes[k];
+  if (!def && !Object.keys(nodes).length) return undefined;
+  return { ...(def ? { default: def } : {}), ...(Object.keys(nodes).length ? { nodes } : {}) };
+}
+function planFormationsFromItem(item) {
+  if (!item) return undefined;
+  const req = item.formation != null || item.nodeFormations ? { default: item.formation, nodes: item.nodeFormations } : null;
+  return planFormationsFrom(req, item.result && item.result.effectiveFormations);
+}
+function planFormationsNote(f) {
+  if (!f) return '';
+  const defName = f.default ? (FORM_NAMES[f.default] || f.default) : '';
+  const ov = Object.entries(f.nodes || {}).map(([n, v]) => `${n}:${FORM_NAMES[v] || v}`);
+  return `阵形 ${defName ? '默认' + defName : ''}${ov.length ? (defName ? ' · ' : '') + ov.join(' ') : ''}`;
+}
+function planFleetId(mapId, ships) {
+  const key = (ships || []).map((s) => (Number(s && s.rosterId) > 0 ? String(Number(s.rosterId)) : `n:${String((s && s.name) || '')}`)).join(',');
+  let h = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `fleet-${String(mapId || 'custom')}-${h.toString(16).padStart(8, '0')}`;
+}
+function planShipDigest(names) {
+  if (!names.length) return '';
+  return names.length <= 3 ? names.join('/') : `${names.slice(0, 3).join('/')}等${names.length}舰`;
+}
+function pushFleetOf(prefix) {
+  const v = Number(document.getElementById(prefix + 'PushFleet')?.value);
+  return Number.isInteger(v) && v >= 1 && v <= 4 ? v : 1;
+}
+
 function buildPlanNoteFromOpt(item) {
   const parts = [];
   const topPath = item && item.result && Array.isArray(item.result.topPaths) && item.result.topPaths[0];
   if (topPath && topPath.path) parts.push(`主路线 ${topPath.path}(${topPath.rate}%)`);
-  const ef = item && item.result && item.result.effectiveFormations;
-  if (ef && typeof ef === 'object') {
-    const defName = FORM_NAMES[ef.default] || ef.default || '';
-    const ov = Object.entries(ef.nodes || {}).filter(([, f]) => f && f !== ef.default).map(([n, f]) => `${n}:${FORM_NAMES[f] || f}`);
-    if (defName || ov.length) parts.push(`阵形 ${defName ? '默认' + defName : ''}${ov.length ? (defName ? ' · ' : '') + ov.join(' ') : ''}`);
-  } else if (item && item.formation) {
-    const ov = Object.entries(item.nodeFormations || {}).filter(([, f]) => f && f !== item.formation).map(([n, f]) => `${n}:${FORM_NAMES[f] || f}`);
-    parts.push(`阵形 默认${FORM_NAMES[item.formation] || item.formation}${ov.length ? ' · ' + ov.join(' ') : ''}`);
-  }
+  const fNote = planFormationsNote(planFormationsFromItem(item));
+  if (fNote) parts.push(fNote);
   const rc = (item && item.routeChoices) || (item && item.result && item.result.routeChoices);
   if (rc && typeof rc === 'object' && Object.keys(rc).length) {
     parts.push(`分歧 ${Object.entries(rc).map(([a, b]) => `${a}→${b}`).join(',')}`);
@@ -1672,20 +1831,20 @@ function pushOptItemToPoi(item, mapId, btn, append) {
   const titleParts = [mapId, item.label];
   if (item.profName && (!item.label || !item.label.includes(item.profName))) titleParts.push(item.profName);
   const title = titleParts.filter(Boolean).join(' · ');
-  const ef = item.result && item.result.effectiveFormations;
-  const formations = ef && typeof ef === 'object'
-    ? { default: ef.default, nodes: ef.nodes }
-    : (item.formation ? { default: item.formation, nodes: item.nodeFormations || {} } : undefined);
+  const formations = planFormationsFromItem(item); // Wave 62 (effective node entries used to be sent as objects and dropped)
   const routeChoices = (item.routeChoices || (item.result && item.result.routeChoices)) || undefined;
   const mapObj = (MAPS || []).find((m) => m.id === mapId);
   const nightNodes = {};
   if (Array.isArray(item.nightNodes)) item.nightNodes.forEach((n) => { nightNodes[n] = true; });
-  const bossNight = item.nightOnBoss !== false;
+  // Wave 62: the boss night the optimizer simulated (response nightOnBoss: false on pure-sub boss maps such as 1-5)
+  const bossNight = typeof item.nightOnBoss === 'boolean' ? item.nightOnBoss
+    : (typeof LAST_OPT_NIGHT_ON_BOSS === 'boolean' ? LAST_OPT_NIGHT_ON_BOSS : true);
   if (mapObj && mapObj.bossNode) nightNodes[mapObj.bossNode] = bossNight;
   pushPlanPayloadToPoi({
+    id: planFleetId(mapId, item.ships), // Wave 62: append keeps different fleets apart, updates the same fleet
     map: mapId,
     title,
-    fleetIndex: 1,
+    fleetIndex: pushFleetOf('opt'),
     append: Boolean(append),
     formations,
     routeChoices,
@@ -1717,11 +1876,17 @@ function pushCustomToPoi(btn, append) {
   }
   const mapId = document.getElementById('simMap').value || '';
   const fm = Number(document.getElementById('simForm').value || 1);
-  const bfm = Number(document.getElementById('simBossForm').value || fm);
   const mapObj = (MAPS || []).find((m) => m.id === mapId);
-  const fNodes = {};
-  if (mapObj && mapObj.bossNode && bfm !== fm) fNodes[mapObj.bossNode] = bfm;
-  const nightOnBoss = !document.getElementById('simNoNight')?.checked;
+  // Wave 62: the same formations / branch choices / boss night runCustomSim sends (per-node overrides kept from the optimizer,
+  // the boss formation winning at the boss like /api/sim, the route-choice selectors, the 「Boss进夜战」 box -- the old code read a
+  // non-existent #simNoNight and always pushed 进夜战), overlaid with the last simulation's effective formations when it ran
+  // the same map / fleet / formations
+  const req = customFormationRequest();
+  const ef = LAST_CUSTOM_SIM && LAST_CUSTOM_SIM.key === customSimKey() ? LAST_CUSTOM_SIM.ef : null;
+  const formations = planFormationsFrom(req, ef);
+  const routeChoices = collectRouteChoices('sim') || undefined;
+  // Wave 62: pure-sub boss maps never enter the boss night in the engine (mapObj.pureSubBoss from /api/maps)
+  const nightOnBoss = document.getElementById('simNight').checked && !(mapObj && mapObj.pureSubBoss);
   const nightNodes = mapObj && mapObj.bossNode ? { [mapObj.bossNode]: nightOnBoss } : undefined;
   const ships = active.map((x) => {
     const ps = PORT.ships.find((s) => s.rosterId === x.rosterId);
@@ -1732,17 +1897,41 @@ function pushCustomToPoi(btn, append) {
       exSlot: x.exEquip || null,
     };
   });
+  const digest = planShipDigest(ships.map((s) => s.name));
+  const notes = [planFormationsNote(formations || { default: fm })];
+  if (routeChoices && Object.keys(routeChoices).length) notes.push(`分歧 ${Object.entries(routeChoices).map(([a, b]) => `${a}→${b}`).join(',')}`);
   pushPlanPayloadToPoi({
+    id: planFleetId(mapId, ships),
     map: mapId,
-    title: `${mapId || '自定义'} 手动配队`,
-    fleetIndex: 1,
+    title: `${mapId || '自定义'} 手动配队${digest ? ' · ' + digest : ''}`,
+    fleetIndex: pushFleetOf('sim'),
     append: Boolean(append),
-    formations: { default: fm, nodes: fNodes },
+    formations,
+    routeChoices,
     nightNodes,
     bossNight: nightOnBoss,
-    note: `阵形 默认${FORM_NAMES[fm] || fm}${bfm !== fm ? ` · Boss:${FORM_NAMES[bfm] || bfm}` : ''}`,
+    note: notes.join(' | '),
     ships,
   }, btn);
+}
+// Wave 62: the formations a custom simulation requests (same as the runCustomSim payload: formation, nodeFormations kept from
+// the optimizer, bossFormation at the boss node -- /api/sim applies bossFormation last)
+function customFormationRequest() {
+  const mapId = document.getElementById('simMap').value || '';
+  const fm = Number(document.getElementById('simForm').value || 1);
+  const bfm = Number(document.getElementById('simBossForm').value || fm);
+  const mapObj = (MAPS || []).find((m) => m.id === mapId);
+  const nodes = { ...(CUSTOM_NODE_FORMATIONS || {}) };
+  if (mapObj && mapObj.bossNode) nodes[mapObj.bossNode] = bfm;
+  return { default: fm, nodes };
+}
+function customSimKey() {
+  return JSON.stringify({
+    map: document.getElementById('simMap').value || '',
+    fleet: CUSTOM_FLEET.filter((x) => x.rosterId > 0).map((x) => x.rosterId),
+    form: customFormationRequest(),
+    rc: collectRouteChoices('sim') || null,
+  });
 }
 
 function loadOptIntoCustom(idx) {
@@ -1784,7 +1973,7 @@ function renderIntel() {
   const wrap = document.getElementById('intelNodes');
   wrap.innerHTML = Object.entries(m.nodes).sort(([a], [b]) => a.localeCompare(b)).map(([k, n]) => {
     const cls = n.type === 'boss' ? 'nb-boss' : (n.type === 'air_raid' || n.type === 'aerial_battle') ? 'nb-air' : n.type === 'battle' || n.type === 'night_start' ? 'nb-battle' : 'nb-other';
-    const typeLabel = { boss: 'BOSS', battle: '战斗', air_raid: '空袭', aerial_battle: '双轮航空战', night_start: '夜战', whirlpool: '漩涡(' + (n.resource || '油') + ')', resource: '资源', empty: n.isGoal ? '终点' : '空点' }[n.type] || n.type;
+    const typeLabel = { boss: 'BOSS', battle: '战斗', air_raid: '空袭', aerial_battle: '双轮航空战', night_start: '夜战', whirlpool: '漩涡(' + (n.resource || '油') + ')', resource: n.isGoal ? '终点(资源)' : '资源', empty: n.isGoal ? '终点' : '空点' }[n.type] || n.type;
     const compsHtml = (n.comps || []).map((c, ci) => {
       const hqTag = (c.minHq != null || c.maxHq != null)
         ? ` · HQ:${c.minHq != null ? '≥' + c.minHq : ''}${c.minHq != null && c.maxHq != null ? '~' : ''}${c.maxHq != null ? '≤' + c.maxHq : ''}`

@@ -22,7 +22,9 @@ function isSortieBattleLog(d) {
 //   battle, which bumps the directory mtime). The shortcut is only stored when every candidate file parsed, so a log that
 //   is still being written (corrupt / partial gzip) is retried on the next call instead of being cached as "not a sortie".
 // * File level: per-file verdict keyed by path + mtimeMs + size, so a rescan only gunzips new or changed files.
-const dirCache = new Map();  // `${dir}|${cutoffTs}` -> { dirMtimeMs, result }
+// Wave 61b: the directory shortcut also checks the entry count -- under load two files created within one directory-timestamp
+// tick could leave the mtime unchanged (verify_fixes_b flaked once in a full parallel run); readdir is cheap, the gunzip is not.
+const dirCache = new Map();  // `${dir}|${cutoffTs}` -> { dirMtimeMs, entries, result }
 const fileCache = new Map(); // full path -> { mtimeMs, size, isSortie }
 const FILE_CACHE_MAX = 50000;
 
@@ -32,12 +34,13 @@ function countNewerSortieLogs(logDir, cutoffTs) {
   try { dirMtimeMs = fs.statSync(logDir).mtimeMs; } catch (_) { dirMtimeMs = null; }
   const key = `${path.resolve(logDir)}|${cutoffTs}`;
   const hit = dirCache.get(key);
-  if (hit && dirMtimeMs != null && hit.dirMtimeMs === dirMtimeMs) return { ...hit.result };
+  const names = fs.readdirSync(logDir);
+  if (hit && dirMtimeMs != null && hit.dirMtimeMs === dirMtimeMs && hit.entries === names.length) return { ...hit.result };
 
   let n = 0;
   let latestTs = 0;
   let allParsed = true;
-  for (const f of fs.readdirSync(logDir)) {
+  for (const f of names) {
     if (!/^\d+\.json\.gz$/.test(f)) continue;
     const ts = Number(f.slice(0, -8));
     if (!Number.isFinite(ts) || ts <= cutoffTs) continue;
@@ -62,7 +65,7 @@ function countNewerSortieLogs(logDir, cutoffTs) {
     if (ts > latestTs) latestTs = ts;
   }
   const result = { newerSortieFiles: n, latestSortieTs: latestTs || null };
-  if (allParsed && dirMtimeMs != null) dirCache.set(key, { dirMtimeMs, result });
+  if (allParsed && dirMtimeMs != null) dirCache.set(key, { dirMtimeMs, entries: names.length, result });
   else dirCache.delete(key);
   return { ...result };
 }

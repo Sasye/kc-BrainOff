@@ -28,17 +28,32 @@ function resolvePoiDataDir() {
   return path.join(os.homedir(), '.poi');
 }
 
+// Absolute paths (Wave 62: relative env values are resolved against the cwd once, so the Skill / messages show real paths).
+// The legacy claude-bridge plan.json is used only while the brainoff folder does not exist AND that legacy plan.json itself
+// exists (a user still on the old plugin); otherwise always <poi>/brainoff/plan.json (created on write).
 function resolveDefaultPlanPath() {
-  if (process.env.KC_PLAN_PATH) return process.env.KC_PLAN_PATH;
+  if (process.env.KC_PLAN_PATH) return path.resolve(process.env.KC_PLAN_PATH);
   if (process.env.KC_SNAPSHOT_PATH) {
-    return path.join(path.dirname(process.env.KC_SNAPSHOT_PATH), 'plan.json');
+    return path.join(path.dirname(path.resolve(process.env.KC_SNAPSHOT_PATH)), 'plan.json');
   }
-  const poiDir = resolvePoiDataDir();
+  const poiDir = path.resolve(resolvePoiDataDir());
   const primaryDir = path.join(poiDir, 'brainoff');
   const primary = path.join(primaryDir, 'plan.json');
   if (fs.existsSync(primaryDir)) return primary;
-  const legacySnap = path.join(poiDir, 'claude-bridge', 'snapshot.json');
-  if (fs.existsSync(legacySnap)) return path.join(poiDir, 'claude-bridge', 'plan.json');
+  const legacyPlan = path.join(poiDir, 'claude-bridge', 'plan.json');
+  if (fs.existsSync(legacyPlan)) return legacyPlan;
+  return primary;
+}
+
+// Same order as src/data/portLoader.js resolveDefaultSnapshotPath (kept here so the Skill installer does not load the port
+// loader): KC_SNAPSHOT_PATH, <poi>/brainoff/snapshot.json, legacy <poi>/claude-bridge/snapshot.json, else the brainoff path.
+function resolveDefaultSnapshotPath() {
+  if (process.env.KC_SNAPSHOT_PATH) return path.resolve(process.env.KC_SNAPSHOT_PATH);
+  const poiDir = path.resolve(resolvePoiDataDir());
+  const primary = path.join(poiDir, 'brainoff', 'snapshot.json');
+  if (fs.existsSync(primary)) return primary;
+  const legacy = path.join(poiDir, 'claude-bridge', 'snapshot.json');
+  if (fs.existsSync(legacy)) return legacy;
   return primary;
 }
 
@@ -49,6 +64,16 @@ function normalizeFormationId(val) {
   return FORMATION_NAME_TO_ID[key] || null;
 }
 
+// A node value is a formation id / name, or an engine effectiveFormations node entry { reach, forms: [{ formation, ... }] }
+// (forms sorted most frequent first) -> the formation the engine fought there most often (Wave 62).
+function nodeFormationValue(v) {
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    if (Array.isArray(v.forms) && v.forms.length && v.forms[0]) return v.forms[0].formation;
+    return v.formation != null ? v.formation : null;
+  }
+  return v;
+}
+
 function normalizeFormations(raw) {
   if (!raw || typeof raw !== 'object') return undefined;
   const def = normalizeFormationId(raw.default);
@@ -56,7 +81,7 @@ function normalizeFormations(raw) {
   if (raw.nodes && typeof raw.nodes === 'object') {
     for (const [k, v] of Object.entries(raw.nodes)) {
       const nk = String(k || '').trim().toUpperCase();
-      const fv = normalizeFormationId(v);
+      const fv = normalizeFormationId(nodeFormationValue(v));
       if (nk && fv) nodes[nk] = fv;
     }
   }
@@ -150,27 +175,46 @@ function toPlanSlot(spec) {
   return out;
 }
 
+// Wave 62: the formations a pushed plan recommends = the requested default / per-node overrides (item.formation /
+// item.nodeFormations, sim --form / --boss-form / --node-form), overlaid with what the engine actually fought at each visited
+// node (result.effectiveFormations.nodes[n].forms[0], e.g. the automatic 単横 at pure-sub nodes or 単縦 when 輪形 is not
+// allowed). Nodes equal to the default are dropped. Returns undefined when there is nothing to recommend.
+function mergePlanFormations(requested, effective) {
+  const req = requested && typeof requested === 'object' ? requested : null;
+  const ef = effective && typeof effective === 'object' ? effective : null;
+  const def = normalizeFormationId(req && req.default) || normalizeFormationId(ef && ef.default);
+  const nodes = {};
+  const add = (src, onlyMissing) => {
+    if (!src || typeof src !== 'object') return;
+    for (const [k, v] of Object.entries(src)) {
+      const nk = String(k || '').trim().toUpperCase();
+      const fv = normalizeFormationId(nodeFormationValue(v));
+      if (nk && fv && !(onlyMissing && Object.prototype.hasOwnProperty.call(nodes, nk))) nodes[nk] = fv;
+    }
+  };
+  add(ef && ef.nodes, false); // visited nodes, in route order (the engine's effective formation wins)
+  add(req && req.nodes, true); // requested overrides of nodes the simulation never reached
+  for (const k of Object.keys(nodes)) if (nodes[k] === def) delete nodes[k];
+  return normalizeFormations({ default: def, nodes });
+}
+
+function extractOptFormations(item) {
+  if (!item || typeof item !== 'object') return undefined;
+  const requested = item.formation != null || item.nodeFormations ? { default: item.formation, nodes: item.nodeFormations } : null;
+  return mergePlanFormations(requested, item.result && item.result.effectiveFormations);
+}
+
 function formatFormationNote(item) {
   const parts = [];
   const topPath = item && item.result && Array.isArray(item.result.topPaths) && item.result.topPaths[0];
   if (topPath && topPath.path) {
     parts.push(`主路线 ${topPath.path}(${topPath.rate}%)`);
   }
-  const ef = item && item.result && item.result.effectiveFormations;
-  if (ef && typeof ef === 'object') {
-    const defName = FORMATIONS[ef.default]?.name || ef.default || '';
-    const overrides = Object.entries(ef.nodes || {})
-      .filter(([, f]) => f && f !== ef.default)
-      .map(([n, f]) => `${n}:${FORMATIONS[f]?.name || f}`);
-    if (defName || overrides.length) {
-      parts.push(`阵形 ${defName ? `默认${defName}` : ''}${overrides.length ? (defName ? ' · ' : '') + overrides.join(' ') : ''}`);
-    }
-  } else if (item && item.formation) {
-    const defName = FORMATIONS[item.formation]?.name || item.formation;
-    const overrides = Object.entries(item.nodeFormations || {})
-      .filter(([, f]) => f && f !== item.formation)
-      .map(([n, f]) => `${n}:${FORMATIONS[f]?.name || f}`);
-    parts.push(`阵形 默认${defName}${overrides.length ? ' · ' + overrides.join(' ') : ''}`);
+  const f = extractOptFormations(item);
+  if (f) {
+    const defName = f.default ? (FORMATIONS[f.default]?.name || String(f.default)) : '';
+    const overrides = Object.entries(f.nodes || {}).map(([n, v]) => `${n}:${FORMATIONS[v]?.name || v}`);
+    parts.push(`阵形 ${defName ? `默认${defName}` : ''}${overrides.length ? (defName ? ' · ' : '') + overrides.join(' ') : ''}`);
   }
   const rc = (item && item.routeChoices) || (item && item.result && item.result.routeChoices);
   if (rc && typeof rc === 'object' && Object.keys(rc).length) {
@@ -179,15 +223,26 @@ function formatFormationNote(item) {
   return parts.join(' | ');
 }
 
-function extractOptFormations(item) {
-  const ef = item && item.result && item.result.effectiveFormations;
-  if (ef && typeof ef === 'object') {
-    return normalizeFormations({ default: ef.default, nodes: ef.nodes });
+// Wave 62: default plan identity. Appending used to dedupe on (title, map) only, and sim / manual pushes all had the same
+// title per map, so a second fleet replaced the first. Auto-titled pushes now carry id = fleet-<map>-<hash of the roster ids
+// in order> (same fleet on the same map -> same plan, updated; another fleet -> another plan) and a ship-name digest in the
+// title. The same FNV-1a hash is used by public/index.html (Web UI pushes).
+function fleetHash(ships) {
+  const key = (ships || []).map((s) => (Number(s && s.rosterId) > 0 ? String(Number(s.rosterId)) : `n:${String((s && s.name) || '')}`)).join(',');
+  let h = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
   }
-  if (item && (item.formation || item.nodeFormations)) {
-    return normalizeFormations({ default: item.formation, nodes: item.nodeFormations });
-  }
-  return undefined;
+  return h.toString(16).padStart(8, '0');
+}
+function fleetPlanId(mapId, ships) {
+  return `fleet-${String(mapId || 'custom')}-${fleetHash(ships)}`;
+}
+function shipNameDigest(ships) {
+  const names = (ships || []).map((s) => String((s && s.name) || `#${(s && s.rosterId) || 0}`));
+  if (!names.length) return '';
+  return names.length <= 3 ? names.join('/') : `${names.slice(0, 3).join('/')}等${names.length}舰`;
 }
 
 function buildPlanFromOptItem(mapId, item, opts = {}) {
@@ -200,6 +255,7 @@ function buildPlanFromOptItem(mapId, item, opts = {}) {
   const titleParts = [mapId, rawLabel];
   if (prof && !rawLabel.includes(prof)) titleParts.push(prof);
   const defaultTitle = titleParts.filter(Boolean).join(' · ') || `${mapId || ''} 推荐配队`.trim();
+  const customTitle = opts.title ? String(opts.title).trim() : '';
 
   const formations = extractOptFormations(item);
   const routeChoices = normalizeRouteChoices((item && item.routeChoices) || (item && item.result && item.result.routeChoices));
@@ -223,7 +279,7 @@ function buildPlanFromOptItem(mapId, item, opts = {}) {
 
   const out = {
     version: 1,
-    title: opts.title ? String(opts.title).trim() : defaultTitle,
+    title: customTitle || defaultTitle,
     map: String(mapId || item.result?.mapId || ''),
     fleetIndex,
     note: opts.note != null ? String(opts.note) : formatFormationNote(item),
@@ -239,7 +295,9 @@ function buildPlanFromOptItem(mapId, item, opts = {}) {
       };
     }),
   };
+  // an explicit title is the plan's key (same title + map -> replaced on append); auto titles get the fleet id (Wave 62)
   if (opts.id) out.id = String(opts.id);
+  else if (!customTitle) out.id = fleetPlanId(out.map || mapId, item.ships);
   if (formations) out.formations = formations;
   if (routeChoices) out.routeChoices = routeChoices;
   if (nightNodes) out.nightNodes = nightNodes;
@@ -252,7 +310,10 @@ function buildPlanFromSimShips(mapId, ships, opts = {}) {
     throw new Error('舰队为空，无法生成方案');
   }
   const fleetIndex = Math.max(1, Math.min(4, Number(opts.fleetIndex || 1) || 1));
-  const formations = normalizeFormations(opts.formations || (opts.formation ? { default: opts.formation, nodes: opts.nodeFormations } : null));
+  const customTitle = opts.title ? String(opts.title).trim() : '';
+  const formations = opts.formations
+    ? normalizeFormations(opts.formations)
+    : mergePlanFormations(opts.formation ? { default: opts.formation, nodes: opts.nodeFormations } : null, opts.effectiveFormations);
   const routeChoices = normalizeRouteChoices(opts.routeChoices);
   const nightMap = normalizeNightNodes(opts.nightNodes) || {};
   if (opts.bossNode && typeof opts.nightOnBoss === 'boolean') {
@@ -260,9 +321,10 @@ function buildPlanFromSimShips(mapId, ships, opts = {}) {
   }
   const nightNodes = Object.keys(nightMap).length ? nightMap : undefined;
 
+  const digest = shipNameDigest(ships);
   const out = {
     version: 1,
-    title: opts.title ? String(opts.title).trim() : `${mapId || '自定义'} 模拟配队`,
+    title: customTitle || `${mapId || '自定义'} 模拟配队${digest ? ` · ${digest}` : ''}`,
     map: String(mapId || ''),
     fleetIndex,
     note: opts.note != null ? String(opts.note) : '',
@@ -279,11 +341,25 @@ function buildPlanFromSimShips(mapId, ships, opts = {}) {
     }),
   };
   if (opts.id) out.id = String(opts.id);
+  else if (!customTitle) out.id = fleetPlanId(out.map, ships);
   if (formations) out.formations = formations;
   if (routeChoices) out.routeChoices = routeChoices;
   if (nightNodes) out.nightNodes = nightNodes;
   if (typeof opts.nightOnBoss === 'boolean') out.bossNight = opts.nightOnBoss;
   return out;
+}
+
+// Wave 62 (/api/plan input): a slot spec is null / undefined (empty slot) or an object whose masterId (or id) is a positive
+// integer; anything else used to be turned into an empty slot silently.
+function strictPlanSlot(spec, where) {
+  if (spec == null) return null;
+  if (typeof spec !== 'object' || Array.isArray(spec)) throw new Error(`${where} 格式无效（应为 { masterId, name } 对象或 null）`);
+  const rawId = spec.masterId != null && spec.masterId !== '' && spec.masterId !== 0 ? spec.masterId : spec.id;
+  const num = typeof rawId === 'string' && /^\s*\d+\s*$/.test(rawId) ? Number(rawId) : rawId;
+  if (!(typeof num === 'number' && Number.isInteger(num) && num > 0)) {
+    throw new Error(`${where} 的 masterId 无效（需为正整数，收到: ${JSON.stringify(rawId === undefined ? null : rawId)}）`);
+  }
+  return toPlanSlot({ ...spec, masterId: num });
 }
 
 function normalizePlanInput(raw, port = null) {
@@ -294,7 +370,15 @@ function normalizePlanInput(raw, port = null) {
   if (port && Array.isArray(port.ships)) {
     for (const ps of port.ships) shipByRoster.set(Number(ps.rosterId), ps);
   }
-  const fleetIndex = Math.max(1, Math.min(4, Number(raw.fleetIndex || 1) || 1));
+  // Wave 62: fleetIndex must be 1..4 when given (used to be clamped silently, e.g. 7 -> 4)
+  let fleetIndex = 1;
+  if (raw.fleetIndex != null && raw.fleetIndex !== '') {
+    const fi = typeof raw.fleetIndex === 'string' && /^\s*\d+\s*$/.test(raw.fleetIndex) ? Number(raw.fleetIndex) : raw.fleetIndex;
+    if (!(typeof fi === 'number' && Number.isInteger(fi) && fi >= 1 && fi <= 4)) {
+      throw new Error(`fleetIndex 无效（需为 1~4 的整数，收到: ${JSON.stringify(raw.fleetIndex)}）`);
+    }
+    fleetIndex = fi;
+  }
   const ships = raw.ships.map((s, idx) => {
     if (!s || typeof s !== 'object') throw new Error(`第 ${idx + 1} 艘舰配置无效`);
     const rosterId = Number(s.rosterId || 0);
@@ -310,8 +394,8 @@ function normalizePlanInput(raw, port = null) {
     return {
       rosterId,
       name,
-      slots: rawSlots.map(toPlanSlot),
-      exSlot: toPlanSlot(rawEx),
+      slots: rawSlots.map((sp, j) => strictPlanSlot(sp, `第 ${idx + 1} 艘舰第 ${j + 1} 格装备`)),
+      exSlot: strictPlanSlot(rawEx, `第 ${idx + 1} 艘舰补强增设装备`),
     };
   });
   const out = {
@@ -375,15 +459,59 @@ function writeRawJsonAtomic(target, data) {
   fs.renameSync(tmp, target);
 }
 
+// Wave 62: a plan.json that is not valid JSON is reported (409, Chinese message) instead of a raw JSON.parse error, and is
+// never merged into or replaced silently: append / select / remove refuse, a replacing push backs it up first.
+function planCorruptError(target) {
+  const e = new Error(`POI 方案文件已损坏（不是有效的 JSON）：${target}。请先修复该文件；覆盖推送（--push-plan / 「推送到 POI」）会先把它备份为 .corrupt-<时间>.bak 再写入，brainoff plan clear 会删除它`);
+  e.code = 'PLAN_CORRUPT';
+  e.statusCode = 409;
+  return e;
+}
+
+function backupCorruptPlan(target) {
+  if (!fs.existsSync(target)) return null;
+  try {
+    JSON.parse(fs.readFileSync(target, 'utf8'));
+    return null;
+  } catch (_) {
+    const backup = `${target}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}.bak`;
+    fs.copyFileSync(target, backup);
+    return backup;
+  }
+}
+
+// Wave 62: activeIndex indexes the file's plans array; resolve it there before dropping invalid entries (it used to be
+// applied to the filtered list, so an invalid plan before the active one activated the wrong plan). An invalid active entry
+// falls to the next valid plan after it, else the last valid one. Mirrored in plugin/sortie-matcher.js parsePlanFileObject.
+function resolveActivePlan(plans, activeIndex) {
+  const valid = [];
+  const pos = [];
+  plans.forEach((p, i) => {
+    if (p && typeof p === 'object' && Array.isArray(p.ships) && p.ships.length > 0) {
+      valid.push(p);
+      pos.push(i);
+    }
+  });
+  if (!valid.length) return { valid, idx: 0 };
+  const raw = Math.max(0, Math.min(plans.length - 1, Math.trunc(Number(activeIndex)) || 0));
+  let idx = pos.findIndex((i) => i >= raw);
+  if (idx < 0) idx = valid.length - 1;
+  return { valid, idx };
+}
+
 function readPoiPlan(customPath = null) {
   const target = customPath || resolveDefaultPlanPath();
   if (!fs.existsSync(target)) return { path: target, plan: null, plans: [], activeIndex: 0 };
-  const parsed = JSON.parse(fs.readFileSync(target, 'utf8'));
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(target, 'utf8'));
+  } catch (_) {
+    throw planCorruptError(target);
+  }
   if (!parsed || typeof parsed !== 'object') return { path: target, plan: null, plans: [], activeIndex: 0 };
   if (Array.isArray(parsed.plans)) {
-    const valid = parsed.plans.filter((p) => p && Array.isArray(p.ships) && p.ships.length > 0);
+    const { valid, idx } = resolveActivePlan(parsed.plans, parsed.activeIndex);
     if (!valid.length) return { path: target, plan: null, plans: [], activeIndex: 0 };
-    const idx = Math.max(0, Math.min(valid.length - 1, Number(parsed.activeIndex) || 0));
     return { path: target, plan: valid[idx], plans: valid, activeIndex: idx };
   }
   if (Array.isArray(parsed.ships) && parsed.ships.length > 0) {
@@ -392,9 +520,11 @@ function readPoiPlan(customPath = null) {
   return { path: target, plan: null, plans: [], activeIndex: 0 };
 }
 
+// Same plan on append: equal ids when both have one (Wave 62: different ids are different plans even under one title),
+// otherwise equal (title, map). Mirrored in plugin/sortie-matcher.js samePlanKey.
 function matchSamePlanKey(a, b) {
   if (!a || !b) return false;
-  if (a.id && b.id && a.id === b.id) return true;
+  if (a.id && b.id) return String(a.id) === String(b.id);
   return Boolean(a.title && b.title && a.title === b.title && (a.map || '') === (b.map || ''));
 }
 
@@ -406,14 +536,13 @@ function writePoiPlan(input, customPath = null, opts = {}) {
 
   let finalPlans = incoming.plans.slice();
   let finalIdx = Math.max(0, Math.min(finalPlans.length - 1, incoming.activeIndex));
+  let backupPath = null;
 
-  if (opts.append) {
-    let existing = [];
-    try {
-      existing = readPoiPlan(target).plans || [];
-    } catch (_) {
-      existing = [];
-    }
+  if (!opts.append) {
+    backupPath = backupCorruptPlan(target);
+  } else {
+    // a corrupt file throws here (planCorruptError, 409): appending never drops an unreadable file silently
+    const existing = readPoiPlan(target).plans || [];
     finalPlans = existing.slice();
     let lastPos = finalPlans.length ? finalPlans.length - 1 : 0;
     for (const p of incoming.plans) {
@@ -436,6 +565,7 @@ function writePoiPlan(input, customPath = null, opts = {}) {
     plan: finalPlans[finalIdx],
     plans: finalPlans,
     activeIndex: finalIdx,
+    ...(backupPath ? { backupPath } : {}),
   };
 }
 
@@ -455,7 +585,7 @@ function selectPoiPlan(index, customPath = null) {
 function removePoiPlan(index, customPath = null) {
   const target = customPath || resolveDefaultPlanPath();
   const cur = readPoiPlan(target);
-  if (!cur.plans.length) return { path: target, plan: null, plans: [], activeIndex: 0, cleared: true };
+  if (!cur.plans.length) throw new Error('当前没有方案，无需删除'); // Wave 62: used to report 「已清空全部方案」
   const idx = Number(index);
   if (!Number.isInteger(idx) || idx < 0 || idx >= cur.plans.length) {
     throw new Error(`方案索引超出范围 (0~${cur.plans.length - 1})`);
@@ -485,7 +615,16 @@ function clearPoiPlan(customPath = null) {
 module.exports = {
   resolvePoiDataDir,
   resolveDefaultPlanPath,
+  resolveDefaultSnapshotPath,
   normalizeFormationId,
+  nodeFormationValue,
+  mergePlanFormations,
+  extractOptFormations,
+  fleetHash,
+  fleetPlanId,
+  shipNameDigest,
+  matchSamePlanKey,
+  resolveActivePlan,
   normalizeFormations,
   normalizeRouteChoices,
   normalizeNightNodes,

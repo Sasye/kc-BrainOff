@@ -1,7 +1,6 @@
 'use strict';
 
 const fs = require('fs');
-const path = require('path');
 const { ETYPE, STYPE, FORMATIONS } = require('./constants');
 const { withRng, createTrialRngs, createLbasRng, createDetectRng, DETECT_SEED_SALT, mulberry32, binomialCI95Pct, binomialCI95BoundsPct } = require('./rng');
 const {
@@ -12,11 +11,15 @@ const {
   isTaiha,
   isChuuhaOrWorse,
   hasDamcon,
+  applyFlagshipDamecon,
 } = require('./combat');
 const { createSortieSpecialState } = require('./specialAttacks');
 // Phase D (E1 / E2): route context (visited nodes + validated player branch choices)
 const RK = require('../data/routeKit');
 const { makeRouteCtx, resolveRouteChoices } = RK;
+// Wave 61: transport (TP) gauges -- every TP code path below is gated on mapDef.gauge.tp (TR.isTpGauge): no RNG draw, no new
+// result key on any other map
+const TR = require('./transport');
 // Phase L (LBAS, design_lbas §2.3): land-based air squadrons. Every LBAS code path below is gated on options.lbas != null
 // (and a non-null prepared object), so runs without LBAS take the original code path (no RNG draw, no new result key).
 const LB = require('./lbas');
@@ -90,10 +93,8 @@ function checkEmpiricalCompStaleness(hqLevel = null, tbl = EMPIRICAL_COMP_WEIGHT
   let newerFiles = 0;
   let dateStale = false;
   if (dataMaxTs || dataDateMax) {
-    const dir = battleDetailDir
-      || process.env.POI_BATTLE_DIR
-      || (process.env.APPDATA ? path.join(process.env.APPDATA, 'poi', 'battle-detail')
-        : (process.env.USERPROFILE ? path.join(process.env.USERPROFILE, 'AppData', 'Roaming', 'poi', 'battle-detail') : null));
+    // Wave 62: the shared battle-log resolver (POI_BATTLE_DIR > POI_DATA_DIR/battle-detail > platform poi folder)
+    const dir = battleDetailDir || EC.resolvePoiBattleDir();
     if (dir) {
       try {
         if (fs.existsSync(dir)) {
@@ -553,31 +554,62 @@ function computeEmpiricalCompWeights(mapId, nodeId, pool, hqLevel, tbl, model, e
   return none(lastN, null);
 }
 
-// Expected yields of regular map resource nodes (fuel/ammo/steel/bauxite; excludes furniture boxes/devmats/buckets/drum & daihatsu bonuses).
-// Wave 19: each value = (min+max)/2 of the wikiwiki 敵編成表「アイテム獲得」range (5-step uniform => same mean), e.g. 3-1 A
+// Expected yields of regular map resource nodes (fuel/ammo/steel/bauxite; excludes furniture boxes / devmats / buckets: the engine
+// has no income path for consumables -- e.g. 2-4 A 高速修復材+1 and 2-4 G 開発資材 are not modelled).
+// Wave 19: each base value = (min+max)/2 of the wikiwiki 敵編成表「アイテム獲得」range (5-step uniform => same mean), e.g. 3-1 A
 // 「弾薬+35～140」-> 87.5. Fixed amounts are used as-is (1-6 G 弾薬20 / M 燃料40 base without 大発, 2-5 M「燃料+70:?」, 3-5 J 弾薬+50).
 // Added the previously missing reachable resource nodes 1-4 G, 1-6 G/M, and the newly wired edges 2-4 E->D, 4-2 F->J, 7-2-2 J->K.
 // Values may be fractional (expected value per visit).
+// Wave 62: every non-EO legacy resource node carries wikiwiki's per-item bonus「:ドラム缶(+2) 大発系(+3)」(ボーキサイト: ドラム缶 +1.5,
+// 大発系 +2; the fleet total is floored, ww footnote「端数切捨て」/ 2-2「1編成合計値の小数点以下切り捨て」) -> LB(res, base) entries for
+// resourceNodeYield. 大発系 = the explicit ww list (2-2 / 資材: 大発動艇, 八九式, 特大発, 装甲艇(AB艇), 武装大発, II号, 一式砲戦車, 特二式 /
+// 特四式 / 改, R35 = routeKit LANDING_CRAFT_RESOURCE_IDS; ww footnote「特大発動艇＋戦車第11連隊は対象外」, also M4A1 DD / III号 / チハ:
+// 0), so the routing whitelist default (routeKit DAIHATSU_ROUTE_IDS_BASIC / mapDef.daihatsuWhitelist) never applies here.
+// Checked against every ww page (1-2 B, 1-3 D G, 1-4 C E G, 2-1 B, 2-2 A F, 2-3 D G H I, 2-4 D N, 3-1 A, 3-2 B, 3-4 E, 4-1 B,
+// 4-2 J K, 4-3 B J, 7-1 E I, 7-2 K: all list the bonus). EO nodes: 1-6 G / M (ww「大発動艇搭載数x5 / x10」, item list unclear) and
+// 2-5 M / N (ww「:?」) stay plain; 3-5 J gets its drum bonus (ww「弾薬+50:ドラム缶(+10)（上限値??）」, zh「50+运输桶×10？」, en cap 150).
+// 1-6 N = the goal (byPhase, below).
+const ITEM_RES = (res, base) => ({
+  [res]: base,
+  perDrum: { [res]: res === 'bauxite' ? 1.5 : 2 },
+  perDaihatsu: { [res]: res === 'bauxite' ? 2 : 3 },
+  daihatsuIds: RK.LANDING_CRAFT_RESOURCE_IDS,
+});
+// Wave 62: 1-6 N (goal) reward by gauge phase (byPhase; the sortie's gaugePhase picks one, 'all' = pre). ww 1-6「ゴール時点の入手資源
+// 一覧」: one of 燃料 / 弾薬 / 鋼材 / ボーキ, ゲージあり 燃料 300/500/700/1000, 弾薬 300/500, 鋼材 100/300, ボーキ 100/200; ゲージなし
+// 燃料 / 弾薬 / 鋼材 50/70/100, ボーキ 50;「海域クリア時(ゲージ消滅時)にもらえる資源は燃料1000で固定」(zh「每个月第7次N点的资源必然是x1000」).
+// No wiki gives the odds (ww「資材の量は完全ランダム」): each resource 1/4 and each listed amount equally likely ("?" assumption).
+// pre = 625/4 fuel, 400/4 ammo, 200/4 steel, 150/4 bauxite; final = the clearing sortie, 燃料 1000; post = (220/3)/4 fuel / ammo /
+// steel, 50/4 bauxite (en lists post-clear fuel 30/50/70/100; zh lists 鋼材 500 too: not used).
+const N16_POST = 220 / 3 / 4;
 const RESOURCE_NODE_GAINS = {
-  '1-2': { B: { ammo: 15 } },                                      // 弾薬+10～20
-  '1-3': { D: { fuel: 15 }, G: { fuel: 20 } },                     // 燃料+10～20 / +10～30
-  '1-4': { C: { steel: 15 }, E: { ammo: 15 }, G: { bauxite: 15 } }, // 鋼材+10～20 / 弾薬+10～20 / ボーキ+10～20
-  '1-6': { G: { ammo: 20 }, M: { fuel: 40 } },                     // 弾薬20+(大発x5) / 燃料40+(大発x10)
-  '2-1': { B: { steel: 20 } },                                     // 鋼材+10～30
-  '2-2': { A: { bauxite: 15 }, F: { bauxite: 25 } },               // ボーキ+10～20 / +15～35
-  '2-3': { D: { fuel: 30 }, G: { ammo: 30 }, H: { ammo: 37.5 }, I: { fuel: 30 } }, // +15～45 / +15～45 / +35,40 / +15～45
-  '2-4': { D: { fuel: 42.5 }, N: { ammo: 40 } },                   // 燃料+25?～60? / 弾薬+20～60
-  '2-5': { M: { fuel: 70 }, N: { steel: 55 } },                    // 燃料+70:? / 鋼材+50～60
-  '3-1': { A: { ammo: 87.5 } },                                    // 弾薬+35～140
-  '3-2': { B: { ammo: 100 } },                                     // 弾薬+50～150
-  '3-4': { E: { bauxite: 87.5 } },                                 // ボーキ+25～150
-  '3-5': { J: { ammo: 50 } },                                      // 弾薬+50
-  '4-1': { B: { fuel: 80 } },                                      // 燃料+40～120
-  '4-2': { J: { bauxite: 50 }, K: { steel: 50 } },                 // ボーキ+40～60 / 鋼材+20～80
-  '4-3': { B: { fuel: 60 }, J: { bauxite: 75 } },                  // 燃料+30～90 / ボーキ+50～100
-  '7-1': { E: { fuel: 15 }, I: { fuel: 40 } },                     // 燃料+10～20 / +30～50
-  '7-2-1': { K: { fuel: 32.5 } },                                  // 燃料+25～40 (unreachable in P1, kept for completeness)
-  '7-2-2': { K: { fuel: 32.5 } },                                  // 燃料+25～40 (via J->K)
+  '1-2': { B: ITEM_RES('ammo', 15) },                                           // 弾薬+10～20
+  '1-3': { D: ITEM_RES('fuel', 15), G: ITEM_RES('fuel', 20) },                    // 燃料+10～20 / +10～30
+  '1-4': { C: ITEM_RES('steel', 15), E: ITEM_RES('ammo', 15), G: ITEM_RES('bauxite', 15) }, // 鋼材+10～20 / 弾薬+10～20 / ボーキ+10～20
+  '1-6': {
+    G: { ammo: 20 },                                                          // 弾薬20+(大発x5, cap 40: not modelled)
+    M: { fuel: 40 },                                                          // 燃料40+(大発x10, cap 80: not modelled)
+    N: { byPhase: {
+      pre: { fuel: 625 / 4, ammo: 400 / 4, steel: 200 / 4, bauxite: 150 / 4 },
+      final: { fuel: 1000 },
+      post: { fuel: N16_POST, ammo: N16_POST, steel: N16_POST, bauxite: 50 / 4 },
+    } },
+  },
+  '2-1': { B: ITEM_RES('steel', 20) },                                          // 鋼材+10～30
+  '2-2': { A: ITEM_RES('bauxite', 15), F: ITEM_RES('bauxite', 25) },              // ボーキ+10～20 / +15～35
+  '2-3': { D: ITEM_RES('fuel', 30), G: ITEM_RES('ammo', 30), H: ITEM_RES('ammo', 37.5), I: ITEM_RES('fuel', 30) }, // +15～45 / +15～45 / +35,40 / +15～45
+  '2-4': { D: ITEM_RES('fuel', 42.5), N: ITEM_RES('ammo', 40) },                  // 燃料+25?～60? / 弾薬+20～60
+  '2-5': { M: { fuel: 70 }, N: { steel: 55 } },                               // 燃料+70:? / 鋼材+50～60:? (EO, bonus unknown)
+  '3-1': { A: ITEM_RES('ammo', 87.5) },                                         // 弾薬+35～140
+  '3-2': { B: ITEM_RES('ammo', 100) },                                          // 弾薬+50～150
+  '3-4': { E: ITEM_RES('bauxite', 87.5) },                                      // ボーキ+25～150
+  '3-5': { J: { ammo: 50, perDrum: { ammo: 10 }, cap: { ammo: 150 } } },       // 弾薬+50:ドラム缶(+10) (EO; cap en 150)
+  '4-1': { B: ITEM_RES('fuel', 80) },                                           // 燃料+40～120
+  '4-2': { J: ITEM_RES('bauxite', 50), K: ITEM_RES('steel', 50) },                // ボーキ+40～60 / 鋼材+20～80
+  '4-3': { B: ITEM_RES('fuel', 60), J: ITEM_RES('bauxite', 75) },                 // 燃料+30～90 / ボーキ+50～100
+  '7-1': { E: ITEM_RES('fuel', 15), I: ITEM_RES('fuel', 40) },                    // 燃料+10～20 / +30～50
+  '7-2-1': { K: ITEM_RES('fuel', 32.5) },                                       // 燃料+25～40 (unreachable in P1, kept for completeness)
+  '7-2-2': { K: ITEM_RES('fuel', 32.5) },                                       // 燃料+25～40 (via J->K)
 };
 
 // Phase D3 (E9): per-phase draw weights. A comp may carry weightByPhase { pre?, final?, post? } (positive numbers); in that
@@ -674,13 +706,30 @@ function resolveGaugeLeft(mapDef, raw, explicitPhase = null) {
   // modelled) nor 5-1 / 6-1 (gauge { kills: 1, clearRank: 'B' } = one B-rank clear)
   const g = mapDef && mapDef.gauge;
   const kills = g && Number.isInteger(g.kills) && g.kills >= 2 && !g.clearRank ? g.kills : null;
-  if (!kills) throw badOption(`${mapId} 未建模多次击沉血条（模拟器中该海域没有按击沉次数计的血条），不能指定剩余击沉数 gaugeLeft（收到: ${JSON.stringify(raw)}）`);
+  // (Wave 61: a transport gauge counts TP, not kills -> hint at tpLeft; the message of every other map is unchanged)
+  if (!kills) throw badOption(`${mapId} 未建模多次击沉血条（模拟器中该海域没有按击沉次数计的血条），不能指定剩余击沉数 gaugeLeft（收到: ${JSON.stringify(raw)}）${TR.isTpGauge(mapDef) ? `；${mapId} 为运输血条（TP ${g.tp}），请用 --tp-left / tpLeft 指定剩余 TP` : ''}`);
   const n = typeof raw === 'number' ? raw : (typeof raw === 'string' && /^\s*\d+\s*$/.test(raw) ? Number(raw) : NaN);
   if (!Number.isInteger(n) || n < 1 || n > kills) throw badOption(`无效剩余击沉数 gaugeLeft ${JSON.stringify(raw)}（${mapId} 血条共 ${kills} 次，需为 1~${kills} 的整数；1 = 最终形态）`);
   const phase = n === 1 ? 'final' : 'pre';
   const ex = explicitPhase === undefined || explicitPhase === null || explicitPhase === '' ? null : explicitPhase;
   if (ex != null && ex !== phase) throw badOption(`剩余击沉数 ${n} 对应 ${phase} 阶段（${n === 1 ? '最终形态' : '磨血阶段'}），与 phase=${ex} 矛盾`);
   return { gaugeLeft: n, gaugePhase: phase };
+}
+
+// Wave 61: validate / resolve the tpLeft option (TP left on a transport gauge, mapDef.gauge.tp). Returns null when unset, else
+// { tpLeft } (integer 1..gauge.tp). It only sets the horizon of the clear statistics (expected sorties / clear cost): no enemy
+// pool depends on the TP left, so the phase is never changed. Throws 400 on maps without a transport gauge, a value outside
+// 1..tp, or an explicit phase post / all (the gauge is gone / mixed pools).
+function resolveTpLeft(mapDef, raw, explicitPhase = null) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const mapId = mapDef && mapDef.id;
+  if (!TR.isTpGauge(mapDef)) throw badOption(`${mapId} 不是运输血条（TP）海域，不能指定剩余 TP tpLeft（收到: ${JSON.stringify(raw)}）`);
+  const tp = mapDef.gauge.tp;
+  const n = typeof raw === 'number' ? raw : (typeof raw === 'string' && /^\s*\d+\s*$/.test(raw) ? Number(raw) : NaN);
+  if (!Number.isInteger(n) || n < 1 || n > tp) throw badOption(`无效剩余 TP tpLeft ${JSON.stringify(raw)}（${mapId} 运输血条共 ${tp} TP，需为 1~${tp} 的整数）`);
+  const ex = explicitPhase === undefined || explicitPhase === null || explicitPhase === '' ? null : explicitPhase;
+  if (ex === 'post' || ex === 'all') throw badOption(`剩余 TP tpLeft 只用于运输血条未破坏的阶段（pre / final），与 phase=${ex} 矛盾`);
+  return { tpLeft: n };
 }
 
 // Wave 33b: the enemy formation weights of a comp at an admiral level and gauge phase, first match wins:
@@ -1098,6 +1147,9 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
   let retreatedAt = null;
   let taihaShipIdx = -1;
   let bossResult = null;
+  // Wave 61: transport gauge -> TP_S of the fleet on arrival at the landing node (gauge.tpNode; else the boss / goal node)
+  const tpSpec = TR.isTpGauge(mapDef) ? mapDef.gauge : null;
+  let tpLoad = null;
   const nodeAirStates = {};
   const empiricalCompNodes = [];
   const gaugeLeftCompNodes = []; // Wave 33d: nodes drawn from the per-level KCNav pool without the empirical blend
@@ -1123,6 +1175,7 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
   let kongouAtBoss = 0;
   let subSuppliesUsed = 0; // Wave 51: 潜水艦補給物資 spent (battles where the submarine fleet attack fired)
   let urUsed = 0;          // Wave 51: 洋上補給 items consumed (before the boss battle)
+  let flagDcPending = false; // Wave 62 (audit62 S1): a Taiha flagship advanced with damage control (used at the next battle start)
   let jetSteel = 0;        // Wave 51: carrier jet assault steel (combat.js runFleetJetAssault, en Aerial_Combat Jet Steel Cost)
   // Wave 28: one record per fought node { node, rank, boss, sunk: [enemy stypes] } (read-only statistics)
   const battleLog = [];
@@ -1134,7 +1187,7 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
   // (runMonteCarlo resolves once and marks the options: no per-sortie re-validation; no RNG involved either way)
   const routeChoicesRes = options._routeChoicesResolved ? options.routeChoices
     : ((mapDef.choices || options.routeChoices != null) ? resolveRouteChoices(mapDef, options.routeChoices) : null);
-  const routeCtxObj = makeRouteCtx(mapDef, visited, routeChoicesRes);
+  const routeCtxObj = makeRouteCtx(mapDef, visited, routeChoicesRes, gaugePhase); // Wave 61: phase for 5-6-1's C (no RNG)
   // Phase L (design §2.3): LBAS state only when options.lbas is given and prepares to a non-null object. runMonteCarlo prepares
   // once per run (options._lbasPrep, may be null); direct callers prepare here. lbasRng / lbasRaidRng come from runMonteCarlo
   // (seeded runs); without them the waves draw from the Math.random in effect when the sortie started (addendum P3).
@@ -1160,6 +1213,11 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
       offRoute = true;
       break;
     }
+    // Wave 61: TP counted on arrival (before the node is handled): ships still in the fleet and not 大破 (ww / zh); damage taken
+    // later does not change it. Without tpNode: on arrival at the boss / goal node.
+    if (tpSpec && tpLoad === null && (tpSpec.tpNode ? nextNode === tpSpec.tpNode : (node.type === 'boss' || node.isGoal))) {
+      tpLoad = TR.fleetTransportPoints(allyFleet);
+    }
 
     // Phase L: an LBAS wave aimed at a non-battle node (whirlpool / resource / empty / any other type) is spent (review P3-9)
     if (lbasState && !isLbasBattleType(node.type) && LB.hasPendingWaves(lbasState, lbasPrep, nextNode)) LB.markWasted(lbasState, lbasPrep, nextNode);
@@ -1177,7 +1235,9 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
     if (node.type === 'resource' || node.type === 'empty') {
       if (node.type === 'resource') {
         // Phase D: map-level resourceGains (map modules) first, then the legacy table
-        const g = (mapDef.resourceGains && mapDef.resourceGains[nextNode]) || RESOURCE_NODE_GAINS[mapDef.id]?.[nextNode];
+        let g = (mapDef.resourceGains && mapDef.resourceGains[nextNode]) || RESOURCE_NODE_GAINS[mapDef.id]?.[nextNode];
+        // Wave 62: gauge-phase rewards (1-6 goal N): byPhase[pre / final / post], phase 'all' -> pre
+        if (g && g.byPhase) g = g.byPhase[gaugePhase] || g.byPhase.pre;
         if (g && (g.perDrum || g.perDaihatsu || g.perStype)) {
           // Phase D3: per-item / per-ship-type bonus (5-4 I, 5-5 E, 7-3 H/O, 7-4 O); plain entries keep the original path
           const y = resourceNodeYield(g, allyFleet, mapDef);
@@ -1309,6 +1369,15 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
         if (urN) urUsed += urN;
       }
 
+      // Wave 62 (audit62 S1): a Taiha flagship that advanced with damage control uses it at the start of this battle (before every
+      // phase; ww 応急修理要員 / ww 7-1「次マスで戦闘開始した瞬間発動扱い」); non-battle nodes passed on the way never get here
+      if (flagDcPending) {
+        flagDcPending = false;
+        applyFlagshipDamecon(allyFleet[0]);
+      }
+      // Wave 62 (audit62 S6): fuel / ammo each ship holds when this battle starts (refunded if it sinks in it)
+      const preBattleSupply = allyFleet.map((s) => (s.hp > 0 ? [s.fuelPct, s.ammoPct] : null));
+
       const res = withRng(combatRng, () => simulateBattle(allyFleet, enemyFleet, {
         allyFormation: allyForm,
         enemyFormation: enemyForm,
@@ -1332,6 +1401,15 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
       }));
       // LBAS waves aimed at a night-start node are spent without an attack (M§3.2; simulateBattle never calls the hook there)
       if (lbasHook && node.type === 'night_start') LB.markWasted(lbasState, lbasPrep, nextNode);
+      // Wave 62 (audit62 S6; ww「補給」/「資材」, en Resources): a ship sunk in this battle returns the fuel / ammo it held when the
+      // battle started (whole units) to the stockpile
+      for (let i = 0; i < allyFleet.length; i++) {
+        const s = allyFleet[i];
+        if (preBattleSupply[i] && !(s.hp > 0)) {
+          s._sunkRefundFuel = Math.floor(((s.fuelMax || 25) * preBattleSupply[i][0]) / 100 + 1e-6);
+          s._sunkRefundAmmo = Math.floor(((s.ammoMax || 25) * preBattleSupply[i][1]) / 100 + 1e-6);
+        }
+      }
       nodeAirStates[nextNode] = res.airState;
       {
         const sunk = [];
@@ -1363,18 +1441,25 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
       }
 
       // Retreat check (KanColle single-fleet rules):
-      // - Flagship Taiha (or sunk) ALWAYS forces immediate retreat (neither Damcon, 1-6 beforeGoal, nor retreatOnTaiha=false can bypass it!)
+      // - Flagship Taiha (or sunk) forces an immediate retreat (neither 1-6 beforeGoal nor retreatOnTaiha=false can bypass it) UNLESS
+      //   the flagship carries an unused damage-control item: then the game offers a dedicated advance / retreat screen (Wave 62
+      //   audit62 S1: ww 応急修理要員 §旗艦装備時の効果, en Emergency_Repair_Personnel, KC3 SortieManager isDameconDecision; the former
+      //   "damecon cannot bypass it" rule, review P1-6, had no source). Modelled like the escorts' damecon: advance; the item is
+      //   used at the start of the next battle (above), a goal / route reached without another battle keeps it.
       // - On 1-6 B/D (directly preceding goal N), escorts can safely advance when Taiha
       // - On normal nodes, retreat if any Taiha escort lacks a Damcon (42/43)
-      const flagTaiha = !!(allyFleet[0] && (isTaiha(allyFleet[0]) || allyFleet[0].hp <= 0));
+      const flag = allyFleet[0];
+      const flagTaiha = !!(flag && (isTaiha(flag) || flag.hp <= 0));
+      const flagDcAdvance = flagTaiha && flag.hp > 0 && hasDamcon(flag);
       const isBeforeSafeGoal = !!node.beforeGoal;
-      const mustRetreat = flagTaiha || (!isBeforeSafeGoal && retreatOnTaiha && res.anyUnprotectedTaiha);
+      const mustRetreat = (flagTaiha && !flagDcAdvance) || (!isBeforeSafeGoal && retreatOnTaiha && res.anyUnprotectedTaiha);
 
       if (mustRetreat) {
         retreatedAt = nextNode;
-        taihaShipIdx = flagTaiha ? 0 : allyFleet.findIndex((s) => (isTaiha(s) || s.hp <= 0) && !hasDamcon(s));
+        taihaShipIdx = flagTaiha && !flagDcAdvance ? 0 : allyFleet.findIndex((s) => (isTaiha(s) || s.hp <= 0) && !hasDamcon(s));
         break;
       }
+      if (flagDcAdvance) flagDcPending = true;
     }
 
     current = nextNode;
@@ -1395,30 +1480,49 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
   // Wave 27: bucket threshold rule (legacy rule, only when bucketMinMinutes > 0; runMonteCarlo normalises the options)
   const bucketRule = legacyRule && options.bucketMinMinutes > 0 ? { minMinutes: Number(options.bucketMinMinutes), cvChuuha: !!options.bucketCvChuuha } : null;
   let bucketsTaiha = 0, bucketsChuuha = 0, naturalChuuha = 0, naturalChuuhaSec = 0;
+  let sunkRefundFuel = 0, sunkRefundAmmo = 0; // Wave 62 (audit62 S6)
   for (let i = 0; i < allyFleet.length; i++) {
     const s = allyFleet[i];
     // Wave 51: 洋上補給 draws the replenished fuel / ammo from the home port at the time it is used (wikiwiki 洋上補給「補給した分
     // だけ母港の燃料弾薬が消費される」; the marriage 15% reduction is not applied to it) -> charged as is, sunk ships included.
     const urFuel = s._urFuel || 0;
     const urAmmo = s._urAmmo || 0;
-    // Wave 51: a sunk ship (hp <= 0, only with retreatOnTaiha=false) is never resupplied (ja 補給; its remaining fuel / ammo /
-    // planes are lost with it) -> no sortie fuel / ammo / bauxite charged for it (repair / buckets were already skipped).
+    // A sunk ship (hp <= 0: retreatOnTaiha=false, or a ship that entered a battle already Taiha without damecon) is never
+    // resupplied and costs no bauxite / repair / buckets. Wave 62 (audit62 S6; ww「補給」「例外として、艦が轟沈すると…燃料弾薬が回収
+    // される」, ww「資材」「轟沈艦が戦闘開始前に保有していた燃料および弾薬が返却される」, en Resources): the fuel / ammo it held when the
+    // battle in which it sank started go back to the stockpile -> its cost is 洋上補給 - refund (may be negative); the refund is
+    // also reported on its own (sunkRefund). (Wave 51 had read ja 補給 as "lost with it".)
     if (!(s.hp > 0)) {
-      fuelCost += urFuel;
-      ammoCost += urAmmo;
+      const rf = s._sunkRefundFuel || 0;
+      const ra = s._sunkRefundAmmo || 0;
+      sunkRefundFuel += rf;
+      sunkRefundAmmo += ra;
+      fuelCost += urFuel - rf;
+      ammoCost += urAmmo - ra;
       continue;
     }
     for (let j = 0; j < startPlanes[i].length; j++) {
       planesLost += Math.max(0, startPlanes[i][j] - (s.planes[j] || 0));
     }
-    const marriedMod = (s.lv || 1) >= 100 ? 0.85 : 1.0;
     const fMax = s.fuelMax || 25;
     const aMax = s.ammoMax || 25;
     const startFuelPct = (!fullHpStart && shipDefs[i]?.fuelPct != null) ? shipDefs[i].fuelPct : 100;
     const startAmmoPct = (!fullHpStart && shipDefs[i]?.ammoPct != null) ? shipDefs[i].ammoPct : 100;
-    // (without 洋上補給: urFuel = urAmmo = 0 and the expression is the original one)
-    fuelCost += Math.max(0, Math.floor((fMax * (startFuelPct - s.fuelPct) / 100) * marriedMod) + urFuel);
-    ammoCost += Math.max(0, Math.floor((aMax * (startAmmoPct - s.ammoPct) / 100) * marriedMod) + urAmmo);
+    // Wave 62 (audit62 S5): the amounts lost are whole units (per-battle consumption, combat.js finishBattle; maelstrom / special
+    // attack extras keep their own rounding and are floored here with them); a married ship pays floor(0.85 L) when L > 1, else L
+    // (KC3 Ship.calcResupplyCost: the 85 % applies to the resupply amount and never goes below 1). 洋上補給 is added as is.
+    const married = (s.lv || 1) >= 100;
+    const resupplyOf = (lost) => (married && lost > 1 ? Math.floor((lost * 85) / 100) : lost);
+    // The cost is what it takes to bring the ship back to its starting fuel / ammo, i.e. what the sortie burned. With --current-hp
+    // (partial start) and 洋上補給, the ship can come back with MORE than it left with: lostFuel < 0. That surplus was bought by
+    // urFuel and is still in the ship (the next resupply is that much smaller), so it is netted against urFuel on purpose:
+    // cost = urFuel + start - end = burned (e.g. start 40, burn 20, 洋上補給 +47, burn 20 -> end 47: cost 40, not 47). A full
+    // start can never end above 100 %, so lostFuel >= 0 there. (Wave 63: geminireview §41-3.3 proposed clamping lost at 0 ->
+    // not applied, it would charge the surplus left in the ship.)
+    const lostFuel = Math.floor((fMax * (startFuelPct - s.fuelPct)) / 100 + 1e-6);
+    const lostAmmo = Math.floor((aMax * (startAmmoPct - s.ammoPct)) / 100 + 1e-6);
+    fuelCost += Math.max(0, resupplyOf(lostFuel) + urFuel);
+    ammoCost += Math.max(0, resupplyOf(lostAmmo) + urAmmo);
     // Sunk ships (hp <= 0 under --no-retreat) are lost permanently and do NOT incur docking repair or bucket cost!
     if (s.hp > 0) {
       const dmg = Math.max(0, s.maxHp - s.hp);
@@ -1498,6 +1602,9 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
     bossResult,
     fuelCost,
     ammoCost,
+    // Wave 62 (audit62 S6): fuel / ammo returned by ships sunk in this sortie (already netted into fuelCost / ammoCost; key only
+    // when a ship sank)
+    ...(sunkRefundFuel || sunkRefundAmmo ? { sunkRefund: { fuel: sunkRefundFuel, ammo: sunkRefundAmmo } } : {}),
     repairFuel,
     repairSteel,
     ...(jetSteel ? { jetSteel } : {}), // Wave 51: carrier jet assault steel (only when jets attacked)
@@ -1533,6 +1640,9 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
     battleLog,
     ...(lbasRec ? { lbas: lbasRec, lbasCost: lbasRec.cost } : {}),
     ...(unsupportedBoss ? { unsupportedBoss } : {}),
+    // Wave 61 (transport gauge only): TP_S at the landing node (null = never landed) and the TP delivered by this sortie
+    // (boss S / SS: TP_S, A: floor(0.7 TP_S), else 0; unsupported boss: rank null -> 0)
+    ...(tpSpec ? { tpLoad, tpDelivered: reachedBoss && bossResult && tpLoad != null ? TR.deliveredTp(tpLoad, bossResult.rank) : 0 } : {}),
   };
 }
 
@@ -1656,6 +1766,17 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
   const glRun = options.gaugeLeft != null && options.gaugeLeft !== '' ? resolveGaugeLeft(mapDef, options.gaugeLeft, options.gaugePhase) : null;
   if (glRun) options = { ...options, gaugeLeft: glRun.gaugeLeft, gaugePhase: glRun.gaugePhase };
   else if (options.gaugeLeft != null) { options = { ...options }; delete options.gaugeLeft; }
+  // Wave 61: transport gauge (mapDef.gauge.tp) -> per-run TP aggregation; tpLeft (TP left, 400 on bad values / maps without a TP
+  // gauge) only sets the horizon of the clear statistics. Absent on every other map (no key, no work).
+  const tpRun = options.tpLeft != null && options.tpLeft !== '' ? resolveTpLeft(mapDef, options.tpLeft, options.gaugePhase) : null;
+  const tpSpec = TR.isTpGauge(mapDef) ? mapDef.gauge : null;
+  const tpAgg = tpSpec ? {
+    H: tpRun ? tpRun.tpLeft : tpSpec.tp,
+    hist: new Map(),     // delivered TP -> trials
+    costBy: new Map(),   // delivered TP -> sum of compositeCost (cost-to-clear CI)
+    loadHist: new Map(), // TP_S at the landing node -> landed trials
+    landed: 0, sRuns: 0, aRuns: 0, sum: 0, sum2: 0,
+  } : null;
   const legacyRuleRun = options.bucketRule === 'legacy';
   const bucketRuleRun = legacyRuleRun && options.bucketMinMinutes > 0 ? { thresholdMinutes: options.bucketMinMinutes, cvChuuha: !!options.bucketCvChuuha } : null;
   // Wave 37: time rule parameters of the run (null under the legacy rule)
@@ -1692,6 +1813,7 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
   let sunkSorties = 0, totalSunkShips = 0;
   let totalFuel = 0, totalAmmo = 0, totalRepFuel = 0, totalRepSteel = 0, totalRepMin = 0, totalJetSteel = 0;
   let totalBaux = 0, totalResCost = 0, totalCompositeCost = 0, totalBuckets = 0, totalDamcon = 0;
+  let totalSunkRefundFuel = 0, totalSunkRefundAmmo = 0; // Wave 62 (audit62 S6)
   let totalGainFuel = 0, totalGainAmmo = 0, totalGainSteel = 0, totalGainBaux = 0, totalGainVal = 0;
   let sumCompCostSq = 0, sumCompCostS = 0;
   let totalBucketsTaiha = 0, totalBucketsChuuha = 0, totalNaturalChuuha = 0, totalNaturalChuuhaMin = 0, totalUnbucketedMin = 0;
@@ -1754,6 +1876,8 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
     if (mtC.hasNodes) trialMetrics.nodeWins = new Uint8Array(trials);
     if (mtC.hasKills) trialMetrics.kills = new Uint8Array(trials);
   }
+  // Wave 61: per-trial delivered TP (a sortie can exceed 255 TP) on transport maps only
+  if (trialMetrics && tpAgg) trialMetrics.tp = new Uint16Array(trials);
 
   for (let t = 0; t < trials; t++) {
     let simOpts = baseSimOpts;
@@ -1772,6 +1896,7 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
     if (r.unsupportedBoss) { unsupportedBossTrials++; unsupportedBossNode = r.unsupportedBoss; }
     totalFuel += r.fuelCost;
     totalAmmo += r.ammoCost;
+    if (r.sunkRefund) { totalSunkRefundFuel += r.sunkRefund.fuel; totalSunkRefundAmmo += r.sunkRefund.ammo; }
     totalRepFuel += r.repairFuel;
     totalRepSteel += r.repairSteel;
     totalJetSteel += r.jetSteel || 0;
@@ -1914,6 +2039,16 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
     }
     sumCompCostSq += r.compositeCost * r.compositeCost;
     if (isS) sumCompCostS += r.compositeCost;
+    if (tpAgg) { // Wave 61 (transport gauge only)
+      const d = r.tpDelivered || 0;
+      tpAgg.hist.set(d, (tpAgg.hist.get(d) || 0) + 1);
+      tpAgg.costBy.set(d, (tpAgg.costBy.get(d) || 0) + r.compositeCost);
+      tpAgg.sum += d;
+      tpAgg.sum2 += d * d;
+      if (r.tpLoad != null) { tpAgg.landed++; tpAgg.loadHist.set(r.tpLoad, (tpAgg.loadHist.get(r.tpLoad) || 0) + 1); }
+      if (d > 0) { if (isS) tpAgg.sRuns++; else tpAgg.aRuns++; }
+      if (trialMetrics) trialMetrics.tp[t] = Math.min(65535, d);
+    }
 
     if (trialMetrics) {
       trialMetrics.bossReach[t] = r.reachedBoss ? 1 : 0;
@@ -2138,6 +2273,11 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
       sortieFuel: Math.round(totalFuel / trials),
       repairFuel: Math.round(totalRepFuel / trials),
       ammo: Math.round(totalAmmo / trials),
+      // Wave 62 (audit62 S6): average fuel / ammo returned by sunk ships (already netted into fuel / sortieFuel / ammo and the
+      // resource totals; key only when a ship sank in some trial)
+      ...(totalSunkRefundFuel || totalSunkRefundAmmo ? {
+        sunkRefund: { fuel: Number((totalSunkRefundFuel / trials).toFixed(2)), ammo: Number((totalSunkRefundAmmo / trials).toFixed(2)) },
+      } : {}),
       steel: Math.round((totalRepSteel + totalJetSteel) / trials), // repair steel + carrier jet assault steel (Wave 51)
       ...(totalJetSteel > 0 ? { jetSteel: Math.round(totalJetSteel / trials) } : {}),
       bauxite: Math.round(totalBaux / trials),
@@ -2231,8 +2371,107 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
     out.unsupportedBoss = { node: unsupportedBossNode, reachRate: pct(unsupportedBossTrials) };
     out.unsupportedWarning = `${mapDef.id} Boss ${unsupportedBossNode} 为敌联合舰队，引擎尚未支持，S/A 胜率不可用（仅统计路线、到达率与基地航空队）`;
   }
+  // Wave 61: transport gauge statistics (result key `transport`, rates / ci95 / ci95Bounds .tpScore and trialMetrics.tpScore only
+  // on maps that declare gauge.tp; the clear statistics only in the phases where the gauge still stands: pre / final)
+  if (tpAgg) {
+    const phaseRun = options.gaugePhase || 'pre';
+    const tb = buildTransportStats(tpAgg, {
+      trials, phase: phaseRun, gauge: tpSpec, bossNode: Object.keys(mapDef.nodes || {}).find((k) => mapDef.nodes[k] && mapDef.nodes[k].type === 'boss') || null,
+      meanCost: totalCompositeCost / trials, sumCost2: sumCompCostSq,
+      perSortie: {
+        fuel: (totalFuel + totalRepFuel) / trials, ammo: totalAmmo / trials, steel: (totalRepSteel + totalJetSteel) / trials,
+        bauxite: totalBaux / trials, resourceCost: totalResCost / trials, buckets: totalBuckets / trials,
+      },
+    });
+    out.transport = tb.transport;
+    if (tb.score) {
+      out.rates.tpScore = tb.score.value;
+      out.ci95.tpScore = tb.score.ci95;
+      out.ci95Bounds.tpScore = tb.score.bounds;
+      if (trialMetrics) trialMetrics.tpScore = TR.tpPseudoValues(trialMetrics.tp, tb.yOf);
+    }
+  }
   if (trialMetrics) out.trialMetrics = trialMetrics;
   return out;
+}
+
+// Wave 61: transport block of runMonteCarlo. Sorties are i.i.d. (each starts at full HP / supply), so with X = TP delivered by one
+// sortie (empirical distribution of the run) and H = TP left (tpLeft, else gauge.tp):
+//   expectedSorties E[N] = transport.expectedSorties DP (transport.js; the last sortie only needs the remainder), clearWithin[k] =
+//   P(N <= k), costToClear = E[N] x E[compositeCost] (Wald's identity: N is a stopping time of the i.i.d. sortie sequence), the
+//   same for buckets / resources. CIs: delta method (influence function of E[N]; cost ratio mean(C) / mean(y) with the per-trial
+//   pseudo-values y of 1 / E[N], whose mean is exactly 1 / E[N]). rates.tpScore = 100 / E[N] (gauge clears per 100 sorties).
+const TP_CLEAR_KMAX = 10;
+function buildTransportStats(agg, ctx) {
+  const { trials, phase, gauge } = ctx;
+  const pctT = (x) => Number(((x / trials) * 100).toFixed(1));
+  const loads = [...agg.loadHist.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0]);
+  let loadSum = 0, loadMin = Infinity, loadMax = -Infinity;
+  for (const [x, c] of agg.loadHist) { loadSum += x * c; if (x < loadMin) loadMin = x; if (x > loadMax) loadMax = x; }
+  const mode = loads.length ? loads[0][0] : null;
+  const avg = agg.sum / trials;
+  const varX = Math.max(0, agg.sum2 / trials - avg * avg);
+  const transport = {
+    gauge: gauge.tp,
+    tpLeft: agg.H,
+    tpNode: gauge.tpNode || ctx.bossNode,
+    phase,
+    landRate: pctT(agg.landed),
+    load: agg.landed ? { mean: Number((loadSum / agg.landed).toFixed(1)), min: loadMin, max: loadMax, s: mode, a: TR.aRankTp(mode) } : null,
+    deliverRates: { S: pctT(agg.sRuns), A: pctT(agg.aRuns), none: pctT(trials - agg.sRuns - agg.aRuns) },
+    avgTp: Number(avg.toFixed(2)),
+    avgTpCI95: Number((1.96 * Math.sqrt(varX / trials)).toFixed(2)),
+    dist: [...agg.hist.entries()].sort((a, b) => b[0] - a[0]).map(([tp, c]) => ({ tp, rate: pctT(c) })),
+  };
+  if (phase === 'post' || phase === 'all') {
+    transport.notice = phase === 'post'
+      ? '阶段 post = 运输血条已破坏（Boss 为破坏后编成），不计算清空统计'
+      : '阶段 all = 混合各阶段编成，不计算清空统计';
+    return { transport, score: null, yOf: null };
+  }
+  const H = agg.H;
+  const sm = TR.tpClearSummary(agg.hist, trials, H, TP_CLEAR_KMAX);
+  const r2 = (x) => Number(x.toFixed(2));
+  const clearWithin = {};
+  sm.clearWithin.forEach((p, i) => { clearWithin[i + 1] = Number((p * 100).toFixed(1)); });
+  const bps = TR.tpBreakpoints(H).filter((b) => b.tp <= H);
+  const rung = mode != null ? bps.filter((b) => b.tp <= mode).pop() || null : null;
+  const next = mode != null ? bps.filter((b) => b.tp > mode).slice(0, 3) : bps.slice(0, 3);
+  Object.assign(transport, {
+    expectedSorties: sm.expectedSorties != null ? Number(sm.expectedSorties.toFixed(3)) : null,
+    expectedSortiesCI95: sm.expectedSorties != null ? [r2(Math.max(1, sm.expectedSorties - 1.96 * sm.seSorties)), r2(sm.expectedSorties + 1.96 * sm.seSorties)] : null,
+    clearWithin,
+    rung,
+    nextBreakpoints: next,
+  });
+  if (sm.expectedSorties == null) {
+    transport.notice = '没有任何一次出击运输成功（未到达揚陆点或 Boss 未取得 A 胜以上），无法清空运输血条';
+    return { transport, score: { value: 0, ci95: 0, bounds: [0, 0] }, yOf: null };
+  }
+  const N = sm.expectedSorties;
+  const ps = ctx.perSortie;
+  // cost to clear R = mean(C) / mean(y) = E[C] x E[N]; psi_i = (C_i - R y_i) / mean(y) -> var = (E[C^2] - 2R E[Cy] + R^2 E[y^2]) / ybar^2
+  const R = ctx.meanCost * N;
+  const ybar = 1 / N;
+  let eCy = 0, eY2 = 0;
+  for (const [x, c] of agg.hist) {
+    const y = sm.yOf.get(x);
+    eCy += (agg.costBy.get(x) || 0) * y;
+    eY2 += c * y * y;
+  }
+  eCy /= trials;
+  eY2 /= trials;
+  const varPsi = Math.max(0, (ctx.sumCost2 / trials - 2 * R * eCy + R * R * eY2) / (ybar * ybar));
+  const hwCost = 1.96 * Math.sqrt(varPsi / trials);
+  Object.assign(transport, {
+    costToClear: Math.round(R),
+    costToClearCI95: [Math.max(0, Math.round(R - hwCost)), Math.round(R + hwCost)],
+    resourceToClear: { fuel: Math.round(ps.fuel * N), ammo: Math.round(ps.ammo * N), steel: Math.round(ps.steel * N), bauxite: Math.round(ps.bauxite * N), resourceCost: Math.round(ps.resourceCost * N) },
+    bucketsToClear: r2(ps.buckets * N),
+  });
+  const g = sm.tpScore;
+  const hw = 1.96 * sm.seScore;
+  return { transport, score: { value: r2(g), ci95: r2(hw), bounds: [r2(Math.max(0, g - hw)), r2(Math.min(100, g + hw))] }, yOf: sm.yOf };
 }
 
 // --- Wave 28 (Phase C) aggregation helpers ---
@@ -2322,6 +2561,7 @@ module.exports = {
   COST_PER_MIN_UNITS,
   filterNodeComps,
   resolveGaugeLeft, // Wave 33d (CLI / HTTP / optimizer validation)
+  resolveTpLeft,    // Wave 61 (transport gauge: TP left; CLI / HTTP / optimizer validation)
   nodeDrawPool, // Wave 33d (tests)
   applyEmpiricalCompWeights,
   compHqBandIds, // Wave 38 (tests / diagnostics)

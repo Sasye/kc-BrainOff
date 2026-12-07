@@ -29,7 +29,7 @@
 
 ### 已实装
 - **港区快照自动导出**：游戏数据变动时自动将实时舰队、装备、资源、任务与基地航空队导出为本地 `brainoff/snapshot.json`
-- **二期全 40 图离线出击模拟**：覆盖 `1-1`～`7-5` 全部常规与 EO 海域（含多血条分阶段与剩余击沉数），基于蒙特卡洛估算 Boss 到达率、S/A 胜率、斩杀率、劝退分布与资源/桶耗
+- **二期全 37 张图离线出击模拟**：覆盖 `1-1`～`7-5` 全部常规与 EO 海域（含 5-6，多血条按阶段拆为 43 个海域 id，支持剩余击沉数与 5-6 的运输条），基于蒙特卡洛估算 Boss 到达率、S/A 胜率、斩杀率、劝退分布与资源/桶耗
 - **4 阶段全局配队与配装寻优**：支持按 Boss S 胜、Boss A 胜（可选 S 胜非劣约束）、低耗成本、指定节点/到达、周常击沉、秋刀鱼渔点等目标自动选船、配装、联合分配补强增设、排格与定阵型
 - **基地航空队与演习模拟**：支持 6-4 / 6-5 / 7-4 基地航空队手动/港区/自动规划，以及演习单场胜率模拟
 - **游戏内编成 / 改装一键筛选与多方案切换**：支持一次性导入多套配置（如多图任务），在插件面板点击方案标题即可下拉切换；编成界面跨分页直接列出目标 1～6 号舰，改装界面按槽位精准筛出目标装备（仓库空闲置顶，其他舰装备自动合并在下方，优先非本队、远征舰排最后）
@@ -120,6 +120,9 @@ brainoff opt 3-3 --global --preset sanma --per-cost
 # 基地航空队（6-4 / 6-5 / 7-4）与演习
 brainoff lbas 6-4
 brainoff opt 6-5 --global --lbas auto --gauge-left 6
+
+# 5-6 第一段运输条：清空剩余 TP 的期望出击次数最少
+brainoff opt 5-6-1 --global --obj tp --tp-left 280
 brainoff pvp 1 5000 --enemy-log latest
 
 # 查看、切换、删除或清空当前 POI 方案集，或独立启动 Web UI
@@ -139,6 +142,6 @@ brainoff server 3456
 | `POI_DATA_DIR` | POI 数据根目录 | Windows: `%APPDATA%\poi`；macOS: `~/Library/Application Support/poi`；Linux: `~/.config/poi` |
 | `KC_SNAPSHOT_PATH` | 港区快照路径 | `<POI_DATA_DIR>/brainoff/snapshot.json` |
 | `KC_PLAN_PATH` | 一键筛选方案路径 | `<POI_DATA_DIR>/brainoff/plan.json` |
-| `POI_BATTLE_DIR` | POI 战斗日志目录（经验敌编成） | `<POI_DATA_DIR>/battle-detail` |
+| `POI_BATTLE_DIR` | POI 战斗日志目录（经验敌编成、演习日志） | `<POI_DATA_DIR>/battle-detail` |
 | `KC_CACHE_DIR` | 日志解析缓存目录 | 系统本地缓存目录 `brainoff` |
-| `PORT` / `BRAINOFF_PORT` | Web UI 监听端口（仅 `127.0.0.1`） | `3456` |
+| `BRAINOFF_PORT` / `PORT` | Web UI 监听端口（仅 `127.0.0.1`，1~65535；`brainoff server <端口>` 的参数优先，其次 `BRAINOFF_PORT`，再次 `PORT`） | `3456` |

@@ -583,6 +583,59 @@ function explainCounterShortfall(port, ct, available, usableShips, c = {}, minLv
   return { text: `${ct.label}：${what}${extra ? `（另有 ${extra}）` : ''}`, minLvFiltered: [...groups.keys()].some((r) => r.startsWith('被 minLv')) };
 }
 
+// Wave 65 (geminireview §43 P2): ships named by --require-flag-ship (by name; flagship types aside) or by a --require-group term
+// that asks for them (op >=, or = with n > 0; not <= / = 0, which only limit) are exempt from minLv like --include (both
+// optimizers, same filter). Returns null without such names, else s -> 'flag' | 'group' | null (the naming source; flag first).
+function namedShipPred(compiled, port) {
+  if (!compiled) return null;
+  const flagOk = compiled.flagNames && compiled.flagNames.length ? makeFlagPred([], compiled.flagNames, port) : null;
+  const groups = (compiled.counters || []).filter((ct) => ct.kind === 'group' && (ct.op === '>=' || (ct.op === '=' && ct.n > 0)));
+  if (!flagOk && !groups.length) return null;
+  return (s) => (flagOk && flagOk(s) ? 'flag' : (groups.some((ct) => ct.match(s)) ? 'group' : null));
+}
+// One note line per source for the named ships actually admitted below minLv (ships = the optimizer's usable pool after the
+// identity dedup; --include ships excluded by isMust: they are exempt anyway). e.g.
+// 「旗舰 大鲸 Lv7 低于 minLv=10，因 --require-flag-ship 点名已放行」
+function minLvExemptNotes(ships, named, minLv, isMust = () => false) {
+  if (!named) return [];
+  const by = { flag: [], group: [] };
+  for (const s of ships) {
+    if (s.lv >= minLv || isMust(s)) continue;
+    const src = named(s);
+    if (src) by[src].push(`${s.name} Lv${s.lv}`);
+  }
+  const out = [];
+  if (by.flag.length) out.push(`旗舰 ${by.flag.join('、')} 低于 minLv=${minLv}，因 --require-flag-ship 点名已放行`);
+  if (by.group.length) out.push(`${by.group.slice(0, 6).join('、')}${by.group.length > 6 ? ` 等 ${by.group.length} 艘` : ''} 低于 minLv=${minLv}，因 --require-group 点名已放行`);
+  return out;
+}
+// "旗舰限制 [大鲸]：可用 0 艘（另有 大鲸 Lv1 远征中）": like explainCounterShortfall for the flagship predicate (named ships are
+// exempt from minLv, so only their other filters show); names the port does not hold are listed as such.
+function explainFlagShortfall(port, compiled, usableShips, c = {}, minLv = 10) {
+  const named = namedShipPred(compiled, port);
+  const usableKeys = new Set(usableShips.map((s) => shipIdentityKey(s)));
+  const exclHit = excludeMatcher(c, port);
+  const groups = new Map();
+  const seen = new Set();
+  for (const s of port.ships) {
+    if (!compiled.flagPred(s)) continue;
+    const k = shipIdentityKey(s);
+    if (usableKeys.has(k) || seen.has(k)) continue;
+    const r = filteredReason(s, c, named && named(s) ? -Infinity : minLv, exclHit) || '不满足其它限制（出击限制等）';
+    seen.add(k);
+    if (!groups.has(r)) groups.set(r, []);
+    groups.get(r).push(`${s.name} Lv${s.lv}`);
+  }
+  const parts = [...groups.entries()].map(([r, list]) => `${list.slice(0, 6).join('、')}${list.length > 6 ? ` 等 ${list.length} 艘` : ''} ${r}`);
+  const missing = (compiled.flagNames || []).filter((q) => !resolveUniqueIdentity(port, q));
+  if (missing.length) parts.push(`港区中没有 ${missing.join('、')}`);
+  const extra = parts.join('；');
+  return {
+    text: `旗舰限制 ${flagLimitText(compiled.flagTypes, compiled.flagNames)}：可用 0 艘${extra ? `（另有 ${extra}）` : ''}`,
+    minLvFiltered: [...groups.keys()].some((r) => r.startsWith('被 minLv')),
+  };
+}
+
 // Constraint-aware skeleton DP (exact counts + deterministic unranking over per-bucket take counts).
 // bkSizes[b] = ships in bucket b; bkMatch[b][i] = bucket b counts toward counter i (uniform per bucket: stype + group/flag
 // mask are part of the bucket key); counters = [{op, n}] (>= saturates at n, <= / = drop transitions above n);
@@ -728,6 +781,7 @@ module.exports = {
   excludeMatcher,
   validateTaskAndRosterInputs,
   explainCounterShortfall,
+  namedShipPred, minLvExemptNotes, explainFlagShortfall, // Wave 65
   createConstrainedEnumerator,
   opOk,
 };

@@ -38,6 +38,10 @@ const aarOf = getPlaneAAR;
 // Target categories for the special-bomber tables (EN-LB "LBAS Special Bombers", EN-ACC Acc_Sp).
 function targetCat(t) {
   if (t.isInstallation) return 'INST';
+  return stypeCat(t);
+}
+// the ship-type column alone (installations included: 砲台小鬼 stype 9 / 集積地棲姫 stype 10 -> 'BB')
+function stypeCat(t) {
   switch (t.stype) {
     case STYPE.DD: return 'DD';
     case STYPE.CL: case STYPE.CLT: case STYPE.CT: return 'CL';
@@ -87,6 +91,8 @@ const ACC_SP = {
   484: { DD: -5, CL: 5, AV: 5, CA: 5, BB: 5, CV: 5 },
   459: { DD: 13, CL: 17, AV: 17, CA: 22, BB: 30, CV: 30, INST: -11, PT: 0 }, // installation "-11?"
 };
+// Wave 62 (audit62 A8): planes whose Acc_Sp vs an installation is looked up in the installation's ship-type column
+const ACC_SP_STYPE_FOR_INST = new Set([453, 454, 444, 484]);
 // Mod_BossAcc (EN-ACC LBAS): 戦艦棲姫 1557 / 戦艦夏姫 1696-1698 / 空母棲姫 1586 1.1; 砲台小鬼 1665-1667 "1.05~1.08";
 // トーチカ小鬼 "1.04~1.08"; 対空小鬼 "1.12~1.25"; PT Imp 0.95 (B-25 0.85). Ranges -> midpoint "?".
 function bossAccMod(target, planeId) {
@@ -137,18 +143,18 @@ const lbrFpOf = (p) => (p.type2 === 49 ? ((p.los || 0) >= 9 ? 1.18 : 1.15) : 1);
 const lbrAtkOf = (p) => (p.type2 === 49 ? (Number(p.id) === 312 ? 1.15 : 1.125) : 1);
 const lbrDefOf = (p) => (p.type2 === 49 ? ((p.los || 0) >= 9 ? 1.24 : 1.18) : 1);
 
-// Jet steel per plane per wave (M§1.4, EN-AC / EN-JET): 橘花改 200 2.6, 噴式景雲改 199 2.8, Ho229 561 3.3 (in tenths for exact
-// integer ceil); 震電改三 2.2 is not in the current api_start2 (id unknown, no entry). Charged per executed wave per jet slot that
-// flies (n > 0 at wave start) as ceil(18 × k): EN-AC / EN-JET "because LBAS squadrons are refilled between waves, jets will always
-// cost the full 18 planes per wave" (explicit wiki text, review P3-3; losing value: the addendum's ceil(n_at_wave_start × k)).
-// The jet assault itself is not charged separately "?".
-const JET_STEEL_X10 = { 200: 26, 199: 28, 561: 33 };
+// Jet steel per plane per wave (M§1.4, EN-AC / EN-JET): 橘花改 200 2.6, 噴式景雲改 199 2.8, Ho229 561 3.3, 震電改三(試製 噴式震電)
+// 548 2.2 (in tenths for exact integer ceil; Wave 62 audit62 A5: 548 is in api_start2 — the old note "not in the current
+// api_start2" was wrong; en Aerial_Combat Jets Steel Cost「Shinden Kai 3 (Prototype Jet Shinden): 2.2」). Charged per executed wave
+// per jet slot that flies (n > 0 at wave start) as ceil(18 × k): EN-AC / EN-JET "because LBAS squadrons are refilled between waves,
+// jets will always cost the full 18 planes per wave" (explicit wiki text, review P3-3; losing value: the addendum's
+// ceil(n_at_wave_start × k)). The jet assault itself is not charged separately "?".
+const JET_STEEL_X10 = { 200: 26, 199: 28, 561: 33, 548: 22 };
 const JET_STEEL_PLANES = 18;
 
 // Stage-1 shootdown resistance K1 / K2 (EN-AC "air-state shootdown resistance"): rotorcraft / liaison (types 25 / 26 except
 // the ASW Hayabusa 20th) 0.85/0.95 (AI), 0.5/0.5 (AD), 0.20/0.35 (AP), AS / AS+ "<0.20/<0.35" -> 0.20/0.35 "?".
 const ROTOR_K = { 5: [0.85, 0.95], 4: [0.5, 0.5], 3: [0.2, 0.35], 2: [0.2, 0.35], 1: [0.2, 0.35] };
-const isJetPlane = (p) => p.type2 === 57 || p.type2 === 58 || p.type2 === 56 || p.type2 === 59;
 const isRotorPlane = (p) => (p.type2 === 25 || p.type2 === 26) && !LD.HAYABUSA_20TH_IDS.has(Number(p.id));
 
 // Contact (M§4.1 + D26): trigger planes = carrier recon 9/94, seaplane recon 10, flying boat 41, land recon 49 (D5, ZH-AIR;
@@ -553,9 +559,12 @@ function markWasted(state, prep, node) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Stage-1 own losses (M§4.1, EN-AC / WW-AIR): floor(n·(K1·U(0, C/3) + K2·C/4)/10); jets as combat.js (×0.6 on the bracket);
 // rotorcraft K1/K2 (ROTOR_K "?" for AS / AS+). Exposed for the bounds test.
+// Wave 62 (audit62 A5): the ×0.6 jet resistance is the Jet Keiun / Kikka column of the en K1/K2 table = the jet fighter-bombers
+// (type 57) only, as the fleet Stage 1 (combat.js runAerialCombat); jet fighters (56, e.g. 震電改三), type 58 and 59 take the
+// normal loss.
 function ownStage1Loss(p, n, airState) {
   const Cst = AIR_STATES[airState].C;
-  if (isJetPlane(p)) return Math.floor(n * (randFloat(0, Cst / 3) + Cst / 4) / 10 * 0.6);
+  if (p.type2 === 57) return Math.floor(n * (randFloat(0, Cst / 3) + Cst / 4) / 10 * 0.6);
   if (isRotorPlane(p)) {
     const [k1, k2] = ROTOR_K[airState];
     return Math.floor(n * (k1 * randFloat(0, Cst / 3) + k2 * Cst / 4) / 10);
@@ -689,7 +698,11 @@ function pickLbasTarget(nc, wantSub, plane = null) {
 // Crit% = profCrit + 1 (LBAS crit coefficient 0, EN-ACC / ZH-HIT); one roll R in [0,100): R < Crit% crit, else R < Hit% hit.
 // (WW/ZH 95 + 7·acc with ×1.1 vs CF = losing model; orange morale ×1.0 "?".)
 function lbasHitRates(p, target, isCF) {
-  const cat = PT_IDS.has(target.masterId) && Number(p.id) === 459 ? 'PT' : targetCat(target);
+  let cat = PT_IDS.has(target.masterId) && Number(p.id) === 459 ? 'PT' : targetCat(target);
+  // Wave 62 (audit62 A8): EN-ACC's Acc_Sp rows of 453 / 454 / 444 / 484 have no installation column — an installation takes the
+  // column of its ship type (stype 9 / 10 -> the (F)BB(V) / CV column, e.g. 砲台小鬼 / 集積地棲姫). B-25 (459) keeps its own
+  // installation cell (-11?) and the damage tables (SP1 / SP_INST1 / SP3) keep 'INST'.
+  if (cat === 'INST' && ACC_SP_STYPE_FOR_INST.has(Number(p.id))) cat = stypeCat(target);
   const accSp = (ACC_SP[Number(p.id)] && ACC_SP[Number(p.id)][cat]) || 0;
   let acc = (90 + 7 * (p.acc || 0)) * bossAccMod(target, Number(p.id)) + accSp;
   if (Number(p.cond) === 3) acc *= 0.8;

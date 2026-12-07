@@ -6,11 +6,11 @@ const path = require('path');
 const { Worker } = require('worker_threads');
 const { FORMATIONS } = require('./engine/constants');
 const { cloneShipForSortie, calcFleetAirPower, calcFleetLoS33 } = require('./engine/combat');
-const { speedLabel, DEFAULT_BUCKET_COST, DEFAULT_REPAIR_MINUTE_COST, describeCompModel, resolveCompModel, resolveGaugeLeft } = require('./engine/sortie');
+const { speedLabel, DEFAULT_BUCKET_COST, DEFAULT_REPAIR_MINUTE_COST, describeCompModel, resolveCompModel, resolveGaugeLeft, resolveTpLeft } = require('./engine/sortie');
 const EC = require('./data/empiricalComps');
 const { loadPort, canEquipMaster, canEquipExSlotMaster, shipIdentityKey, matchesShipQuery, slotRestrictionWarnings } = require('./data/portLoader');
 const { MAPS, ENEMIES } = require('./data/maps');
-const { autoEquipFleet } = require('./optimizer/optimizer');
+const { autoEquipFleet, detectMapCombatTraits } = require('./optimizer/optimizer');
 const { describeTruncation, templateBaselineCutText } = require('./optimizer/globalOptimizer'); // Wave 36: truncation texts for the UI
 // Wave 26: shared stype codes + fixed roster / exclusion / task-constraint validation (same messages as the CLI)
 const FC = require('./optimizer/fleetConstraints');
@@ -25,7 +25,31 @@ const MAX_QUEUED_JOBS = 8;        // per lane (sim / optimize)
 const GLOBAL_MIN_REMAINING_MS = 5000;
 const GLOBAL_MIN_REMAINING_FRAC = 0.3;
 
-const PORT = Number(process.env.PORT || 3456);
+const DEFAULT_PORT = 3456;
+// Wave 62: one listen-port resolver for `brainoff server [port]` and `node src/server.js [port]`: explicit argument >
+// BRAINOFF_PORT > PORT > 3456 (the poi plugin starts this file with PORT = its BRAINOFF_PORT / KC_SIM_PORT); an integer
+// 1..65535, otherwise an Error with a Chinese message.
+function resolveListenPort(arg, env = process.env) {
+  const pick = [[arg, '端口参数'], [env.BRAINOFF_PORT, '环境变量 BRAINOFF_PORT'], [env.PORT, '环境变量 PORT']]
+    .find(([v]) => v != null && String(v).trim() !== '');
+  if (!pick) return DEFAULT_PORT;
+  const s = String(pick[0]).trim();
+  const n = /^\d+$/.test(s) ? Number(s) : NaN;
+  if (!Number.isInteger(n) || n < 1 || n > 65535) throw new Error(`无效的${pick[1]} "${s}"（需为 1~65535 的整数）`);
+  return n;
+}
+// Listen on 127.0.0.1 and print the port actually bound; a bind failure (port in use ...) exits with a Chinese message.
+function listenLocal(server, port) {
+  server.on('error', (err) => {
+    const why = err && err.code === 'EADDRINUSE' ? '端口已被占用' : (err && err.code === 'EACCES' ? '没有权限使用该端口' : String(err && err.message));
+    console.error(`错误: 无法在 127.0.0.1 的 ${port} 端口启动 Web UI（${why}）`);
+    process.exit(1);
+  });
+  server.listen(port, '127.0.0.1', () => {
+    console.log(`关闭大脑 (BrainOff) Web UI listening at http://127.0.0.1:${server.address().port}`);
+  });
+  return server;
+}
 const PUBLIC_DIR = path.join(__dirname, '../public');
 // Wave 28 (Phase C): shared objectives (+ nodeS / kills), equipment rules, event presets
 const OBJ = require('./optimizer/objectives');
@@ -341,6 +365,19 @@ function parseGaugeLeftBody(body, mapDef) {
     return { ok: false, error: err.message };
   }
 }
+// Wave 61: body.tpLeft (TP left on a transport gauge; integer or digit string) -> { ok, tpLeft (null when absent) } or { ok: false,
+// error } (maps without a transport gauge, outside 1..gauge.tp, phase post / all). It never changes the phase.
+function parseTpLeftBody(body, mapDef, gaugePhase) {
+  const v = body ? body.tpLeft : undefined;
+  if (v === undefined || v === null || v === '') return { ok: true, tpLeft: null };
+  if (typeof v !== 'number' && typeof v !== 'string') return { ok: false, error: `参数 tpLeft 必须为整数 (收到: ${JSON.stringify(v)})` };
+  if (!mapDef) return { ok: false, error: `Unknown map: ${String(body.mapId)}` };
+  try {
+    return { ok: true, tpLeft: resolveTpLeft(mapDef, v, gaugePhase || null).tpLeft };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
 
 // Phase L (design §6.2): body.lbas -> { req, on, joint } or { error }; req null when absent. `joint` = the fleet must be
 // checked together with the LBAS planes (LBAS on, or release with LBAS off).
@@ -358,6 +395,30 @@ const lbasErrorBody = (err) => ({ error: err && err.message ? err.message : Stri
 function getMapDef(mapId) {
   if (typeof mapId !== 'string' || !Object.prototype.hasOwnProperty.call(MAPS, mapId)) return null;
   return MAPS[mapId];
+}
+
+// Wave 62 (/api/plan): every map named by a plan must be a map id or a base map id (5-6 for 5-6-1..3, 7-2 for 7-2-1/2). A plan
+// may name several maps ("1-1,1-2"; split as plugin/sortie-matcher.js extractMapRule does) or none (fleet / gear filter only).
+const PLAN_MAP_IDS = new Set([...Object.keys(MAPS), ...Object.values(MAPS).map((m) => m.baseMapId).filter(Boolean)]);
+// Wave 63 (geminireview §41-1): a practice (演习) plan (fleet / gear filter for PvP) is also accepted; event maps and
+// expeditions are still rejected until they are supported. Case-insensitive.
+const PLAN_PRACTICE_RE = /^(?:演习|演習|pvp|practice)$/i;
+function checkPlanMaps(body) {
+  const plans = body && Array.isArray(body.plans) ? body.plans : [body];
+  for (let i = 0; i < plans.length; i++) {
+    const p = plans[i];
+    if (!p || typeof p !== 'object') continue; // normalizePlanBundle reports it
+    const raw = p.map != null && p.map !== '' ? p.map : p.mapId;
+    if (raw == null || raw === '') continue;
+    const where = plans.length > 1 ? `plans[${i}].map` : 'map';
+    if (typeof raw !== 'string') return `${where} 必须为海域字符串（如 "2-5"）`;
+    for (const tok of raw.split(/[,/、\s]+/).filter(Boolean)) {
+      if (!PLAN_MAP_IDS.has(tok) && !PLAN_PRACTICE_RE.test(tok)) {
+        return `${where} 含未知海域 "${tok}"（支持: ${[...PLAN_MAP_IDS].sort().join(', ')}，以及演习: 演习 / 演習 / pvp / practice）`;
+      }
+    }
+  }
+  return null;
 }
 
 const INT_STR_RE = /^-?\d+$/;
@@ -781,7 +842,7 @@ function createWorkerRunner() {
   };
 
   const run = (payload, timeoutMs = 45000, onAbortRegister = null) => new Promise((resolve, reject) => {
-    const lane = payload && payload.type === 'sim' ? 'sim' : 'optimize';
+    const lane = laneOf({ payload }); // Wave 62: pvp runs in the sim lane, so its queue limit is the sim lane's too
     if (queue.filter((q) => laneOf(q) === lane).length >= MAX_QUEUED_JOBS) {
       const err = new Error('服务器计算队列已满，请稍后重试');
       err.statusCode = 503;
@@ -869,7 +930,7 @@ function createAppServer() {
   const server = http.createServer(async (req, res) => {
   try {
     // Local-only service: reject foreign Host (DNS rebinding) / cross-site Origin (CSRF) before touching anything
-    const listenPort = server.address() && typeof server.address() === 'object' ? server.address().port : PORT;
+    const listenPort = server.address() && typeof server.address() === 'object' ? server.address().port : DEFAULT_PORT;
     const guard = checkLocalRequest(req, listenPort);
     if (!guard.ok) return sendJson(res, guard.status, { error: guard.error }, { Connection: 'close' });
 
@@ -888,11 +949,16 @@ function createAppServer() {
       return;
     }
 
+    // Wave 62: a corrupt plan.json -> 409 { code: 'PLAN_CORRUPT' } with a Chinese message (was a raw JSON.parse 500); append /
+    // select / remove never touch it, a replacing POST backs it up first (response backupPath)
+    const planErr = (err, fallback) => sendJson(res, (err && err.statusCode) || fallback, {
+      error: err && err.message ? err.message : String(err), ...(err && err.code ? { code: err.code } : {}),
+    });
     if (req.method === 'GET' && pathname === '/api/plan') {
       try {
         return sendJson(res, 200, PB.readPoiPlan());
       } catch (err) {
-        return sendJson(res, 500, { error: err && err.message ? err.message : String(err) });
+        return planErr(err, 500);
       }
     }
 
@@ -903,7 +969,7 @@ function createAppServer() {
           const r = PB.selectPoiPlan(body.activeIndex);
           return sendJson(res, 200, { ok: true, ...r });
         } catch (err) {
-          return sendJson(res, 400, { error: err && err.message ? err.message : String(err) });
+          return planErr(err, 400);
         }
       }
       if (body && body.action === 'remove') {
@@ -911,9 +977,13 @@ function createAppServer() {
           const r = PB.removePoiPlan(body.index);
           return sendJson(res, 200, { ok: true, ...r });
         } catch (err) {
-          return sendJson(res, 400, { error: err && err.message ? err.message : String(err) });
+          return planErr(err, 400);
         }
       }
+      const appendRes = parseStrictBool(body && body.append, 'append', false); // Wave 62: "false" used to mean append
+      if (!appendRes.ok) return sendJson(res, 400, { error: appendRes.error });
+      const mapErr = checkPlanMaps(body);
+      if (mapErr) return sendJson(res, 400, { error: mapErr });
       let port = null;
       try { port = loadPort(); } catch (_) {}
       let normalized;
@@ -922,8 +992,12 @@ function createAppServer() {
       } catch (err) {
         return sendJson(res, 400, { error: err && err.message ? err.message : String(err) });
       }
-      const written = PB.writePoiPlan(normalized, null, { append: Boolean(body && body.append) });
-      return sendJson(res, 200, { ok: true, ...written });
+      try {
+        const written = PB.writePoiPlan(normalized, null, { append: appendRes.value });
+        return sendJson(res, 200, { ok: true, ...written });
+      } catch (err) {
+        return planErr(err, 500);
+      }
     }
 
     if (req.method === 'DELETE' && pathname === '/api/plan') {
@@ -1125,6 +1199,8 @@ function createAppServer() {
           battleNodes: OBJ.battleNodesOf(m),
           reachNodes: OBJ.reachNodesOf(m), // Wave 52: reachable non-battle nodes (targetNodes reach targets, e.g. 7-4 O)
           bossNode: OBJ.bossNodeOf(m),
+          // Wave 62: the boss is always all-submarine (1-5 ...) -> the engine never enters its night battle; pushed plans say so
+          pureSubBoss: !!detectMapCombatTraits(m).isPureASWMap,
           sanmaNodes,
           targetAirAS: m.targetAirAS,
           targetAirASPlus: m.targetAirASPlus,
@@ -1293,6 +1369,10 @@ function createAppServer() {
       if (!glRes.ok) return sendJson(res, 400, { error: glRes.error });
       const gaugeLeft = glRes.gaugeLeft;
       if (gaugeLeft != null) gaugePhase = glRes.gaugePhase;
+      // Wave 61: tpLeft (TP left on a transport gauge) -> 400 on bad values / maps without a transport gauge / phase post / all
+      const tlRes = parseTpLeftBody(body, getMapDef(body.mapId), gaugePhase);
+      if (!tlRes.ok) return sendJson(res, 400, { error: tlRes.error });
+      const tpLeft = tlRes.tpLeft;
       const bucketCostRes = parseStrictNumber(body.bucketCost, 'bucketCost', 0, 10000, DEFAULT_BUCKET_COST);
       if (!bucketCostRes.ok) return sendJson(res, 400, { error: bucketCostRes.error });
       const repairMinCostRes = parseStrictNumber(body.repairMinuteCost, 'repairMinuteCost', 0, 100, DEFAULT_REPAIR_MINUTE_COST);
@@ -1340,7 +1420,7 @@ function createAppServer() {
         trials: trialsRes.value,
         hqLevel: hqRes.value,
         gaugePhase,
-        ...(gaugeLeft != null ? { gaugeLeft } : {}),
+        ...(gaugeLeft != null ? { gaugeLeft } : {}), ...(tpLeft != null ? { tpLeft } : {}), // (Wave 61)
         assumeHqSub,
         useEmpirical,
         bucketCost: bucketCostRes.value,
@@ -1371,7 +1451,7 @@ function createAppServer() {
         totalElapsedMs: wRes.totalElapsedMs ?? wRes.elapsedMs,
         hqLevel: hqRes.value,
         gaugePhase,
-        ...(gaugeLeft != null ? { gaugeLeft } : {}),
+        ...(gaugeLeft != null ? { gaugeLeft } : {}), ...(tpLeft != null ? { tpLeft } : {}), // (Wave 61)
         assumeHqSub,
         useEmpirical,
         compWeightMode: wRes.result?.compWeightMode || (useEmpirical ? 'empirical' : 'wiki-equal'),
@@ -1506,15 +1586,25 @@ function createAppServer() {
       const perCostRes = parseStrictBool(body.perCost, 'perCost', false);
       if (!perCostRes.ok) return sendJson(res, 400, { error: perCostRes.error });
       let minRate = null;
+      let maxSorties = null; // Wave 61b: clear-cost floor of costPerTpClear (expected sorties <= maxSorties)
       try {
         if (perCostRes.value) objective = OBJ.perCostObjectiveOf(objective);
         minRate = OBJ.checkMinRate(body.minRate, objective);
+        maxSorties = OBJ.checkMaxSorties(body.maxSorties, objective);
       } catch (err) {
         return sendJson(res, 400, { error: err.message });
       }
+      // Wave 61: tp only on transport-gauge maps (phase pre / final); other objectives on a transport map get a tpNotice
+      try { OBJ.checkTpObjective(objective, getMapDef(body.mapId), typeof body.gaugePhase === 'string' && body.gaugePhase ? body.gaugePhase : 'pre'); } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+      const tpNotice = OBJ.tpObjectiveHint(objective, getMapDef(body.mapId));
       // (review P3-4) minS is the boss S floor of costPerS only
       if (OBJ.isCostCountObjective(objective) && isGiven(body.minS)) {
         return sendJson(res, 400, { error: 'minS 是 costPerS 的最低 Boss S 胜率门槛，对 costPerNodeS / costPerKill 无效；请改用 minRate（最低目标速率，次或艘/出击，默认 0.1）' });
+      }
+      if (OBJ.isTpCostObjective(objective) && isGiven(body.minS)) {
+        return sendJson(res, 400, { error: 'minS 是 costPerS 的最低 Boss S 胜率门槛，对 costPerTpClear 无效；可用 maxSorties（期望清空出击次数上限）' });
       }
       if (body.flagshipCodes !== undefined && !Array.isArray(body.flagshipCodes)) {
         return sendJson(res, 400, { error: 'flagshipCodes 必须为数组' });
@@ -1527,7 +1617,7 @@ function createAppServer() {
           return sendJson(res, 400, { error: `不支持的寻优模式: ${String(body.mode)} (可选: global, template)` });
         }
       }
-      const mode = body.mode === 'global' || objective === 'costPerS' || OBJ.isCountTarget(objective) ? 'global' : 'template';
+      const mode = body.mode === 'global' || objective === 'costPerS' || OBJ.isCountTarget(objective) || OBJ.isTpObjective(objective) ? 'global' : 'template'; // (Wave 61: tp)
       // budgetMs / allowVanguard / allowDamcon / maxWallMs only affect the global optimizer
       const templateIgnored = mode === 'template'
         ? ['budgetMs', 'allowVanguard', 'allowDamcon', 'maxWallMs', 'pareto', 'paretoGapPct', 'stage3Mode', 'sGuard'].filter((k) => body[k] !== undefined && body[k] !== null && body[k] !== '' && body[k] !== false)
@@ -1573,6 +1663,10 @@ function createAppServer() {
       if (!glRes.ok) return sendJson(res, 400, { error: glRes.error });
       const gaugeLeft = glRes.gaugeLeft;
       if (gaugeLeft != null) gaugePhase = glRes.gaugePhase;
+      // Wave 61: tpLeft (TP left on a transport gauge) -> 400 on bad values / maps without a transport gauge / phase post / all
+      const tlRes = parseTpLeftBody(body, getMapDef(body.mapId), gaugePhase);
+      if (!tlRes.ok) return sendJson(res, 400, { error: tlRes.error });
+      const tpLeft = tlRes.tpLeft;
       const bucketCostRes = parseStrictNumber(body.bucketCost, 'bucketCost', 0, 10000, DEFAULT_BUCKET_COST);
       if (!bucketCostRes.ok) return sendJson(res, 400, { error: bucketCostRes.error });
       const repairMinCostRes = parseStrictNumber(body.repairMinuteCost, 'repairMinuteCost', 0, 100, DEFAULT_REPAIR_MINUTE_COST);
@@ -1706,12 +1800,13 @@ function createAppServer() {
         objective,
         hqLevel: hqRes.value,
         gaugePhase,
-        ...(gaugeLeft != null ? { gaugeLeft } : {}),
+        ...(gaugeLeft != null ? { gaugeLeft } : {}), ...(tpLeft != null ? { tpLeft } : {}), // (Wave 61)
         assumeHqSub,
         useEmpirical,
         bucketCost: bucketCostRes.value,
         repairMinuteCost: costRes.repairMinuteCost,
         minS: minSRes.value,
+        ...(maxSorties != null ? { maxSorties } : {}), // (Wave 61b)
         minLv: minLvRes.value,
         flagshipTypes,
         mustInclude,
@@ -1749,6 +1844,9 @@ function createAppServer() {
         (abort) => { res.on('close', () => { if (!res.writableEnded) abort(); }); }
       );
       if (res.writableEnded || res.destroyed) return;
+      // Wave 62: both optimizers simulate nightOnBoss = !isPureASWMap (pure-sub boss maps such as 1-5); echoed so a pushed plan
+      // recommends what was simulated (an output-only field: the optimizer results themselves are unchanged)
+      const optNightOnBoss = !detectMapCombatTraits(getMapDef(body.mapId)).isPureASWMap;
       if (mode === 'global') {
         const gRes = wRes.gRes;
         const severelyTruncated = !!(gRes.truncatedByWallClock && (gRes.stats?.effectiveFinalTrials || 0) < 1000);
@@ -1768,7 +1866,11 @@ function createAppServer() {
           mapId: body.mapId,
           hqLevel: hqRes.value,
           gaugePhase,
-          ...(gaugeLeft != null ? { gaugeLeft } : {}),
+          nightOnBoss: optNightOnBoss, // Wave 62: the boss night setting the TOP was simulated with (POI plan push)
+          ...(gaugeLeft != null ? { gaugeLeft } : {}), ...(tpLeft != null ? { tpLeft } : {}), // (Wave 61)
+          ...(tpNotice ? { tpNotice } : {}), // (Wave 61: transport map optimised with another objective)
+          ...(maxSorties != null ? { maxSorties } : {}), // (Wave 61b)
+          ...(OBJ.isTpObjective(objective) ? { objective } : {}), // (Wave 61b: tp / costPerTpClear echoed)
           minLv: minLvRes.value,
           assumeHqSub,
           useEmpirical,
@@ -1784,6 +1886,7 @@ function createAppServer() {
           ...(costRes.info ? { costModel: costRes.info } : {}),
           ...(costRes.hint ? { costHint: costRes.hint } : {}), // Wave 37
           ...(gRes.paretoAlt !== undefined ? { paretoAlt: gRes.paretoAlt } : {}),
+          ...(gRes.costTieHint ? { costTieHint: gRes.costTieHint } : {}), // Wave 65 (#2 tied with #1, >= 10 % cheaper per objective unit)
           ...(gRes.sparkleCompareSkipped ? { sparkleCompareSkipped: gRes.sparkleCompareSkipped } : {}),
           seed: gRes.seed,
           stats: gRes.stats,
@@ -1812,7 +1915,11 @@ function createAppServer() {
           mapId: body.mapId,
           hqLevel: hqRes.value,
           gaugePhase,
-          ...(gaugeLeft != null ? { gaugeLeft } : {}),
+          nightOnBoss: optNightOnBoss, // Wave 62 (see the global response)
+          ...(gaugeLeft != null ? { gaugeLeft } : {}), ...(tpLeft != null ? { tpLeft } : {}), // (Wave 61)
+          ...(tpNotice ? { tpNotice } : {}), // (Wave 61: transport map optimised with another objective)
+          ...(maxSorties != null ? { maxSorties } : {}), // (Wave 61b)
+          ...(OBJ.isTpObjective(objective) ? { objective } : {}), // (Wave 61b: tp / costPerTpClear echoed)
           minLv: minLvRes.value,
           assumeHqSub,
           useEmpirical,
@@ -1864,10 +1971,14 @@ function createAppServer() {
 }
 
 if (require.main === module) {
-  const server = createAppServer();
-  server.listen(PORT, '127.0.0.1', () => {
-    console.log(`关闭大脑 (BrainOff) Web UI listening at http://127.0.0.1:${PORT}`);
-  });
+  let listenPort;
+  try {
+    listenPort = resolveListenPort(process.argv[2]); // Wave 62: `node src/server.js [port]`
+  } catch (err) {
+    console.error(`错误: ${err.message}`);
+    process.exit(1);
+  }
+  listenLocal(createAppServer(), listenPort);
   // Wave 20: warm the live empirical comp store in the background (first full scan; later requests refresh incrementally).
   // Skipped entirely in the test configuration KC_COMP_SOURCE=seed + KC_COMP_NO_LIVE_COUNT=1 (audit19 P3-8).
   const noLiveScan = EC.envDefaults().source === 'seed' && process.env.KC_COMP_NO_LIVE_COUNT === '1';
@@ -1878,6 +1989,8 @@ if (require.main === module) {
 
 module.exports = {
   createAppServer,
+  resolveListenPort,
+  listenLocal,
   resolveRequestCompData,
   getMapDef,
   validateAndBuildFleet,
