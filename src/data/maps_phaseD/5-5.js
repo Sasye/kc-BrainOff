@@ -209,6 +209,7 @@ module.exports = {
     losCn: 2,
     losReq: 80, // strictest boss-route threshold: P (BKPS / BFJPS / BFDHPS) 80 (en 81); the O routes need 66
     losTarget: 'route', // optimizer LoS target per fleet route (losReq = strictest boss route, fallback / display)
+    routeLosSaturation: { below: 63, atLeast: 80 }, // O 63~66, P 73~80 staircases. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
     isEO: true,
     hasPhases: true, // pre = final (no final form), post = P6-P8
     gauge: { kills: 5, clearRank: null }, // ww: ボス艦隊旗艦の撃沈で20%減少, 5回撃沈で海域クリア

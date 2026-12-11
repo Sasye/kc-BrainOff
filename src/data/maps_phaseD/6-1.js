@@ -179,6 +179,7 @@ module.exports = {
       losCn: 4,
       // Strictest boss route: no-AS fleets need 36 at H (G 16); AS fleets need 25 (losTarget 'route' -> per fleet).
       losReq: 36,
+      routeLosSaturation: { below: 12, atLeast: 36 }, // F 12~16, G 20~25 / 25~36. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
       losTarget: 'route',
       isEO: false, hasPhases: false, // no gauge: one boss B rank clears the map (ww 備考 / en / zh)
       gauge: { kills: 1, clearRank: 'B' }, // as 5-1: the clear condition for the API / UI (review P3)

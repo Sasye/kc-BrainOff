@@ -277,6 +277,7 @@ module.exports = {
       // per-fleet route target (losTarget 'route'), so main-route fleets are still topped up to 37 only.
       losReq: 45,
       losTarget: 'route', // optimizer LoS target per fleet route (losReq = strictest boss route, fallback / display)
+      routeLosSaturation: { below: 33, atLeast: 47 }, // J 33~37, G > 40, M 45~47. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
       isEO: false, hasPhases: true, gauge: { kills: 5, clearRank: null }, // flagship-sink gauge (ww)
       routeShips: ROUTE_SHIPS,
       choices: CHOICES,

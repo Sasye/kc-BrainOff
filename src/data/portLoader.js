@@ -72,6 +72,15 @@ const STYPE_NAME_TO_ID = {
 const SPEED_MAP = { '陆上': 0, '低速': 5, '高速': 10, '高速+': 15, '最速': 20 };
 const RANGE_MAP = { '无': 0, '短': 1, '中': 2, '长': 3, '超长': 4, '超长+': 5 };
 
+// Wave 79 (geminireview2 §56): a snapshot slotPlanes entry ("onslot/capacity", or a plain number) -> the slot's plane capacity
+function parseSlotPlanes(p) {
+  const parts = String(p).split('/').map((x) => Number(x));
+  if (parts.length < 2) return Number.isFinite(parts[0]) && parts[0] > 0 ? parts[0] : 0;
+  const cur = Number.isFinite(parts[0]) ? parts[0] : 0;
+  const max = Number.isFinite(parts[1]) ? parts[1] : 0;
+  return Math.max(0, cur, max);
+}
+
 function normName(s) {
   if (!s) return '';
   return String(s)
@@ -91,6 +100,7 @@ function normName(s) {
     .replace(/陸/g, '陆').replace(/愛/g, '爱').replace(/鳥/g, '鸟').replace(/鈴/g, '铃')
     .replace(/張/g, '张').replace(/櫻|桜/g, '樱').replace(/澤|沢/g, '泽')
     .replace(/瞭望员/g, '见张员')
+    .replace(/漣/g, '涟').replace(/朧/g, '胧').replace(/輪/g, '轮') // (Wave 78 geminireview2 §51: 漣改 / 朧 / 松輪)
     .toLowerCase();
 }
 
@@ -872,7 +882,10 @@ function loadPort(snapshotPath = null, options = {}) {
     const [curHp, maxHp] = String(sh.hp || '15/15').split('/').map(Number);
     const { equips, exEquip } = parsedSlotsByIdx[shipIdx];
     const slotCount = (sh.slots || []).length;
-    const slotPlanes = (sh.slotPlanes || []).map((p) => Number(String(p).split('/')[1]) || 0);
+    // Wave 79 (geminireview2 §56): "cur/max" -> the slot capacity. Hangar expansion (格納庫増設) raises it above the master
+    // api_maxeq the plugin exported as the denominator before Wave 79 (a resupplied 赤城改 slot read "22/20"): the larger of the two
+    // (a plugin of Wave 79+ exports the expanded capacity as the denominator, also while the ship is not resupplied)
+    const slotPlanes = (sh.slotPlanes || []).map(parseSlotPlanes);
     // Pad slotPlanes to slotCount
     while (slotPlanes.length < slotCount) slotPlanes.push(0);
 
@@ -1099,6 +1112,7 @@ function loadPort(snapshotPath = null, options = {}) {
 }
 
 module.exports = {
+  parseSlotPlanes, // Wave 79 (geminireview2 §56)
   DEFAULT_SNAPSHOT,
   resolveDefaultSnapshotPath,
   SNAPSHOT_STALE_HOURS,

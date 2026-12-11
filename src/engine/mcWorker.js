@@ -29,6 +29,14 @@ port.on('message', (job) => {
       ctxTbl = job.compTbl && job.compTbl.noCompTable === true ? sortie.NO_COMP_TABLE : (job.compTbl || undefined);
       ctxModel = job.compModel ? sortie.resolveCompModel(job.compModel, ctxTbl === sortie.NO_COMP_TABLE ? null : ctxTbl) : undefined;
       msg = { id: job.id, ok: true };
+    } else if (job.type === 'bench') {
+      // Wave 71b: the frozen speed-calibration kernel (optimizer/speedScale.js), no simulation
+      msg = { id: job.id, ok: true, res: require('../optimizer/speedScale').benchKernel(job.iters, job.seed) };
+    } else if (job.type === 'route') {
+      // Wave 67: a chunk of the Stage 1 pure-route census (same function as the in-thread census -> same numbers)
+      const mapDef = MAPS[job.spec && job.spec.mapId];
+      if (!mapDef) throw new Error(`unknown map ${job.spec && job.spec.mapId}`);
+      msg = { id: job.id, ok: true, res: require('../optimizer/routeCensus').censusChunk(mapDef, job.spec, job.items) };
     } else {
       const mapDef = MAPS[job.mapId];
       if (!mapDef) throw new Error(`unknown map ${job.mapId}`);

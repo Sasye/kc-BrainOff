@@ -11,7 +11,7 @@ const EC = require('./data/empiricalComps');
 const { loadPort, canEquipMaster, canEquipExSlotMaster, shipIdentityKey, matchesShipQuery, slotRestrictionWarnings } = require('./data/portLoader');
 const { MAPS, ENEMIES } = require('./data/maps');
 const { autoEquipFleet, detectMapCombatTraits } = require('./optimizer/optimizer');
-const { describeTruncation, templateBaselineCutText } = require('./optimizer/globalOptimizer'); // Wave 36: truncation texts for the UI
+const { describeTruncation, templateBaselineCutText, SAFETY_MAX_MS: GO_SAFETY_MAX_MS, UNION: GO_UNION } = require('./optimizer/globalOptimizer'); // Wave 36: truncation texts for the UI (Wave 72: safety cap; Wave 75: union branches)
 // Wave 26: shared stype codes + fixed roster / exclusion / task-constraint validation (same messages as the CLI)
 const FC = require('./optimizer/fleetConstraints');
 const CM = require('./engine/costModel');
@@ -1712,7 +1712,10 @@ function createAppServer() {
       }
       const mustInclude = (body.mustInclude || []).map((x) => String(x).trim()).filter(Boolean);
       for (const reqName of mustInclude) {
-        if (!port.ships.some((s) => matchesShipQuery(s, reqName))) {
+        // (Wave 78 geminireview2 §51: the ship identity, as the optimizers resolve it; a query naming several ships is a 400)
+        let mr;
+        try { mr = FC.mustIncludeResolver(port, [reqName]); } catch (e) { return sendJson(res, 400, { error: e.message, ...(e.code ? { code: e.code } : {}), ...(e.details ? { details: e.details } : {}) }); }
+        if (mr.missing.length) {
           return sendJson(res, 400, { error: `未在港区中找到必带舰娘: ${reqName}` });
         }
       }
@@ -1795,7 +1798,12 @@ function createAppServer() {
       const annotateItemDeploy = (item) => {
         if (item && item.result && item.result.lbas && item.lbas && item.lbas.options) LIO.annotateDeploy(item.result.lbas, item.lbas.options, port, getMapDef(body.mapId));
       };
-      const timeoutMs = Math.min(120000, Math.max(60000, Math.round(budgetRes.value) * 6 + 20000));
+      // Wave 72: a default global run searches to convergence under a safety cap (globalOptimizer SAFETY_REF_MS, widened on
+      // slower machines up to SAFETY_MAX_MS, both x max(1, budget / 6.5)): the request timeout allows the largest such cap plus
+      // a margin; an explicit maxWallMs keeps the old timeout (a real-time limit). Wave 75: x (1 + union branches), as the cap
+      const timeoutMs = mode === 'global' && maxWallMs == null
+        ? Math.round(GO_SAFETY_MAX_MS * Math.max(1, budgetRes.value / 6500) * (1 + GO_UNION.branches.length)) + 60000
+        : Math.min(120000, Math.max(60000, Math.round(budgetRes.value) * 6 + 20000));
       const commonOpts = {
         objective,
         hqLevel: hqRes.value,
@@ -1862,6 +1870,7 @@ function createAppServer() {
           severelyTruncated,
           ...(truncDesc ? { truncatedStageNames: truncDesc.names, truncationMild: truncDesc.optionalOnly } : {}),
           ...(gRes.stats?.templateBaselineCut ? { templateBaselineNotice: templateBaselineCutText(gRes.stats.templateBaselineCut) } : {}),
+          ...(gRes.speedScale ? { speedScale: gRes.speedScale } : {}), // (Wave 71)
           mode: 'global',
           mapId: body.mapId,
           hqLevel: hqRes.value,
@@ -1887,6 +1896,7 @@ function createAppServer() {
           ...(costRes.hint ? { costHint: costRes.hint } : {}), // Wave 37
           ...(gRes.paretoAlt !== undefined ? { paretoAlt: gRes.paretoAlt } : {}),
           ...(gRes.costTieHint ? { costTieHint: gRes.costTieHint } : {}), // Wave 65 (#2 tied with #1, >= 10 % cheaper per objective unit)
+          ...(gRes.skeletonSpace ? { skeletonSpace: gRes.skeletonSpace } : {}), // Wave 66 (Stage 1 skeleton space above the cap: per-stratum ways / enumerated)
           ...(gRes.sparkleCompareSkipped ? { sparkleCompareSkipped: gRes.sparkleCompareSkipped } : {}),
           seed: gRes.seed,
           stats: gRes.stats,

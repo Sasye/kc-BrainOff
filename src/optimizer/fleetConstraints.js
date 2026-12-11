@@ -94,6 +94,42 @@ function resolveUniqueIdentity(port, q) {
   if (r.owned.length > 1) throw ambiguousError(q, r.owned);
   return r.owned[0] || null;
 }
+// Wave 78 (geminireview2 §51): a mustInclude (--include) query names a ship IDENTITY like the other name options (resolveNameIdentities:
+// exact port / remodel-chain names before substrings): "潮" no longer takes 大潮改 / 朝潮, "涟" finds 漣改, and a query matching
+// more than one owned identity ("初": 初春 / 初霜 / 初雪) is a 400 naming the candidates instead of a silent pick. One resolver per
+// call (the optimizers build it once): keyOf query -> identity key (null = not owned), missing = the queries not owned,
+// matches(ship, query), isMust(ship) = any query.
+function mustIncludeResolver(port, list) {
+  const keyOf = new Map();
+  for (const q of Array.isArray(list) ? list : []) {
+    if (typeof q !== 'string' || keyOf.has(q)) continue;
+    const o = q.trim() ? resolveUniqueIdentity(port, q.trim()) : null; // (throws 400 SHIP_NAME_AMBIGUOUS)
+    keyOf.set(q, o ? o.key : null);
+  }
+  const keys = new Set([...keyOf.values()].filter((k) => k != null));
+  return {
+    keyOf,
+    missing: [...keyOf].filter(([, k]) => k == null).map(([q]) => q),
+    matches: (s, q) => { const k = keyOf.get(q); return k != null && shipIdentityKey(s) === k; },
+    isMust: (s) => keys.size > 0 && keys.has(shipIdentityKey(s)),
+  };
+}
+// Wave 79 (geminireview2 §58): must-include ships the availability filters removed (--healthy drops docked / expedition / HP <= 50%
+// ships, must-include ones too): one reason per query whose identity has no copy left in kept (empty = all present). The
+// optimizers answer 422 with these instead of dropping the ship silently.
+function mustIncludeShortfall(port, mustR, kept) {
+  const keptKeys = new Set(kept.map((s) => shipIdentityKey(s)));
+  const out = [];
+  const seen = new Set();
+  for (const [q, key] of mustR.keyOf) {
+    if (key == null || keptKeys.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    const copies = port.ships.filter((s) => shipIdentityKey(s) === key);
+    const state = (s) => [s.inDock ? '入渠中' : null, s.inExpedition ? '远征中' : null, s.maxHp > 0 && s.hp / s.maxHp <= 0.5 ? `HP ${s.hp}/${s.maxHp}` : null].filter(Boolean).join('、') || '不可用';
+    out.push(`必带舰「${q}」（${copies.map((s) => `${s.name} Lv${s.lv}：${state(s)}`).join('；')}）不满足 --healthy（只用 HP > 50%、不在入渠 / 远征的舰），没有可用的副本`);
+  }
+  return out;
+}
 function strictInt(v) {
   if (typeof v === 'number') return Number.isInteger(v) ? v : NaN;
   if (typeof v === 'string' && /^\s*\d+\s*$/.test(v)) return Number(v);
@@ -421,8 +457,9 @@ function applyFixedFlagship(ships, flagPred, lockOrder, flagTypes = [], flagName
 function mustIncludeKeepIds(port, c = {}) {
   const keep = new Set();
   if (c.excludeExpedition === false || c.onlyHealthy) return keep;
+  const mr = mustIncludeResolver(port, c.mustInclude); // (Wave 78 §51: identity, not substring)
   for (const q of (Array.isArray(c.mustInclude) ? c.mustInclude : [])) {
-    const m = port.ships.filter((s) => matchesShipQuery(s, q));
+    const m = port.ships.filter((s) => mr.matches(s, q));
     if (!m.length || m.some((s) => !s.inExpedition)) continue;
     for (const s of m) keep.add(s.rosterId);
   }
@@ -506,8 +543,9 @@ function validateTaskAndRosterInputs(port, c = {}) {
     exclKey.set(q, o.key);
   }
   if (excl.length && incl.length) {
+    const mr = mustIncludeResolver(port, incl); // (Wave 78 §51: identity, not substring)
     for (const s of port.ships) {
-      const iq = incl.find((q) => matchesShipQuery(s, q));
+      const iq = incl.find((q) => mr.matches(s, q));
       const eq = iq ? excl.find((q) => exclKey.get(q) === shipIdentityKey(s)) : null;
       if (iq && eq) throw fcError(`冲突选项: --include "${iq}" 与 --exclude "${eq}" 指向同一舰娘（${s.name}），不能同时使用`, 400, 'INCLUDE_EXCLUDE_CONFLICT');
     }
@@ -771,6 +809,8 @@ module.exports = {
   resolveFixedShipName,
   resolveNameIdentities,
   resolveUniqueIdentity,
+  mustIncludeResolver, // Wave 78 (geminireview2 §51)
+  mustIncludeShortfall, // Wave 79 (geminireview2 §58)
   fixedRosterForms,
   computeExemptions,
   applyFixedFlagship,

@@ -2,7 +2,7 @@
 
 const {
   STYPE, STYPE_ZH, ETYPE, PURE_DC_IDS, ASW_SYNERGY_DC_IDS, ASW_SYNERGY_DCP_IDS,
-  GUN_D2_ID, GUN_D3_ID, TORP_SQD_LOOKOUT_ID, UNCONDITIONAL_OASW_NAME_RE,
+  GUN_D2_ID, GUN_D3_ID, TORP_SQD_LOOKOUT_ID, UNCONDITIONAL_OASW_NAME_RE, isUnconditionalOasw,
   ANTI_INSTALL_DB_IDS, WG42_ID, TYPE4_ROCKET_ID, TYPE4_ROCKET_CONC_ID,
   MORTAR_ID, MORTAR_CONC_ID, TOKU_DAIHATSU_IDS, DAIHATSU_TANK_IDS,
   DAIHATSU_11TH_REG_ID, DAIHATSU_M4A1_ID, DAIHATSU_TYPE1_ID, AMP_TANK_IDS, FORMATIONS,
@@ -245,7 +245,8 @@ function oaswPotential(s, ctx) {
 }
 function shipScore(s, isPureASWMap = false, aswCtx = null) {
   if (isPureASWMap) {
-    const oasw = UNCONDITIONAL_OASW_NAME_RE.test(s.name) ? 200 : (aswCtx && oaswPotential(s, aswCtx) ? OASW_POTENTIAL_BONUS : 0);
+    // (Wave 79, geminireview2 §57: by master id too -- "Jervis 改" missed the name pattern and got neither bonus)
+    const oasw = isUnconditionalOasw(s) ? 200 : (aswCtx && oaswPotential(s, aswCtx) ? OASW_POTENTIAL_BONUS : 0);
     return oasw + (s.baseAsw || 0) * 2.2 + (s.slotCount || 2) * 20 + (s.lv || 1) * 0.8;
   }
   const planeSum = (s.slotPlanes || []).reduce((a, b) => a + b, 0);
@@ -257,6 +258,17 @@ function shipScore(s, isPureASWMap = false, aswCtx = null) {
     + (s.baseTorp || 0) * 0.35
     + (isCV ? planeSum * 0.55 : 0)
     + (s.lv || 1) * 0.8;
+}
+
+// Wave 79 (geminireview2 §57): pool order on a boss-sub map that is not a pure anti-sub map (4-4 / 5-5 / 7-1 / 7-2-1 / 7-4): the
+// general score (HP / armour / slots / firepower / planes) plus, for ships with own ASW, an anti-sub part (base ASW, +100 for
+// unconditional opening ASW, +50 when the warehouse can bring it to the threshold). The pure anti-sub score ranked a Lv3 2-slot
+// Fletcher (HP 18, armour 8) above 吹雪改二 Lv71 on 7-4 and every carrier / battleship by slots + level only.
+function shipScoreHybrid(s, aswCtx = null) {
+  const g = shipScore(s, false);
+  if (!((s.baseAsw || 0) > 0)) return g;
+  const oasw = isUnconditionalOasw(s) ? 100 : (aswCtx && oaswPotential(s, aswCtx) ? OASW_POTENTIAL_BONUS / 2 : 0);
+  return g + oasw + (s.baseAsw || 0);
 }
 
 // Official KanColle equipment compatibility directly from data/api_start2.json (api_mst_stype + api_mst_equip_ship)
@@ -271,7 +283,15 @@ function canEquip(ship, eq, slotIdx) {
 // the enemy fighter power of those nodes is scaled by it (LBAS shoots enemy planes down before the fleet's air battle).
 // Passed only in LBAS runs (null / absent -> unchanged).
 // Wave 33d: gaugeLeft (kills left, 'pre' phase) narrows the comp pools like the engine (comps absent at that level are skipped).
+// Wave 80 (geminireview2 §63-§66): routeMaxEnemyAirPower = the peak itself (the carrier plane re-solve aims at its parity / AS
+// lines); estimateRouteAirTarget = its AS (x 1.5) / AS+ (x 3) target with the margins, unchanged.
 function estimateRouteAirTarget(baseShips, mapDef, hqLevel, aimASPlus, gaugePhase = 'all', assumeHqSub = false, routeChoices = undefined, lbasFpScale = null, gaugeLeft = null) {
+  const maxEnemyFP = routeMaxEnemyAirPower(baseShips, mapDef, hqLevel, gaugePhase, assumeHqSub, routeChoices, lbasFpScale, gaugeLeft);
+  if (maxEnemyFP === 0) return 0;
+  const rawReq = Math.ceil(maxEnemyFP * (aimASPlus ? 3.0 : 1.5));
+  return Math.ceil(rawReq * (aimASPlus ? 1.12 : 1.15));
+}
+function routeMaxEnemyAirPower(baseShips, mapDef, hqLevel, gaugePhase = 'all', assumeHqSub = false, routeChoices = undefined, lbasFpScale = null, gaugeLeft = null) {
   const dummyFleet = baseShips.map((s) => cloneShipForSortie(s, false));
   const rc = mapDef.choices ? resolveRouteChoices(mapDef, routeChoices) : null;
   const visitedNodes = new Set();
@@ -306,9 +326,7 @@ function estimateRouteAirTarget(baseShips, mapDef, hqLevel, aimASPlus, gaugePhas
       if (fp > maxEnemyFP) maxEnemyFP = fp;
     }
   }
-  if (maxEnemyFP === 0) return 0;
-  const rawReq = Math.ceil(maxEnemyFP * (aimASPlus ? 3.0 : 1.5));
-  return Math.ceil(rawReq * (aimASPlus ? 1.12 : 1.15));
+  return maxEnemyFP;
 }
 
 // Phase D review (per-route LoS target): with mapDef.losTarget === 'route' the LoS target is computed per fleet instead of the
@@ -938,7 +956,12 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   // CL/CA 2nd gun is worth more than a small carrier slot).
   const legacyLoS = !!profile.losCarrierFirst;
   const newLoS = needsLoS && !legacyLoS;
-  const reserveTinyForRadar = needsLoS;
+  // Wave 80 (geminireview2 §66): the RC1 change above left this at needsLoS, so on every LoS-gated map the fighters skip
+  // 龍驤改's [5, 5] slots for 赤城's big ones although the default LoS order puts no radar there. profile.tinyReserve: false = held
+  // back only on the legacy carrier-first order. Opt-in (global: constraints.stage2TinyReserve: false): it changes the Stage 2
+  // starts of every LoS-gated carrier fleet, and in the Wave 80 benchmark the changed search paths gave as many losses as gains;
+  // the final polish's whole-fleet carrier re-solve moves the fighters into the small slots where that wins.
+  const reserveTinyForRadar = needsLoS && (legacyLoS || profile.tinyReserve !== false);
   const fighterOrder = carrierSlots.slice().sort((a, b) => {
     if (reserveTinyForRadar) {
       const aTiny = a.cap <= 5 ? 1 : 0;
@@ -1113,7 +1136,7 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
         if (dcp || dc) s.equips[1] = dcp || dc;
       }
       if (s.slotCount >= 3) {
-        if (antiSubMode === 'hybrid' && !UNCONDITIONAL_OASW_NAME_RE.test(s.name)) {
+        if (antiSubMode === 'hybrid' && !isUnconditionalOasw(s)) {
           const mgType = (s.stype === STYPE.CL || s.stype === STYPE.CT || s.stype === STYPE.CLT) ? ETYPE.MEDIUM_GUN : ETYPE.SMALL_GUN;
           const mg = takeBest(s, (e) => e.type2 === mgType, (e) => e.fp * 10 + e.acc * 4 + e.lv * 3 + calcEquipFitScoreBonus(s, e));
           if (mg) s.equips[2] = mg;
@@ -2259,7 +2282,7 @@ function validateOptimizerConstraints(mapId, port, c = {}, mode = 'template') {
   }
   if (!isUnset(c.mustInclude)) {
     if (!Array.isArray(c.mustInclude) || c.mustInclude.some((m) => typeof m !== 'string' || !m.trim())) throw bad('mustInclude', c.mustInclude, '应为舰名字符串数组');
-    const missing = c.mustInclude.filter((m) => !port.ships.some((s) => matchesShipQuery(s, m)));
+    const missing = FC.mustIncludeResolver(port, c.mustInclude).missing; // (Wave 78 §51: identity; ambiguous -> 400)
     if (missing.length) {
       throw optimizerError(`mustInclude 指定的舰娘在港区中不存在：${missing.join('、')}（请检查舰名/改造形态）`, 400, 'MUST_INCLUDE_NOT_FOUND', { missing });
     }
@@ -2436,7 +2459,8 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
   // Wave 65 (geminireview §43 P2): ships named by --require-flag-ship / --require-group are exempt from minLv like --include
   const minLvT = constraints.minLv != null ? Number(constraints.minLv) : 10;
   const namedPredT = FC.namedShipPred(compiled, port);
-  const isMustT = (s) => (constraints.mustInclude || []).some((m) => matchesShipQuery(s, m));
+  const mustR = FC.mustIncludeResolver(port, constraints.mustInclude); // (Wave 78 §51: identity, not substring)
+  const isMustT = mustR.isMust;
   const usable = port.ships
     .filter((s) => {
       if (exclHit && exclHit(s)) return false; // --exclude removes hulls only (their gear stays in the pool)
@@ -2448,6 +2472,11 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
     })
     .slice()
     .sort((a, b) => shipScore(b, isASWBossMap, aswCtxT) - shipScore(a, isASWBossMap, aswCtxT));
+  // Wave 79 (geminireview2 §58): a must-include ship with no copy left (--healthy) is a 422, not a silent drop
+  if ((constraints.mustInclude || []).length && !(constraints.fixedShips && constraints.fixedShips.length) && !fixedR) {
+    const miss = FC.mustIncludeShortfall(port, mustR, usable);
+    if (miss.length) throw optimizerError(`无可行编成（${mapId}）：${miss.join('；')}。`, 422, 'NO_FEASIBLE_FLEET', { reasons: miss });
+  }
   // (Wave 65: the note lines -- the template mode keeps every admitted copy in its pools, so the low-level named copies that are
   //  not on expedition / in dock and have no better-levelled copy of the same identity)
   const minLvExemptT = (constraints.fixedShips && constraints.fixedShips.length) || fixedR ? [] : FC.minLvExemptNotes(
@@ -2469,10 +2498,10 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
 
   // Prefer immediately deployable (!inExpedition && !inDock) copy when resolving mustInclude duplicates (Audit #5 P3)
   const findMustShip = (list, reqName, usedKeys) => (
-    list.find((s) => matchesShipQuery(s, reqName) && !usedKeys.has(shipIdentityKey(s)) && !s.inExpedition && !s.inDock)
+    list.find((s) => mustR.matches(s, reqName) && !usedKeys.has(shipIdentityKey(s)) && !s.inExpedition && !s.inDock)
     // Docked copy before expedition copy: a bucket makes it sortie-ready at once, while a recalled expedition still has to sail home
-    || list.find((s) => matchesShipQuery(s, reqName) && !usedKeys.has(shipIdentityKey(s)) && !s.inExpedition)
-    || list.find((s) => matchesShipQuery(s, reqName) && !usedKeys.has(shipIdentityKey(s)))
+    || list.find((s) => mustR.matches(s, reqName) && !usedKeys.has(shipIdentityKey(s)) && !s.inExpedition)
+    || list.find((s) => mustR.matches(s, reqName) && !usedKeys.has(shipIdentityKey(s)))
   );
 
   const byStype = {};
@@ -2540,17 +2569,22 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
     }
   };
   if (constraints.fixedShips && constraints.fixedShips.length > 0) {
+    // Wave 80 (geminireview2 §69): the flagship rotated by the flagship limits first (as the fixed roster and the global mode's
+    // legacy fixedShips), then the task constraints checked on the rotated roster -- a requireFlagShip ship in 4th place used to
+    // fail on the unrotated flagship
+    const lf = FC.applyFixedFlagship(constraints.fixedShips.slice(0, 6), flagPredT, false, flagTypesT, compiled ? compiled.flagNames : []);
+    if (lf.error) throw optimizerError(`无可行编成（${mapId} 模板模式）：${lf.error}。`, 422, 'NO_FEASIBLE_FLEET', { reasons: [lf.error] });
     if (compiled) { // Wave 26: task constraints are checked up front on the legacy path too
-      const chk = FC.fleetSatisfies(constraints.fixedShips.slice(0, 6), compiled);
+      const chk = FC.fleetSatisfies(lf.ships, compiled);
       if (!chk.ok) {
         throw optimizerError(`无可行编成（${mapId} 模板模式）：指定阵容不满足任务约束：${chk.reasons.join('；')}。`, 422, 'NO_FEASIBLE_FLEET',
           { reasons: chk.reasons.map((r) => `指定阵容不满足任务约束：${r}`), taskConstraints: compiled.raw });
       }
     }
-    if (fleetLimitPred && !fleetLimitPred(constraints.fixedShips.slice(0, 6))) {
-      throw optimizerError(`${mapId} 出击限制：指定阵容 ${fleetLimitText(constraints.fixedShips.slice(0, 6))}`, 400, 'FLEET_LIMIT');
+    if (fleetLimitPred && !fleetLimitPred(lf.ships)) {
+      throw optimizerError(`${mapId} 出击限制：指定阵容 ${fleetLimitText(lf.ships)}`, 400, 'FLEET_LIMIT');
     }
-    archetypes.push({ label: '指定阵容', ships: constraints.fixedShips });
+    archetypes.push({ label: '指定阵容', ships: lf.ships.concat(constraints.fixedShips.slice(6)) });
   } else if (fixedR) {
     // Fixed roster: every profile runs on exactly these ships (flagship rotated by the flagship limits unless --lock-order)
     const fr = FC.applyFixedFlagship(fixedR.ships, flagPredT, fixedR.lockOrder, flagTypesT, compiled ? compiled.flagNames : []);
@@ -3299,11 +3333,13 @@ module.exports = {
   INTRINSIC_NIGHT_CARRIER_IDS,
   NIGHT_PLANE_SPECS,
   shipScore,
+  shipScoreHybrid, // Wave 79 (geminireview2 §57)
   isAntiInstallGear,
   antiInstallGearScore,
   detectMapCombatTraits,
   resolvePureASWMap, pureASWCensusOf, makeAswPotentialCtx, oaswPotential, OASW_POTENTIAL_BONUS, // Wave 39
   estimateRouteAirTarget,
+  routeMaxEnemyAirPower, // Wave 80
   routeLoSTarget,
   routeSubShares, // Wave 42
   exRouteCtx, // Wave 45

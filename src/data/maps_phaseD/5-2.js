@@ -177,6 +177,7 @@ module.exports = {
       losCn: 2,
       losReq: 70, // F (ww 70; en 71). L (G route) needs 62.
       losTarget: 'route', // optimizer LoS target per fleet route (losReq = strictest boss route, fallback / display)
+      routeLosSaturation: { below: 60, atLeast: 70 }, // F 63~70 band, L 60~62 band. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
       isEO: false,
       hasPhases: false,
       gauge: { kills: 4, clearRank: null }, // flagship-sink gauge (ww)

@@ -621,6 +621,7 @@ module.exports = {
     },
     {
       id: '7-5-2', name: '7-5-2 爪哇岛海域 (P2)', targetAirAS: 174, targetAirASPlus: 348, losCn: 4, losReq: 0,
+      routeLosSaturation: { below: 53, atLeast: 55 }, // I 53~55. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
       // Q: ww 「確定優勢ラインは制空値171以上」 (P4 / P5 / P6 制空 114 -> 優勢 171, 確保 342; en 171 / 342). Wave 62: KCNav measures 116
       // for these patterns (air-state inversion over 338 decisive battles, see the Q comps above) -> 優勢 174, 確保 348 (= 116 x 1.5 /
       // x 3; the local enemy data gives 116 too). The 1922 patterns P1 / P3 measure 96 vs ww 95 (unresolved). The boss route needs no LoS;
@@ -655,6 +656,7 @@ module.exports = {
       // P: >= 63 avoids the random S (56~63: staircase, 56.x 7/8 S ... 62.x 1/8 S); the R detour needs the same LoS. Boss T and the main route have no enemy air
       // (J final 69 / R are off the light route) -> targetAirAS 0 (estimateRouteAirTarget covers J / R per fleet).
       losReq: 63,
+      routeLosSaturation: { below: 53, atLeast: 63 }, // I 53~55, R 56~63. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
       losTarget: 'route',
       isEO: true, hasPhases: true, gauge: { kills: 3, clearRank: null }, // ww 「ボス艦隊旗艦の撃沈で1/3減少」, 3回撃沈で海域クリア
       choices: CHOICES_3,

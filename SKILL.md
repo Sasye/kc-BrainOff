@@ -33,7 +33,7 @@ description: Use the local KanColle sortie simulator & optimizer (`poi-plugin-br
 | 场景 | 命令 |
 |---|---|
 | 模拟现有第 N 舰队打 X 图 | `node "{{CLI_PATH}}" sim X [N=1] [trials=3000]` |
-| 全局深度寻优最佳配队 + 配装（推荐，约 5–40 秒） | `node "{{CLI_PATH}}" opt X --global` |
+| 全局深度寻优最佳配队 + 配装（推荐，做到收敛并另做一遍独立搜索与精确终选：通常 30 秒～6 分钟，较慢的电脑更久） | `node "{{CLI_PATH}}" opt X --global` |
 | 快速预设模板寻优（约 1 秒） | `node "{{CLI_PATH}}" opt X` |
 | 寻优并自动推送第 1 名到 POI 游戏内一键筛选 | `node "{{CLI_PATH}}" opt X --global --push-plan`（多图任务用 `--append-plan` 追加不覆盖） |
 | 固定现有阵容，只优化配装 / 站位 / 阵型 | `node "{{CLI_PATH}}" opt X --global --fix-fleet N` 或 `--ships "名1,名2,..."`（加 `--lock-order` 锁定顺位） |
@@ -59,7 +59,7 @@ description: Use the local KanColle sortie simulator & optimizer (`poi-plugin-br
 - **装备规则与增设**：`--ban-equip DC,#226,装备名`、`--require-equip "LIGHT>=2,ASONAR>=2"`、`--keep-ex-slot`（默认已开的补强增设与主格联合分配，未开增设不会被使用）。
 - **成本与桶规则**：`--fuel-w/--ammo-w/--steel-w/--baux-w`（默认 1/1/1/3）、`--auto-resource-weights`、`--bucket-cost 300`、`--bucket-minutes 60`（默认按修理时间 > 60 分计 1 桶，`--bucket-rule legacy` 切回中/大破计桶）、`--pareto`（同时寻找省资备选）、`--compare-sparkle`（同种子对比刷闪收益）。
 - **基地航空队（6-4 / 6-5 / 7-4）**：默认关闭；支持 `--lbas port`、`--lbas auto`（仅 `opt`）、`--lbas "<机体,...> @ 节点"`、`--lbas-targets`、`--lbas-raid auto|on|off`、`--lbas-defense`、`--lbas-release`、`--lbas-virtual`。
-- **可复现与速度**：`--seed 42`（sim / opt）；以下仅 `opt`：`--budget 0.2..60`（默认 6.5）、`--trials N`（复验场次；`sim` 的场次是第 3 个位置参数，如 `sim 2-5 1 3000`）、`--workers N`、`--max-wall 秒`（0 = 不限时）。
+- **可复现与速度**：`--seed 42`（sim / opt）；以下仅 `opt`：`--budget 0.2..60`（默认 6.5）、`--trials N`（复验场次；`sim` 的场次是第 3 个位置参数，如 `sim 2-5 1 3000`）、`--workers N`、`--max-wall 秒`（不给时全局寻优做到收敛、只设安全上限；给了就按这个真实秒数截止；0 = 不限时）。
 
 ## 推送方案到 POI 一键筛选与出击阵型提示（`plan.json`）
 

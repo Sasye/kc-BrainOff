@@ -247,6 +247,7 @@ module.exports = {
     losCn: 3,
     losReq: 40, // strictest boss route: I 40 (central / south); north H 32; E's J branch (50) is not needed for the boss
     losTarget: 'route', // optimizer LoS target per fleet route (losReq = strictest boss route, fallback / display)
+    routeLosSaturation: { below: 32, atLeast: 50 }, // H >= 32, I 35~40, E 43~50 staircases. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
     isEO: false,
     hasPhases: false, // boss pool independent of the gauge (ww / zh)
     gauge: { kills: 3, clearRank: null }, // ww: boss flagship sunk 3 times (rank irrelevant)

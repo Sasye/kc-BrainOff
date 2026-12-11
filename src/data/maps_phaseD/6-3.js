@@ -207,6 +207,7 @@ module.exports = {
       targetAirAS: 0, targetAirASPlus: 0, // no enemy aircraft on any node (all comps air 0; zh 「道中与boss没有制空」)
       losCn: 3,
       losReq: 38, // H: >= 38 (Cn 3, HQ 120) -> J for sure (ww / en / zh); the only boss route goes through H
+      routeLosSaturation: { below: 36, atLeast: 38 }, // H 36~38. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
       losTarget: 'route',
       isEO: false, hasPhases: true, gauge: { kills: 4, clearRank: null }, // flagship sunk 4 times (ww / en / zh); one-time ?
       choices: CHOICES,

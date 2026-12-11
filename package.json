@@ -1,6 +1,6 @@
 {
   "name": "poi-plugin-brainoff",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "关闭大脑 (BrainOff) — 舰队 Collection（KanColle）二期离线出击模拟器、4 阶段全局配队寻优器、港区快照导出与游戏内编成/改装一键筛选 POI 插件",
   "main": "plugin/index.js",
   "bin": {
@@ -43,6 +43,7 @@
   },
   "files": [
     "plugin/index.js",
+    "plugin/hangar.js",
     "plugin/plan-filter-runtime.js",
     "plugin/sortie-matcher.js",
     "plugin/webview-exec.js",

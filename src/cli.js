@@ -636,8 +636,8 @@ function printUsage() {
   console.log('    也可写带时区的 ISO (如 2026-11-20T21:00+09:00) 或毫秒时间戳 (≥1e11；8 位日期数字 / 秒时间戳会被拒绝)；');
   console.log('  --comp-source seed 强制使用内置种子表；环境变量 KC_COMP_ASOF / KC_COMP_SOURCE / KC_COMP_MODEL / KC_CACHE_DIR 可设默认值。');
   console.log('    仅全局模式 (--global 或 --obj costPerS) 生效，模板模式会忽略并提示:');
-  console.log('      [--budget 0.2..60 (搜索强度, 默认6.5, 墙钟耗时约1~4倍)] [--allow-vanguard] [--allow-damcon]');
-  console.log('      [--max-wall 秒 (墙钟上限，默认 min(115, max(50, 7.5×budget))；2~3600，0 = 不设上限；超过 115 秒或 0 仅命令行可用)]');
+  console.log('      [--budget 0.2..60 (搜索强度, 默认6.5; 全局寻优默认做到收敛并另做一遍独立搜索与精确终选, 本机通常 30 秒~6 分钟)] [--allow-vanguard] [--allow-damcon]');
+  console.log('      [--max-wall 秒 (墙钟上限；不给时做到收敛，只设安全上限 600 秒 × max(1, budget/6.5)，较慢的电脑按实测速度放宽、最多 1800 秒 × 同一倍数；2~3600，0 = 不设上限；超过 115 秒或 0 仅命令行可用)]');
   console.log('    --healthy 仅用未入渠/未远征/非中大破舰，与 --include-exp / --include-dock 互斥');
   console.log('  --keep-ex-slot 保留港区补强增设现有装备（不参与联合分配；默认：已开的补强增设与主格一起分配，现有增设装备可被替换/挪用）');
   console.log('  --workers 0..64 寻优并行线程数（默认 min(12, CPU核数-2)；0/1 = 单线程；结果与单线程逐位一致，只影响速度）');
@@ -1354,7 +1354,10 @@ function main() {
       const names = flags['--include'].split(/[,，]+/).map((x) => x.trim()).filter(Boolean);
       if (!names.length) fail('无效 --include 参数：不能为空');
       for (const reqName of names) {
-        if (!port.ships.some((s) => matchesShipQuery(s, reqName))) {
+        // (Wave 78 geminireview2 §51: the ship identity, as the optimizers resolve it; a query naming several ships is an error)
+        let mr;
+        try { mr = FC.mustIncludeResolver(port, [reqName]); } catch (e) { fail(e.message); }
+        if (mr.missing.length) {
           fail(`未在港区中找到必带舰娘 "${reqName}"`);
         }
         constraints.mustInclude.push(reqName);
@@ -1710,6 +1713,11 @@ function main() {
       const condTag = gRes.condUsed === 'snapshot' ? '快照实时士气' : `士气=${gRes.condUsed}`;
       console.log(`\n🌐 ${mapId} 全局深度寻优 TOP ${gRes.top.length} (Lv${dispHq}, phase=${dispPhase}, ${condTag}, 耗时 ${(gRes.elapsedMs / 1000).toFixed(2)}s, seed=${gRes.seed})`);
       printMapWarnings(mapDef, optMapWarnOpts);
+      // Wave 72: a slower machine than the reference widens the default safety cap (the search itself converges, same amount)
+      if (gRes.speedScale && gRes.speedScale.widened) {
+        const sp = gRes.speedScale;
+        console.log(`ℹ️ 本机速度约为参考机的 ${Math.round(sp.ratio * 100)}%（${sp.workers} 线程）：全局寻优照常做到收敛，只是耗时更长；安全上限已放宽到约 ${Math.round((sp.capMs || 0) / 60000)} 分钟（--max-wall N 可改为固定的真实时间上限）。`);
+      }
       printLbasHint(mapDef, port, 'opt', optLbasOn);
       printOptLbasMode(gRes, gRes.top[0]);
       gRes.top.forEach(annotateItemDeploy);
@@ -1720,12 +1728,14 @@ function main() {
       if (truncSt.some((st) => String(st).startsWith('stage1'))) {
         console.log(`⚠️ 搜索未完成: 路线普查阶段被墙钟截断 (截断阶段: ${truncNames})，TOP 方案可能遗漏更优编成，建议增大 --budget 或稍后重试。`);
       } else if (gRes.truncatedByWallClock && truncDesc && truncDesc.optionalOnly) {
-        console.log(`ℹ️ 提示: 可选附加对比因时间上限未完整执行 (${truncNames})，不影响 TOP 方案与最终复验；可用更大的 --max-wall 或在机器空闲时重跑以补全。`);
+        // (Wave 70: a cut Stage 4 polish means #1 missed its last neighbourhood look; pareto / sparkle cuts do not touch the TOP)
+        const polishCut = truncSt.includes('stage4_polish');
+        console.log(`ℹ️ 提示: 可选附加步骤因时间上限未完整执行 (${truncNames})，${polishCut ? '#1 少做了最后一轮邻域复查（收尾精修），其余搜索与最终复验完整' : '不影响 TOP 方案与最终复验'}；可用更大的 --max-wall 或在机器空闲时重跑以补全。`);
       } else if (gRes.truncatedByWallClock) {
         console.log(`⚠️ 提示: 寻优触及时间上限提前收敛 (截断阶段: ${truncNames})；结果依赖机器速度/负载，可用 --max-wall 0 取消墙钟上限，或在机器空闲时重跑。`);
       }
       if (gRes.stats && gRes.stats.templateBaselineCut) console.log(`⚠️ ${templateBaselineCutText(gRes.stats.templateBaselineCut)}`); // Wave 36
-      console.log(`搜索统计: 合法骨架 ${gRes.stats.rawSkeletons}${gRes.stats.truncatedSkeletons ? '(已截断)' : ''} → 通过路由 ${gRes.stats.viableSkeletons} → 评估配置 ${gRes.stats.evaluatedConfigs} (总模拟 ${gRes.stats.totalSimSorties.toLocaleString()} 场)`);
+      console.log(`搜索统计: 合法骨架 ${gRes.stats.rawSkeletons}${gRes.skeletonSpace ? `/${gRes.skeletonSpace.ways.toLocaleString()}` : ''}${gRes.stats.truncatedSkeletons ? '(已截断，分层抽样)' : ''} → 通过路由 ${gRes.stats.viableSkeletons} → 评估配置 ${gRes.stats.evaluatedConfigs} (总模拟 ${gRes.stats.totalSimSorties.toLocaleString()} 场)`);
       printPhaseAStats(gRes.stats, gRes.stats.rawSkeletons);
       const printGlobalShips = (item) => {
         for (const s of item.ships) {

@@ -243,6 +243,10 @@ module.exports = {
     losCn: 2,
     losReq: K_LOS_HI,
     losTarget: 'route', // optimizer LoS target per fleet route (losReq = strictest boss route, fallback / display)
+    // Wave 67: route() reads LoS only at K (< 63 / 63-70 band / >= 70) and Q (< 55 / 55-59 band / >= 59): every LoS >= 70 and
+    // every LoS < 55 routes the same (lets the optimizer's route census share walks between skeletons; keep in step with the
+    // thresholds above -- scripts/verify_wave67_census.js checks it)
+    routeLosSaturation: { below: Q_LOS_LO, atLeast: K_LOS_HI },
     isEO: true,
     hasPhases: true,
     gauge: { kills: 5, clearRank: null }, // flagship-sink gauge (ww)

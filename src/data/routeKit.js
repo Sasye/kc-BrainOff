@@ -131,7 +131,27 @@ function shipInRouteGroups(ship, keys) {
 const asKeys = (keys) => (Array.isArray(keys) ? keys : [keys]);
 
 // ---- fleetCounts (moved verbatim from maps.js; opts / named-ship / landing-craft fields added) ------------------------
+// Wave 66 (geminireview §44): the optimizer's pure-route census walks the same frozen proxy fleet 240 times per variant and
+// every map rule recomputes fleetCounts on each step. A fleet array carrying ROUTE_COUNTS_MEMO (a Map, set by
+// globalOptimizer evalPureRouting before it freezes the proxy) gets one frozen counts object per landing-craft whitelist,
+// with count / has / flagshipIs memoised per key list. Same values as a fresh count (the fleet cannot change: frozen);
+// fleets without the tag (battle simulation, every other caller) are counted as before.
+const ROUTE_COUNTS_MEMO = Symbol('routeCountsMemo');
+// Wave 67: the memo Map may carry `raw` (the plain ship array to count: the census hands the routes a recording fleet whose
+// elements are accessors) and `rec` (a census read recorder: the memo then holds recording views, see makeCountsView).
 function fleetCounts(fleet, opts) {
+  const memo = fleet && fleet[ROUTE_COUNTS_MEMO];
+  if (!memo) return fleetCountsImpl(fleet, opts, false);
+  const mk = (opts && opts.daihatsuWhitelist) || null;
+  let c = memo.get(mk);
+  if (!c) {
+    c = Object.freeze(fleetCountsImpl(memo.raw || fleet, opts, true));
+    if (memo.rec) c = makeCountsView(c, memo.rec, mk);
+    memo.set(mk, c);
+  }
+  return c;
+}
+function fleetCountsImpl(fleet, opts, memoKeys) {
   let n = fleet.length;
   let DE = 0, DD = 0, CL = 0, CLT = 0, CT = 0, CA = 0, CAV = 0;
   let CVL = 0, FBB = 0, BB = 0, BBV = 0, CV = 0, CVB = 0;
@@ -181,9 +201,18 @@ function fleetCounts(fleet, opts) {
   const fastPlus = minSpeed >= 15;
   const fastest = minSpeed >= 20;
   // E3: named ships by masterId (keys of ROUTE_SHIP_GROUPS; an unknown key throws so typos never silently route)
-  const count = (keys) => { const ks = asKeys(keys); let k = 0; for (const s of fleet) if (shipInRouteGroups(s, ks)) k++; return k; };
+  const countRaw = (keys) => { const ks = asKeys(keys); let k = 0; for (const s of fleet) if (shipInRouteGroups(s, ks)) k++; return k; };
+  const flagRaw = (keys) => fleet.length > 0 && shipInRouteGroups(fleet[0], asKeys(keys));
+  let count = countRaw;
+  let flagshipIs = flagRaw;
+  if (memoKeys) { // (Wave 66: frozen census proxies only; an unknown key still throws on its first use)
+    const cm = new Map();
+    const fm = new Map();
+    const keyOf = (keys) => asKeys(keys).join('\u0001');
+    count = (keys) => { const k = keyOf(keys); let v = cm.get(k); if (v === undefined) { v = countRaw(keys); cm.set(k, v); } return v; };
+    flagshipIs = (keys) => { const k = keyOf(keys); let v = fm.get(k); if (v === undefined) { v = flagRaw(keys); fm.set(k, v); } return v; };
+  }
   const has = (keys) => count(keys) > 0;
-  const flagshipIs = (keys) => fleet.length > 0 && shipInRouteGroups(fleet[0], asKeys(keys));
   return {
     n, DE, DD, CL, CLT, CT, CA, CAV, CVL, FBB, BB, BBV, CV, CVB, SS, SSV, AV, LHA, AR, AS, AO,
     BBAll, CVAll, CVBig, CAAll, CLAll, CLCT, SSAll,
@@ -192,6 +221,73 @@ function fleetCounts(fleet, opts) {
     daihatsuShips, drumDaihatsuSum: drumShips + daihatsuShips,
     has, count, flagshipIs,
   };
+}
+
+// ---- Wave 67: read recording for the optimizer's route census (src/optimizer/routeCensus.js) -------------------------
+// A recording view looks exactly like the frozen counts object (same own enumerable keys in the same order, same values, same
+// has / count / flagshipIs) but reports the FIRST read of every field / call in an evaluation to its recorder:
+// rec.readField(mk, name, value) / rec.readCall(mk, fn, keys, callId, value) (mk = the landing-craft whitelist of the counts).
+// The census uses the reads to share one 240-walk evaluation between skeletons whose routes see the same answers.
+const COUNT_FIELDS = Object.freeze(Object.entries(fleetCountsImpl([], null, false)).filter(([, v]) => typeof v !== 'function').map(([k]) => k));
+const VIEW = Symbol('countsView'); // non-enumerable: { c (plain counts), rec, mk, f (first-read flags), calls (Set of call ids) }
+function firstFieldRead(s, i) {
+  s.f[i] = 1;
+  s.rec.readField(s.mk, COUNT_FIELDS[i], s.c[COUNT_FIELDS[i]]);
+}
+// One getter per field with a named load of the field (the census routes read several fields per step: a computed-key load
+// cost about as much as the walk itself). Built on the first view, not at load time: the POI plugin loads the maps in its
+// renderer, where code generation may be disallowed -> closure getters there (same values, slower).
+let fieldDescriptors = null;
+function viewFieldDescriptors() {
+  if (fieldDescriptors) return fieldDescriptors;
+  let getters;
+  try {
+    getters = COUNT_FIELDS.map((k, i) => {
+      if (!/^[A-Za-z_$][\w$]*$/.test(k)) throw new Error(`routeKit: count field ${k} is not an identifier`);
+      // eslint-disable-next-line no-new-func
+      return new Function('VIEW', 'first', `return function ${k}Getter() { const s = this[VIEW]; if (s.f[${i}] === 0) first(s, ${i}); return s.c.${k}; };`)(VIEW, firstFieldRead);
+    });
+  } catch (_) {
+    getters = COUNT_FIELDS.map((k, i) => function getField() { const s = this[VIEW]; if (s.f[i] === 0) firstFieldRead(s, i); return s.c[k]; });
+  }
+  fieldDescriptors = {};
+  COUNT_FIELDS.forEach((k, i) => { fieldDescriptors[k] = { get: getters[i], enumerable: true }; });
+  return fieldDescriptors;
+}
+function viewCall(v, fn, keys) {
+  const s = v[VIEW];
+  const r = s.c[fn](keys);
+  const ks = asKeys(keys);
+  const id = `${fn}\u0002${ks.join('\u0001')}`;
+  if (!s.calls.has(id)) { s.calls.add(id); s.rec.readCall(s.mk, fn, ks.slice(), id, r); }
+  return r;
+}
+const COUNT_FNS = ['has', 'count', 'flagshipIs'];
+const VIEW_KEYS = COUNT_FIELDS.concat(COUNT_FNS).join(',');
+function makeCountsView(c, rec, mk) {
+  // the view must expose exactly the counts' keys (a field fleetCounts gains later must be added here, not silently missed)
+  if (Object.keys(c).join(',') !== VIEW_KEYS) throw new Error(`routeKit.makeCountsView: counts keys ${Object.keys(c).join(',')} != ${VIEW_KEYS}`);
+  const v = {};
+  Object.defineProperty(v, VIEW, { value: { c, rec, mk, f: new Uint8Array(COUNT_FIELDS.length), calls: new Set() } });
+  Object.defineProperties(v, viewFieldDescriptors());
+  v.has = (keys) => viewCall(v, 'has', keys);
+  v.count = (keys) => viewCall(v, 'count', keys);
+  v.flagshipIs = (keys) => viewCall(v, 'flagshipIs', keys);
+  return Object.freeze(v);
+}
+// Start of an evaluation: forget the first-read flags of every view of a fleet
+function resetCountsViews(fleet) {
+  const memo = fleet && fleet[ROUTE_COUNTS_MEMO];
+  if (!memo) return;
+  for (const v of memo.values()) {
+    const s = v && v[VIEW];
+    if (s) { s.f.fill(0); s.calls.clear(); }
+  }
+}
+// The plain (non-recording) counts of a memo-tagged fleet for whitelist mk (for answering recorded reads on another fleet)
+function plainCounts(fleet, mk) {
+  const c = fleetCounts(fleet, mk ? { daihatsuWhitelist: mk } : undefined);
+  return (c && c[VIEW] && c[VIEW].c) || c;
 }
 
 const prob = (p, a, b) => (Math.random() < p ? a : b);
@@ -320,6 +416,8 @@ function routeCtx(ctx, choicesDecl) {
 
 module.exports = {
   fleetCounts,
+  ROUTE_COUNTS_MEMO,
+  COUNT_FIELDS, makeCountsView, resetCountsViews, plainCounts, // Wave 67 (route census)
   prob,
   checkFleetLimits,
   assertFleetLimits,

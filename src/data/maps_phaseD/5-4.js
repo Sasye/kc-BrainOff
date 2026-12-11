@@ -175,6 +175,7 @@ module.exports = {
     losCn: 2,
     losReq: 60, // strictest boss-route threshold: L (north route BCG(K)LP) 60?; the main BEHIJMP route only needs 45 at M
     losTarget: 'route', // optimizer LoS target per fleet route (losReq = strictest boss route, fallback / display)
+    routeLosSaturation: { below: 41, atLeast: 60 }, // M 41~45, L 56~60 staircases. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
     isEO: false,
     hasPhases: true, // boss post-clear pool = ww P1 / P2
     gauge: { kills: 5, clearRank: null }, // ww: ボス艦隊旗艦の撃沈で20%減少, 5回撃沈で海域クリア (rank irrelevant; flagship sunk)

@@ -3,6 +3,9 @@
 //
 // - runBatch(jobs) blocks the caller (Atomics.wait on a SharedArrayBuffer doorbell + receiveMessageOnPort), so the
 //   synchronous optimizers need no async refactor; results come back in job order and are bit-identical to in-thread runs.
+// - Wave 67: { type: 'route', spec, items } = a chunk of the optimizer's Stage 1 pure-route census
+// - Wave 71b: { type: 'bench', iters, seed } = the optimizer's speed-calibration kernel (speedScale.benchKernel)
+//   (src/optimizer/routeCensus.js censusChunk; spec.mapId names the map).
 // - Jobs: { mapId, ships (materialized ship defs), opts (runMonteCarlo options), useCtxComp }. mapDef objects carry route
 //   functions and cannot be structured-cloned, so workers look maps up by id. The per-run empirical comp table / resolved
 //   comp model is sent once per run with setContext() (useCtxComp = take them from that context). Every other option is plain data

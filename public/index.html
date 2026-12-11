@@ -1493,7 +1493,7 @@ async function runOptimize() {
     if (rgV.length) phaseA.requireGroups = rgV;
     const rfV = splitList(document.getElementById('optRequireFlagShip').value);
     if (rfV.length) phaseA.requireFlagShip = rfV;
-    st.textContent = mode === 'global' ? '全局寻优中（全舰种路由普查 + 局部邻域微调 + 独立精测）...' : '正在搜索预设模板与配装...';
+    st.textContent = mode === 'global' ? '全局寻优中（全舰种路由普查 + 局部邻域微调 + 独立精测；做到收敛后再做一遍独立搜索并精确终选，通常 1～6 分钟，较慢的电脑会更久）...' : '正在搜索预设模板与配装...';
     const res = await fetch('/api/optimize', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1552,7 +1552,7 @@ async function runOptimize() {
     LAST_OPT_PARETO = data.paretoAlt || null;
     LAST_OPT_MAP = data.mapId || document.getElementById('optMap').value || '';
     LAST_OPT_NIGHT_ON_BOSS = typeof data.nightOnBoss === 'boolean' ? data.nightOnBoss : null;
-    const statInfo = data.stats ? ` · 普查 ${data.stats.rawSkeletons}${data.stats.truncatedSkeletons ? '(已截断)' : ''} 骨架 / 评估 ${data.stats.evaluatedConfigs} 方案 / ${data.stats.totalSimSorties.toLocaleString()} 场` : '';
+    const statInfo = data.stats ? ` · 普查 ${data.stats.rawSkeletons}${data.skeletonSpace ? `/${data.skeletonSpace.ways.toLocaleString()}` : ''}${data.stats.truncatedSkeletons ? '(已截断，分层抽样)' : ''} 骨架 / 评估 ${data.stats.evaluatedConfigs} 方案 / ${data.stats.totalSimSorties.toLocaleString()} 场` : '';
     const condInfo = data.condUsed === 'snapshot' ? '快照士气' : `士气=${data.condUsed ?? 49}`;
     const weightInfo = (data.compWeightMode === 'empirical' ? '经验编成权重' : (data.compPrior === 'rates' ? 'Wiki/KCNav出现率' : 'Wiki等权'))
       + (data.compData ? ` · 数据 ${data.compData.source}/${data.compData.nBattles}场${data.compData.asOf != null ? '/截止 ' + new Date(data.compData.asOf).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : ''}` : '');
@@ -1577,7 +1577,7 @@ async function runOptimize() {
       ? `<div class="panel" style="border-color:rgba(248,113,113,0.65);background:rgba(248,113,113,0.10);color:#fca5a5;padding:10px 14px;font-size:13px;">⚠️ <b>严重截断提示：</b>受总墙钟配额限制（含排队 ${((data.queueWaitMs || 0) / 1000).toFixed(1)}s），最终独立复验被压缩至 <b>${data.stats?.effectiveFinalTrials ?? '?'}</b> 场（截断阶段: ${esc(truncStageText)}），TOP 方案间排序差异不可靠。建议错峰并发或在机器空闲时重新运行。</div>`
       : (data.truncatedByWallClock && data.truncationMild
         // Wave 36: only an optional search was cut (main search + final re-check complete) -> mild note
-        ? `<div class="panel" style="border-color:rgba(148,163,184,0.45);background:rgba(148,163,184,0.08);padding:10px 14px;font-size:13px;">ℹ️ 提示：可选附加对比因时间预算未完整执行（${esc(truncStageText)}），不影响 TOP 方案与最终复验；可在机器空闲时重试以补全。</div>`
+        ? `<div class="panel" style="border-color:rgba(148,163,184,0.45);background:rgba(148,163,184,0.08);padding:10px 14px;font-size:13px;">ℹ️ 提示：可选附加步骤因时间预算未完整执行（${esc(truncStageText)}），${truncStageText.includes('收尾精修') ? '#1 少做了最后一轮邻域复查，其余搜索与最终复验完整' : '不影响 TOP 方案与最终复验'}；可在机器空闲时重试以补全。</div>`
         : (data.truncatedByWallClock
           ? `<div class="panel" style="border-color:rgba(251,191,36,0.55);background:rgba(251,191,36,0.08);color:var(--amber);padding:10px 14px;font-size:13px;">⚠️ 提示：本次全局寻优触及时间预算上限并提前收敛（实际复验 ${data.stats?.effectiveFinalTrials ?? '?'} 场，截断阶段: ${esc(truncStageText)}），结果依赖机器负载；如需完整精搜可增大搜索强度、错峰并发或在机器空闲时重试（命令行可用 --max-wall 0 取消墙钟上限）。</div>`
           : ''));
@@ -1594,9 +1594,14 @@ async function runOptimize() {
     const phaseABanner = (fr || tc)
       ? `<div class="panel" style="border-color:rgba(56,189,248,0.45);padding:8px 14px;font-size:12.5px;">${fr ? `<div>固定阵容（${fr.source === 'fleet' ? '第' + esc(fr.fleetNo) + '舰队' : (fr.source === 'rosterIds' ? '自定义配队' : '指定舰名')}${fr.lockOrder ? '，锁定站位' : ''}）：只寻优配装/格位/${fr.lockOrder ? '' : '站位/'}阵型</div>` : ''}${cur ? (cur.kind === 'costCount' ? `<div style="color:${(cur.top1DeltaCostPer ?? 0) <= 0 ? 'var(--green)' : 'var(--amber)'};">相对当前配装: 成本 <b>${esc(fmtCp(cur.costPer))} → ${esc(fmtCp(cur.top1CostPer))}</b> (${cur.top1DeltaCostPer != null ? (cur.top1DeltaCostPer >= 0 ? '+' : '') + esc(fmtCp(cur.top1DeltaCostPer)) : '-'}${cur.ci95CostPer != null ? ' ± ' + esc(fmtCp(cur.ci95CostPer)) : ''}, z=${esc(cur.costPerZ ?? '-')}) · 计数 ${cur.top1Delta >= 0 ? '+' : ''}${esc(cur.top1Delta)} ± ${esc(cur.ci95)} (配对 z=${esc(cur.z)}) · 当前配装 ${esc(cur.metric)} ${esc(cur.value)}/出击${cur.notice ? ' · ' + esc(cur.notice) : ''}</div>` : cur.kind === 'count' ? `<div style="color:${cur.top1Delta >= 0 ? 'var(--green)' : 'var(--amber)'};">相对当前配装: <b>${cur.top1Delta >= 0 ? '+' : ''}${esc(cur.top1Delta)} ± ${esc(cur.ci95)}</b> (95%CI, 配对 z=${esc(cur.z)}) · 当前配装 ${esc(cur.metric)} ${esc(cur.value)}/出击${cur.notice ? ' · ' + esc(cur.notice) : ''}</div>` : `<div style="color:${cur.top1DeltaPct >= 0 ? 'var(--green)' : 'var(--amber)'};">相对当前配装: <b>${cur.top1DeltaPct >= 0 ? '+' : ''}${esc(cur.top1DeltaPct)}% ± ${esc(cur.ci95Pct)}%</b> (95%CI, 配对 z=${esc(cur.z)}) · 当前配装 ${esc(cur.metric)} ${esc(cur.rates[cur.metric])}%${cur.notice ? ' · ' + esc(cur.notice) : ''}</div>`) : ''}${fr && fr.exemptions && fr.exemptions.length ? `<div style="color:var(--amber);">${fr.exemptions.map(esc).join(' | ')}</div>` : ''}${tc ? `<div>任务约束: ${esc(tc.text)}${tc.dpFallback ? '（约束状态过多，已回退为逐个过滤）' : ''}${(tc.warnings || []).length ? ' · ' + tc.warnings.map(esc).join(' | ') : ''}${(tc.minLvExempt || []).length ? `<div style="color:var(--muted);">ℹ️ ${tc.minLvExempt.map(esc).join(' | ')}</div>` : ''}</div>` : ''}</div>`
       : '';
+    // Wave 72: a slower machine than the reference widens the default safety cap (the search converges, same amount)
+    const sp = data.speedScale;
+    const speedHtml = sp && sp.widened
+      ? `<div class="panel" style="border-color:rgba(56,189,248,0.45);color:var(--accent);padding:8px 14px;font-size:12.5px;">ℹ️ 本机速度约为参考机的 ${Math.round(sp.ratio * 100)}%（${esc(sp.workers)} 线程）：全局寻优照常做到收敛，只是耗时更长；安全上限已放宽到约 ${Math.round((sp.capMs || 0) / 60000)} 分钟。</div>`
+      : '';
     // Wave 61: transport map optimised with another objective -> one hint (server tpNotice)
     const tpNoticeHtml = data.tpNotice ? `<div class="panel" style="border-color:rgba(56,189,248,0.45);color:var(--accent);padding:8px 14px;font-size:12.5px;">ℹ️ ${esc(data.tpNotice)}</div>` : '';
-    document.getElementById('optResults').innerHTML = incompleteBanner + truncBanner + tplCutBanner + ignoredHtml + tpNoticeHtml + presetBanner + phaseABanner + mapWarnHtml(data.mapWarnings) + lbasRequestHtml(data) + LAST_OPT_TOP.map((item, idx) => {
+    document.getElementById('optResults').innerHTML = incompleteBanner + truncBanner + tplCutBanner + ignoredHtml + speedHtml + tpNoticeHtml + presetBanner + phaseABanner + mapWarnHtml(data.mapWarnings) + lbasRequestHtml(data) + LAST_OPT_TOP.map((item, idx) => {
       const vb = item.vsBaseline;
       // costPerS (Wave 19 P2-25): vsTop1 delta/CI/z describe cost per S (z > 0 = cheaper); S-rate diff is deltaSPct/ci95SPct
       const vt = item.vsTop1;

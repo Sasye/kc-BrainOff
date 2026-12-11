@@ -25,6 +25,7 @@ const {
   buildWrongMapSortieAdvice,
   buildSallyGuidePayload,
 } = require('./sortie-matcher')
+const Hangar = require('./hangar') // Wave 79 (geminireview2 §56)
 
 const PKG_ROOT = path.resolve(__dirname, '..')
 const PLUGIN_VERSION = (() => {
@@ -52,6 +53,8 @@ const LEGACY_OUT_DIR = path.join(window.APPDATA_PATH, 'claude-bridge')
 const OUT_FILE = path.join(OUT_DIR, 'snapshot.json')
 const QUEST_CACHE_FILE = path.join(OUT_DIR, 'quests-cache.json')
 const LEGACY_QUEST_CACHE_FILE = path.join(LEGACY_OUT_DIR, 'quests-cache.json')
+// Wave 79 (geminireview2 §56): per-ship hangar expansion (格納庫増設) increments, see hangarIncrements
+const HANGAR_CACHE_FILE = path.join(OUT_DIR, 'hangar-cache.json')
 const PLAN_FILE = path.join(OUT_DIR, 'plan.json')
 
 const RANKS = {
@@ -428,6 +431,22 @@ function loadQuestCache() {
   } catch (_) {}
 }
 
+// Wave 79 (geminireview2 §56): hangar expansion increments per ship (plugin/hangar.js), persisted in hangar-cache.json
+let hangarCache = {}
+let hangarDirty = false
+function loadHangarCache() {
+  try {
+    if (!fs.existsSync(HANGAR_CACHE_FILE)) return
+    const raw = JSON.parse(fs.readFileSync(HANGAR_CACHE_FILE, 'utf8'))
+    if (raw && raw.ships && typeof raw.ships === 'object') hangarCache = raw.ships
+  } catch (_) {}
+}
+function saveHangarCache() {
+  if (!hangarDirty) return
+  hangarDirty = false
+  try { safeWriteJson(HANGAR_CACHE_FILE, { updatedAt: new Date().toISOString(), ships: hangarCache }) } catch (_) {}
+}
+
 function saveQuestCache() {
   try {
     safeWriteJson(QUEST_CACHE_FILE, {
@@ -571,6 +590,12 @@ function shipSummary(ship, ctx) {
   const maxeq = (master.api_maxeq || []).slice(0, slotCount)
   const onslot = (ship.api_onslot || []).slice(0, slotCount)
   const hasPlanes = maxeq.some((n) => n > 0)
+  let hangarInc = [] // (Wave 79 §56)
+  if (hasPlanes) {
+    const h = Hangar.hangarIncrements(hangarCache, ship, master, maxeq, onslot)
+    hangarInc = h.inc
+    if (h.changed) hangarDirty = true
+  }
 
   const kyouka = ship.api_kyouka || []
   const left = {}
@@ -616,7 +641,7 @@ function shipSummary(ship, ctx) {
     eventTag: ship.api_sally_area || 0,
   }
   if (hasPlanes) {
-    summary.slotPlanes = maxeq.map((m, i) => `${onslot[i] != null ? onslot[i] : 0}/${m}`)
+    summary.slotPlanes = maxeq.map((m, i) => `${onslot[i] != null ? onslot[i] : 0}/${m + (hangarInc[i] || 0)}`) // (capacity incl. hangar expansion)
   }
   if (Object.keys(left).length > 0) {
     summary.modernizationLeft = left
@@ -1544,6 +1569,11 @@ function writeSnapshot(force) {
     lastConst = state.const
     lastQuestRev = questRev
     const snapshot = buildSnapshot(state)
+    // (Wave 79 §56: forget ships no longer in the port, then persist the hangar increments)
+    // (Wave 80 §67: not while the port's ship list is still empty -- a login transition would forget every ship)
+    const portShips = state.info.ships || {}
+    if (Object.keys(portShips).length > 0) for (const rid of Object.keys(hangarCache)) if (!portShips[rid]) { delete hangarCache[rid]; hangarDirty = true }
+    saveHangarCache()
     const body = JSON.stringify({ ...snapshot, meta: undefined })
     if (!force && body === lastJson) return
     lastJson = body
@@ -1692,6 +1722,7 @@ function pluginDidLoad() {
   sortieHintsEnabled = readPoiBoolConfig(CONFIG_SORTIE_HINTS_KEY, true)
   showMismatchHints = readPoiBoolConfig(CONFIG_SHOW_MISMATCH_HINTS_KEY, true)
   loadQuestCache()
+  loadHangarCache()
   window.addEventListener('game.response', onGameResponse)
   writeSnapshot(true)
   checkPlanFile(true)

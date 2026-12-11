@@ -412,7 +412,10 @@ const UNCONDITIONAL_OASW_IDS = new Set([
   1067, // Visby改
 ]);
 
-const UNCONDITIONAL_OASW_NAME_RE = /五十[铃鈴]改二|[龙龍]田改二|Johnston|Fletcher|Samuel B\.?\s*Roberts(改| Mk\.II)|Jervis改|Janus改|Javelin改|夕[张張]改二丁|Heywood L\.?E\.?改|Richard P\.?\s*Leary改|吹雪改三[護护]|Visby/;
+// (Wave 79, geminireview2 §57: poi names put a space before 改 on foreign ships -- "Jervis 改", "Samuel B. Roberts 改")
+const UNCONDITIONAL_OASW_NAME_RE = /五十[铃鈴]改二|[龙龍]田改二|Johnston|Fletcher|Samuel B\.?\s*Roberts\s*(改|Mk\.II)|Jervis\s*改|Janus\s*改|Javelin\s*改|夕[张張]改二丁|Heywood L\.?\s*E\.?\s*改|Richard P\.?\s*Leary\s*改|吹雪改三[護护]|Visby/;
+// unconditional opening ASW: master id (exact) or name (ships without a master id)
+const isUnconditionalOasw = (s) => !!s && (UNCONDITIONAL_OASW_IDS.has(s.masterId || 0) || UNCONDITIONAL_OASW_NAME_RE.test(s.name || ''));
 
 module.exports = {
   CAPS,
@@ -489,6 +492,7 @@ module.exports = {
   LOS_WEIGHT,
   UNCONDITIONAL_OASW_IDS,
   UNCONDITIONAL_OASW_NAME_RE,
+  isUnconditionalOasw, // Wave 79
   AAR_PLANES,
   getPlaneAAR,
   ECHELON_SHELL_EVA_VS_DOUBLE_LINE,

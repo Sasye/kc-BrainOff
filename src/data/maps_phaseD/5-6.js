@@ -615,6 +615,7 @@ module.exports = {
       targetAirAS: 174, targetAirASPlus: 348,
       // E (Cn4, HQ 120): no 戦艦級 >= 58 passes for sure (band 51~58), with 戦艦級 >= 65 (band 58~65 ?) -> per-route target
       losCn: 4, losReq: 65, losTarget: 'route',
+      routeLosSaturation: { below: 51, atLeast: 65 }, // E 51~58 / 58~65. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
       // transport gauge (ww 「輸送ゲージTP最大値：TP~280」, en, zh): TP counted at E arrival (ships 大破 there excluded), G rank S = full,
       // A = floor(0.7 × S), B and below 0. Declared only: the transport-gauge engine reads { tp, tpNode }.
       isEO: true, hasPhases: true, gauge: { tp: 280, tpNode: 'E' },
@@ -641,6 +642,7 @@ module.exports = {
       // N P4 最終形態 (ヲ級改fs×2 + レ級elite): air 323 -> AS 485 / AS+ 969 (zh 「BOSS点空优485+」, en 485 / 970); pre max P3 310 (465 / 930)
       targetAirAS: 485, targetAirASPlus: 969,
       losCn: 4, losReq: 80, losTarget: 'route',          // L (Cn4, HQ 120): >= 80 passes for sure (band 78~80)
+      routeLosSaturation: { below: 51, atLeast: 80 }, // E 51~65, L 78~80. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
       isEO: true, hasPhases: true, gauge: { kills: 2, clearRank: null }, // ww 「ボス艦隊旗艦の撃沈で1/2減少」
       choices: CHOICES_2,
       nodeOverrides: {
@@ -670,6 +672,7 @@ module.exports = {
       // pre max 325 (488 / 975), after the clear 218 (327 / 654). X carries the same values (the route target equals the boss target).
       targetAirAS: 653, targetAirASPlus: 1305,
       losCn: 4, losReq: 88, losTarget: 'route',          // X (Cn4, HQ 120): >= 88 passes for sure (band 80~88)
+      routeLosSaturation: { below: 51, atLeast: 88 }, // E 51~65, L 78~80, X / Y 80~88. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
       isEO: true, hasPhases: true, gauge: { kills: 3, clearRank: null }, // ww 「ボス艦隊旗艦の撃沈で1/3減少」, 3回撃沈で海域クリア
       choices: CHOICES_3,
       nodeOverrides: {

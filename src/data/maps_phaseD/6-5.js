@@ -225,6 +225,7 @@ module.exports = {
       targetAirAS: 468, targetAirASPlus: 936,
       losCn: 3,
       losReq: 50, // G (upper / centre routes); the lower route BFIJM needs 35 at J (optimizer per-route target)
+      routeLosSaturation: { below: 35, atLeast: 50 }, // J >= 35, G >= 50. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
       losTarget: 'route',
       isEO: true, hasPhases: true, gauge: { kills: 6, clearRank: null }, // 空母棲姫 sunk (ww 「撃沈でゲージ減少」)
       nodeOverrides: {

@@ -967,6 +967,7 @@ const MAPS = {
 
   '1-6': {
     id: '1-6', name: '1-6 镇守府近海航路 (EO)', targetAirAS: 83, targetAirASPlus: 166, losCn: 3, losReq: 30,
+    routeLosSaturation: { below: 28, atLeast: 30 }, // M: >= 30 J, 28~30 random. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
     // Wave 41 (geminireview §29): 1-6 sortie restriction (zh.kcwiki 1-6「出击限制」: 不可出击 战舰・正规空母・装甲空母・重雷装巡洋舰・潜水艇・潜水空母;
     // 航空战舰 / 轻空母 / 补给舰 may sortie — quest B72「强行输送舰队」uses 2 BBV or AO). BB counts XBB (routeKit fleetCounts).
     fleetLimits: [
@@ -1296,6 +1297,7 @@ const MAPS = {
 
   '2-5': {
     id: '2-5', name: '2-5 冲之岛海 (EO)', targetAirAS: 42, targetAirASPlus: 84, losCn: 1, losReq: 34,
+    routeLosSaturation: { below: 31, atLeast: 49 }, // H 37~41 band, I 31 / 33 / 34 tiers, J 42~49 band. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
     // Phase 2 L node is a normal daytime battle (with carrier task force), NOT night_start!
     nodes: cloneMapNodes('2-5', {
       A: { isDeadEnd: true }, D: { isDeadEnd: true }, H: { isDeadEnd: true },
@@ -1581,6 +1583,7 @@ const MAPS = {
 
   '3-5': {
     id: '3-5', name: '3-5 北方AL海域 (EO)', targetAirAS: 332, targetAirASPlus: 664, losCn: 4, losReq: 28,
+    routeLosSaturation: { below: 23, atLeast: 40 }, // F 23~28, G 35~40 bands. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
     nodes: cloneMapNodes('3-5', {
       A: { isDeadEnd: true }, I: { isDeadEnd: true }, J: { isDeadEnd: true },
     }),
@@ -1900,6 +1903,7 @@ const MAPS = {
 
   '7-2-1': {
     id: '7-2-1', name: '7-2-1 塔威塔威泊地冲 (P1)', targetAirAS: 0, targetAirASPlus: 0, losCn: 4, losReq: 47,
+    routeLosSaturation: { below: 46, atLeast: 46 }, // E: >= 46 G. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
     // P1: A -> B -> C (NOT a dead end!); D is a dead end (H~M unlocked only in P2!)
     // Wave 62: M (7-2's gauge-2 boss) is a plain terminal battle here, so every map has exactly one boss (G; checked at load
     // below). H~M are unreachable in gauge 1 (lint whitelist); I / J / K are flagged dead ends like H / L (no gauge-1 route).
@@ -1936,6 +1940,7 @@ const MAPS = {
 
   '7-2-2': {
     id: '7-2-2', name: '7-2-2 塔威塔威泊地冲 (P2)', targetAirAS: 359, targetAirASPlus: 718, losCn: 4, losReq: 69,
+    routeLosSaturation: { below: 46, atLeast: 69 }, // E: >= 46 G; K 63~69 band. Wave 67: LoS < below / >= atLeast route alike (census sharing; verify_wave67_census.js)
     // Per wikiwiki & KC3: A (whirlpool) -> B -> C -> D -> (H) -> I -> M (NOT a dead end!); H is air_raid
     nodes: cloneMapNodes('7-2', {
       // Wave 19: J is NOT a dead end — KC3 edge #13 J->K (wikiwiki: K = 燃料 resource node, no outgoing edge).
@@ -2466,6 +2471,7 @@ function registerMapModule(mod, src = 'map module') {
       validateResourceGain(g, `${src}: ${id}.resourceGains.${node}`);
     }
     if (m.losTarget != null && m.losTarget !== 'route') throw new Error(`${src}: ${id}.losTarget must be 'route' (or absent = map-wide losReq)`);
+    validateRouteLosSaturation(m, `${src}: ${id}`); // Wave 67
     if (m.mapWarnings != null && !(Array.isArray(m.mapWarnings) && m.mapWarnings.every((w) => typeof w === 'string' && w.trim()))) {
       throw new Error(`${src}: ${id}.mapWarnings must be an array of non-empty strings`);
     }
@@ -2479,6 +2485,16 @@ function registerMapModule(mod, src = 'map module') {
   return ids;
 }
 
+// Wave 67: routeLosSaturation { below, atLeast } = route() routes every LoS < below alike and every LoS >= atLeast alike (the
+// optimizer's route census then answers LoS reads outside [below, atLeast) as 'lo' / 'hi' and shares walks between skeletons)
+function validateRouteLosSaturation(m, where) {
+  if (m.routeLosSaturation == null) return;
+  const sat = m.routeLosSaturation;
+  if (!(sat && Number.isFinite(sat.below) && Number.isFinite(sat.atLeast) && sat.below <= sat.atLeast)) {
+    throw new Error(`${where}.routeLosSaturation must be { below, atLeast } with finite below <= atLeast`);
+  }
+}
+
 function loadMapModules(dir = PHASE_D_DIR) {
   if (!fs.existsSync(dir)) return [];
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.js') && !f.startsWith('_')).sort();
@@ -2487,6 +2503,7 @@ function loadMapModules(dir = PHASE_D_DIR) {
   return ids;
 }
 const PHASE_D_MAP_IDS = loadMapModules();
+for (const [id, m] of Object.entries(MAPS)) validateRouteLosSaturation(m, `maps.js: ${id}`); // (the maps defined above)
 
 module.exports = {
   MAPS,
