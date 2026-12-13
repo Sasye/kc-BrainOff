@@ -456,7 +456,7 @@ function routeLockClass(e) {
 //    alive (combat.js: canAttackSub -> doASWAttack, no surface shot that turn). Modelled on the fleet's actual route
 //    (optimizer.routeSubShares: weight shares of the visited battles whose comps are submarine-only = pure / sub + surface =
 //    mixed): + SUB_PURE_W x ASW x pure (ASW damage where the hull would otherwise idle) - SHELL_LOSS[hull] x mixed (its day
-//    shelling against the surface ships is lost there). Without route shares (ctx.subMixed / subPure absent) the map flags are
+//    shelling against the surface ships is lost there) - BOSS_SUB_LOSS[hull] x the boss battle's part of mixed (Wave 91). Without route shares (ctx.subMixed / subPure absent) the map flags are
 //    used as a fallback (mixed comps anywhere: - SHELL_LOSS / 2, pure only: + 2 x ASW).
 // Examples (1-6 with one CVL: pure-sub nodes only): 伊勢改 slot 3 (11 planes): OS2U >>7 85.7, 瑞雲 >>7 ~100+, 零式水偵 >>7 ~71;
 // with two CV (contactW 2.0) the OS2U (contact 19-22) is worth ~120 and stays on the BBV; 7-4 (mixed sub fleets on the route):
@@ -465,7 +465,37 @@ const SPB_ASW_STYPES = new Set([STYPE.CAV, STYPE.BBV, STYPE.AV, STYPE.LHA, STYPE
 // lost day-shelling value of a hull forced into ASW at a mixed sub + surface battle (recon units): a BBV's 2 big-gun rounds incl.
 // spotting > a CAV's > a tender / auxiliary; pure-sub battles: ASW damage per ASW point
 const SHELL_LOSS = { [STYPE.BBV]: 60, [STYPE.CAV]: 40 };
+// Wave 90: the route share of sub + surface battles from which a five-slot aviation battleship that flies no anti-sub bomber is not
+// given a first one (ctx.noFirstAswSpb). With a second plane slot the comparison is bomber + recon against two recon planes,
+// and the SHELL_LOSS charge is too small for it: simulated on plans of the live port (50000 paired trials, a five-slot
+// 伊勢改二 in place of 伊勢改), 瑞雲 against a second recon plane in that slot is boss S +2.1pp at a share of 0.20 (4-1), +1.7pp at
+// 0.11 (5-6-1), level at 0.10 (4-4), boss A -1.6pp at 0.41 and boss S -3.5pp at 0.60 (7-4: +0.6pp for an AA gun there). On
+// the real 伊勢改 of the 7-4 plan a first 瑞雲 is -3.7pp, a second recon -0.7pp. Between 0.20 and 0.41 there is no sample; a line
+// through the six gives a break-even near 0.32. The guard ranks the bomber last (-1e6) rather than forbidding it: a hull
+// with no other seaplane free still takes it (and keeps her artillery spotting).
+const FORCED_ASW_MIXED = 0.3;
 const SUB_PURE_W = 8;
+// Wave 91: an extra charge for the boss battle's part of that share (ctx.subMixedBoss: the weight of the boss comps that hold
+// submarines and surface ships, as a share of the route's battles). Boss S is decided at the boss: simulated on the live
+// port's plans (the real 伊勢改 / 日向改 / 最上改, 瑞雲 against the recon plane this value prefers, 50000 paired trials), the bomber
+// loses or is level in all seven cases with a mixed boss fleet (7-4, 7-2-1, 4-4, 5-5) and gains in four of the five where only
+// fleets on the way are mixed (4-1, 4-2, 5-6-1; the fifth is a contact plane under two carriers) -- the table is in DEV_README,
+// Wave 91. The linear SHELL_LOSS x mixed stays; BOSS_SUB_LOSS x the boss part comes on top: 130 turns 7-2-1 and 4-4 to the
+// recon plane, 90 the cruiser at 7-4's share 0.60 while her 0.41 case (level) keeps the bomber. Per item, as before: a second
+// bomber on the same hull is charged again. ctx.legacySubLoss (constraints.subLossV2: false, pre84) = without the boss term.
+// (Wave 92: the cruiser swapped into two 7-2-1 plans and the 4-4 plan loses with the bomber too -- boss S -0.81 / -0.42 /
+// -0.77pp -- and the value with the charge takes the recon plane in all three.)
+// (Wave 93: the second figure and the cruiser's 0.41 case above were first simulated with the battleship guns of the hull she
+// replaced; with a legal loadout the 0.41 case is boss S -0.18pp, not level -- turning it would take a factor above 125. And
+// the sign depends on the rest of the fleet, which this value does not see: on 7-2-1 the cruiser's bomber costs boss S 0.8~3.0pp
+// beside three destroyers with anti-sub gear and gains 0.4pp beside two and a carrier; boss A moves the other way.)
+const BOSS_SUB_LOSS = { [STYPE.BBV]: 130, [STYPE.CAV]: 90 };
+// Wave 92: that charge is calibrated on boss S -- what the bomber costs there it pays back in boss A and reach (7-2-1: the
+// recon plane +0.9~1.1pp boss S, -1.4~1.5pp boss A, -1.6~1.8pp reach; 5-5, where S is out of reach: the bomber +0.3~0.5pp
+// reach). So it applies to the objectives ranked by boss S only (ctx.objective: none = boss S); every other objective
+// (bossA, bossFlagKill, the node / kill counts and reach targets, TP) keeps the value without it.
+const BOSS_SUB_LOSS_OBJECTIVES = new Set(['bossS', 'costPerS']);
+const bossSubLossFor = (objective) => objective == null || BOSS_SUB_LOSS_OBJECTIVES.has(objective);
 // visible bonus of one item alone on a hull (hull identity + item id / improvement), memoised
 const vbOneCache = new Map();
 function visibleBonusOne(ship, e) {
@@ -498,8 +528,12 @@ function seaplaneValue(ship, slotIdx, e, ctx = {}) {
   if (e.type2 === ETYPE.SEAPLANE_BOMBER) {
     v += 0.5 * (g('bomb') + (vb.bomb || 0)) * Math.sqrt(p);
     if (ship && SPB_ASW_STYPES.has(ship.stype) && g('asw') > 0) {
+      if (typeof ctx.noFirstAswSpb === 'function' && ctx.noFirstAswSpb(ship)) return -1e6; // (Wave 90: FORCED_ASW_MIXED)
       const loss = SHELL_LOSS[ship.stype] || 15;
-      if (ctx.subMixed != null || ctx.subPure != null) v += SUB_PURE_W * g('asw') * (ctx.subPure || 0) - loss * (ctx.subMixed || 0);
+      if (ctx.subMixed != null || ctx.subPure != null) {
+        const boss = ctx.legacySubLoss || !bossSubLossFor(ctx.objective) ? 0 : (BOSS_SUB_LOSS[ship.stype] || 0) * (ctx.subMixedBoss || 0); // (Wave 91 / 92)
+        v += SUB_PURE_W * g('asw') * (ctx.subPure || 0) - loss * (ctx.subMixed || 0) - boss;
+      }
       else if (ctx.subsMixed) v -= loss / 2;
       else if (ctx.subs) v += 2 * g('asw');
     }
@@ -594,7 +628,7 @@ function fleetSeaCtx(base, ships, shares = null) {
     else if (s.stype === STYPE.CVL) cw += 0.5;
   }
   const out = { ...(base || {}), contactW: Math.min(2.0, cw) };
-  if (shares) { out.subMixed = shares.mixed || 0; out.subPure = shares.pure || 0; }
+  if (shares) { out.subMixed = shares.mixed || 0; out.subPure = shares.pure || 0; out.subMixedBoss = shares.mixedBoss || 0; } // (Wave 91: + the boss battle's part)
   return out;
 }
 
@@ -1579,6 +1613,28 @@ function legalizeSlots(ship, tokens, itemOf = (x) => x, opts = {}) {
 // neutral radar / torpedo / AA gun / plain item fits), then once more in the same order without the range check -- except on
 // an auxiliary ship (AUX_FALLBACK_STYPES), whose slot then stays empty (e.g. the TP-gear removal refill of 大鯨).
 const TORP_FILL_STYPES = new Set([STYPE.DD, STYPE.DE, STYPE.CL, STYPE.CT, STYPE.CLT]);
+// Wave 88: the hulls whose role loadout names four slots (autoEquipFleet and the single-ship re-equip: two main guns, the
+// seaplane slot, the shell / radar slot) -- battleships, heavy / light / training cruisers. With five slots their fifth stayed
+// empty in every plan the search started from; their empty slots now get this filler, like a four-slot destroyer's fourth.
+// ctx.keepDoubleAttack (those fifth slots only): a hull holding two main guns takes no torpedo, main gun or secondary gun as
+// the filler -- any of them turns her night double attack (99%, 2 x 1.2) into a cut-in that fires on luck (main + torpedo,
+// main-main-secondary, three main guns: some 30~37% at luck 20), and a ship swapped in has no later move to undo it.
+const FIFTH_SLOT_STYPES = new Set([STYPE.BB, STYPE.FBB, STYPE.BBV, STYPE.CA, STYPE.CAV, STYPE.CL, STYPE.CT]);
+const MAIN_GUN_T2 = new Set([ETYPE.SMALL_GUN, ETYPE.MEDIUM_GUN, ETYPE.LARGE_GUN]);
+// Wave 89 (those fifth slots only):
+//  - ctx.seaplane = { planes(k), value(k, e) }: an empty slot with planes of a hull that flies seaplane bombers /
+//    fighters (BBV / CAV: 伊勢改二's fifth slot holds 9 planes) takes the seaplane worth most there (value > 0; no night recon),
+//    after the radar she lacks and before the AA gun -- the filler put a radar or a machine gun into a plane slot.
+//    It then trades places with the item (no aircraft, no main gun; from the third slot on) that sits in the largest plane slot
+//    bigger than its own, both legal where they land: the shell / radar role holds a 22-plane slot of 伊勢改二 and the filler's
+//    seaplane would fly from the 9-plane one. (The value is the caller's: EA.seaplaneValue already charges an anti-sub bomber
+//    the day shelling a hull loses to submarines on a route with sub + surface fleets; no extra rule here -- the same-kind
+//    pass that follows decides by that value over both of her plane slots anyway.)
+//  - ctx.only 'early' = the radar she lacks and that seaplane only (autoEquipFleet fills these before its LoS top-up and the
+//    rest after the AACI kits and the leftover ex slots had their pick of the AA gear);
+//  - ctx.onFill(token, { pred, score, slot }): every item placed, with the kind's own predicate and score -- the caller gives
+//    the item a role with them, so the same-kind reassignment pass treats the slot like any role slot (the role takeBest
+//    registers carries the fit check of the moment and never holds again once the ship is full).
 const RADAR_T2 = new Set([ETYPE.SMALL_RADAR, ETYPE.LARGE_RADAR, ETYPE.LARGE_RADAR_2]);
 function fillEmptySlots(ship, tokens, itemOf, pick, ctx = {}) {
   let arr = tokens.slice();
@@ -1588,28 +1644,57 @@ function fillEmptySlots(ship, tokens, itemOf, pick, ctx = {}) {
   const fillable = (t, k) => t == null && (!only || only.has(k));
   for (let guard = 0; guard < n && arr.some(fillable); guard++) {
     const held = () => arr.filter((t) => t != null).map(itemOf);
-    const kinds = [];
-    if (ctx.antiSub) kinds.push([(e) => isAswItem(e), (e) => (e.asw || 0) * 10 + (e.lv || 0) * 3]);
+    const kinds = []; // [pred, score, slot?] (slot: the slot the kind is for)
+    const early = ctx.only === 'early'; // (Wave 89)
+    if (ctx.antiSub && !early) kinds.push([(e) => isAswItem(e), (e) => (e.asw || 0) * 10 + (e.lv || 0) * 3]);
     if (!held().some((e) => RADAR_T2.has(e.type2))) kinds.push([(e) => RADAR_T2.has(e.type2), (e) => (e.los || 0) * 10 + (e.acc || 0) * 5 + (e.aa || 0) * 3]);
-    if (TORP_FILL_STYPES.has(ship.stype) && !ctx.antiInstall) kinds.push([(e) => e.type2 === ETYPE.TORPEDO, (e) => (e.torp || 0) * 10 + (e.lv || 0) * 3]);
-    kinds.push([(e) => e.type2 === ETYPE.AA_GUN, (e) => (e.aa || 0) * 10 + (e.lv || 0) * 2]);
-    kinds.push([(e) => auxFallbackAllowed(e, { radarsOk: true, antiSub: !!ctx.antiSub }) && !isAuxAircraft(e), (e) => auxFallbackScore(e, ctx)]);
+    if (ctx.seaplane) { // (Wave 89: the empty slot with the most planes)
+      let ks = -1;
+      arr.forEach((t, k) => { if (fillable(t, k) && ctx.seaplane.planes(k) > 0 && (ks < 0 || ctx.seaplane.planes(k) > ctx.seaplane.planes(ks))) ks = k; });
+      if (ks >= 0) kinds.push([(e) => SEAPLANE_TYPES.has(e.type2) && !isNightRecon(e) && slotAllows(ship, e, ks) && ctx.seaplane.value(ks, e) > 0, (e) => ctx.seaplane.value(ks, e), ks]);
+    }
+    const keepDA = !!ctx.keepDoubleAttack && held().filter((e) => MAIN_GUN_T2.has(e.type2)).length >= 2; // (Wave 88)
+    if (TORP_FILL_STYPES.has(ship.stype) && !ctx.antiInstall && !keepDA && !early) kinds.push([(e) => e.type2 === ETYPE.TORPEDO, (e) => (e.torp || 0) * 10 + (e.lv || 0) * 3]);
+    if (!early) kinds.push([(e) => e.type2 === ETYPE.AA_GUN, (e) => (e.aa || 0) * 10 + (e.lv || 0) * 2]);
+    if (!early) kinds.push([(e) => auxFallbackAllowed(e, { radarsOk: true, antiSub: !!ctx.antiSub }) && !isAuxAircraft(e) && !(keepDA && (MAIN_GUN_T2.has(e.type2) || e.type2 === ETYPE.SECONDARY_GUN)), (e) => auxFallbackScore(e, ctx)]);
     const rangeOk = rangeGuard(ship, held(), ctx.exItem || null);
     let got = null;
+    let gotKind = null;
     // (an auxiliary ship never takes the range-raising fallback: its slot stays empty, as in auxLoadout)
     for (const neutral of AUX_FALLBACK_STYPES.has(ship.stype) ? [true] : [true, false]) {
-      for (const [pred, score] of kinds) {
-        got = pick((e) => pred(e) && (!neutral || rangeOk(e)) && slotsFitAdd(ship, arr, e, itemOf), score);
-        if (got != null) break;
+      for (const [pred, score, slot] of kinds) {
+        const own = (e) => pred(e) && (!neutral || rangeOk(e));
+        got = pick((e) => own(e) && slotsFitAdd(ship, arr, e, itemOf), score);
+        if (got != null) { gotKind = { pred: own, score, slot, neutral }; break; }
       }
       if (got != null) break;
     }
     if (got == null) break;
     // place it in a legal empty slot when there is one, else in the first empty slot (legalizeSlots arranges)
     const e = itemOf(got);
-    let at = arr.findIndex((t, k) => fillable(t, k) && slotAllows(ship, e, k));
+    let at = gotKind.slot != null ? gotKind.slot : arr.findIndex((t, k) => fillable(t, k) && slotAllows(ship, e, k));
     if (at < 0) at = arr.findIndex(fillable);
     arr[at] = got;
+    let scoreOf = gotKind.score;
+    let predOf = gotKind.pred;
+    if (gotKind.slot != null && ctx.seaplane) { // (Wave 89: the seaplane takes the larger plane slot a non-aircraft item holds)
+      let j = -1;
+      arr.forEach((t, k) => {
+        if (k < 2 || k === at || t == null) return;
+        const o = itemOf(t);
+        if (isAuxAircraft(o) || MAIN_GUN_T2.has(o.type2) || !(ctx.seaplane.planes(k) > ctx.seaplane.planes(at))) return;
+        if (!slotAllows(ship, e, k) || !slotAllows(ship, o, at)) return;
+        if (j < 0 || ctx.seaplane.planes(k) > ctx.seaplane.planes(j)) j = k;
+      });
+      if (j >= 0) {
+        arr[at] = arr[j]; arr[j] = got; at = j; scoreOf = (x) => ctx.seaplane.value(j, x);
+        // Wave 95 (geminireview2 §82): the predicate too is the new slot's (it stayed bound to the small empty slot: 伊勢改二's
+        // 瑞雲 is worth > 0 in the 22-plane slot and <= 0 in the 9-plane one, so the same-kind pass could not give it the big slot)
+        const neutralFill = gotKind.neutral;
+        predOf = (x) => SEAPLANE_TYPES.has(x.type2) && !isNightRecon(x) && slotAllows(ship, x, j) && ctx.seaplane.value(j, x) > 0 && (!neutralFill || rangeOk(x));
+      }
+    }
+    if (ctx.onFill) ctx.onFill(got, { pred: predOf, score: scoreOf, slot: at }); // (Wave 89)
     arr = legalizeSlots(ship, arr, itemOf, { protect: new Set([got]) }).arr;
   }
   return arr;
@@ -1914,6 +1999,10 @@ module.exports = {
   SUB_STYPES, SUB_MODES, subLoadout, isMidgetSub, isLateSubTorp, isSubRadar, isAmpTank, // Wave 46
   planePermutation, planeGroups, permuteCandidatePlanes, PLANE_FTR_CLS, nightPlaneSlotValue, planeValueOf, permutationOpts, // Wave 49
   slotMatchOk, slotsFitWith, slotsFitAdd, legalizeSlots, fillEmptySlots, // Wave 51
+  FIFTH_SLOT_STYPES, // Wave 88
+  FORCED_ASW_MIXED, // Wave 90
+  BOSS_SUB_LOSS, // Wave 91
+  BOSS_SUB_LOSS_OBJECTIVES, bossSubLossFor, // Wave 92
   exSlotOpened, isDamconItem, exItemAllowed, exSlotScore, exItemInert, enemyHasAircraft, EX_LIVE_MIN, EX_KEEP_FRAC, exStarValue, pickExItem, samePortItem, exPickScore, EX_PORT_KEEP, // Wave 35
   planTpPlacements, tpPrefRank, // Wave 61 (transport gauges)
 };

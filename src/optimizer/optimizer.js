@@ -291,6 +291,13 @@ function estimateRouteAirTarget(baseShips, mapDef, hqLevel, aimASPlus, gaugePhas
   const rawReq = Math.ceil(maxEnemyFP * (aimASPlus ? 3.0 : 1.5));
   return Math.ceil(rawReq * (aimASPlus ? 1.12 : 1.15));
 }
+// Wave 84: fighter targets below air superiority (autoEquipFleet profile.airLevel): parity = above 2/3 of the peak enemy air
+// power, denial = above 1/3, with the AS target's 1.15 margin; none = 0
+const AIR_LEVELS = ['parity', 'denial', 'none'];
+function airLevelTarget(level, maxEnemyFP) {
+  if (level === 'none' || !(maxEnemyFP > 0)) return 0;
+  return Math.ceil((Math.floor((maxEnemyFP * (level === 'parity' ? 2 : 1)) / 3) + 1) * 1.15);
+}
 function routeMaxEnemyAirPower(baseShips, mapDef, hqLevel, gaugePhase = 'all', assumeHqSub = false, routeChoices = undefined, lbasFpScale = null, gaugeLeft = null) {
   const dummyFleet = baseShips.map((s) => cloneShipForSortie(s, false));
   const rc = mapDef.choices ? resolveRouteChoices(mapDef, routeChoices) : null;
@@ -399,7 +406,8 @@ function routeLoSTarget(baseShips, mapDef, hqLevel, routeChoices = undefined, go
 // hulls with an ASW-capable bomber). 200 seeded route walks (LoS optimistic, like estimateRouteAirTarget); every visited battle
 // node contributes its comp weights (filterNodeComps at the HQ level with the run's gauge phase / kills left): mixed = weight share of comps with submarines
 // AND surface ships, pure = share of submarine-only comps, air (Wave 45) = share of comps with enemy aircraft (EA.enemyHasAircraft).
-// Returns { mixed, pure, air } as shares of the visited battles (0..1).
+// Returns { mixed, pure, air } as shares of the visited battles (0..1); mixedBoss (Wave 91) = the part of `mixed` that is the
+// boss battle (boss S is decided there).
 // Cached by map / HQ / route choices / ship types + speeds + master ids (equipment-independent apart from the LoS stub; review:
 // fine for roster ships -- the master id fixes the hull, and gear-dependent route rules such as radar / drum counts only shift
 // which branch is taken, not whether the visited battles hold submarines, enough for this estimate).
@@ -437,7 +445,7 @@ function routeSubShares(baseShips, mapDef, hqLevel, routeChoices = undefined, ga
     nodeShare.set(nk, r);
     return r;
   };
-  let battles = 0, mixed = 0, pure = 0, air = 0, airRounds = 0;
+  let battles = 0, mixed = 0, pure = 0, air = 0, airRounds = 0, mixedBoss = 0; // (Wave 91: mixedBoss = the boss battle's part of `mixed`)
   withRng(mulberry32(0x5ab5ea42), () => {
     for (let t = 0; t < 200; t++) {
       let cur = 'START';
@@ -450,14 +458,14 @@ function routeSubShares(baseShips, mapDef, hqLevel, routeChoices = undefined, ga
         const node = mapDef.nodes[nxt];
         if (!node) break;
         const sh = shareOf(nxt);
-        if (sh) { battles++; mixed += sh.mixed; pure += sh.pure; air += sh.air; if (node.type === 'aerial_battle' || node.type === 'air_raid') airRounds += sh.air * (node.type === 'aerial_battle' ? 2 : 1); }
+        if (sh) { battles++; mixed += sh.mixed; pure += sh.pure; air += sh.air; if (node.type === 'boss') mixedBoss += sh.mixed; if (node.type === 'aerial_battle' || node.type === 'air_raid') airRounds += sh.air * (node.type === 'aerial_battle' ? 2 : 1); }
         if (node.type === 'boss' || node.isGoal || node.isDeadEnd) break;
         cur = nxt;
       }
     }
   });
   // (Wave 59: airRounds = expected air-only rounds per sortie: air raids + two-round aerial battles (counted twice) met with planes)
-  const out = battles > 0 ? { mixed: mixed / battles, pure: pure / battles, air: air / battles, airRounds: airRounds / 200 } : { mixed: 0, pure: 0, air: 0, airRounds: 0 };
+  const out = battles > 0 ? { mixed: mixed / battles, pure: pure / battles, air: air / battles, airRounds: airRounds / 200, mixedBoss: mixedBoss / battles } : { mixed: 0, pure: 0, air: 0, airRounds: 0, mixedBoss: 0 };
   if (subShareCache.size >= 20000) subShareCache.clear();
   subShareCache.set(key, out);
   return out;
@@ -729,7 +737,9 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   // end (after the LoS fallback, which may return the legacy flow's result)
   if (profile.requireEquip && profile.requireEquip.length) {
     const { requireEquip, ...rest } = profile;
-    const res = autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, rest);
+    // (Wave 88: with required gear a five-slot hull's fifth slot is not filled -- the repair below puts the required item into
+    // an empty slot first; with the slot filled it would replace a later ship's item instead, a destroyer's third torpedo)
+    const res = autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, { ...rest, fifthSlot: false });
     ER.repairEquipped(res, warehouse, requireEquip, rest.reservedUids || null);
     if (!rest.noEquipReassign) permuteFleetPlanes(res, { subs: !!(rest.antiSub || EA.mapSeaCtx(mapDef, ENEMIES).subs) }); // (Wave 49 review 9: after the repair)
     return res;
@@ -774,7 +784,24 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   // maps, a radar, a torpedo, an AA gun, a plain item) -- for restricted DD / DE / CL / CT / CLT / CA hulls and for any 4-slot
   // DD / DE (the role greedy below fills 3 slots: 吹雪改三護 / 時雨改三 / 秋月改二 sortied with slot 4 empty)
   const FILL_STYPES = new Set([STYPE.DD, STYPE.DE, STYPE.CL, STYPE.CT, STYPE.CLT, STYPE.CA]);
-  const legalizeShip = (s, fill) => {
+  // Wave 89: the fifth-slot filler (Wave 88) of a hull. early = the radar she lacks and, in a plane slot of a BBV / CAV, the
+  // seaplane worth most there; else every kind. Each item placed gets a role of its own kind (onFill), so the same-kind
+  // reassignment pass counts the slot in.
+  const fifthHull = (s) => profile.fifthSlot !== false && (s.slotCount || 0) >= 5 && EA.FIFTH_SLOT_STYPES.has(s.stype)
+    && !(FILL_STYPES.has(s.stype) && hasSlotRestrictions(s)); // (a restricted cruiser has the old filler)
+  const fifthFill = (s, early) => {
+    if (!s.equips.some((e) => !e)) return;
+    const planeHull = s.stype === STYPE.BBV || s.stype === STYPE.CAV;
+    const arr = EA.fillEmptySlots(s, s.equips, (x) => x, (pred, sc) => takeBest(s, pred, sc), {
+      antiSub: !!antiSubMode && EA.ASW_ROLE_STYPES.has(s.stype), antiInstall: !!antiInstallMode, exItem: s.exEquip || null, keepDoubleAttack: true,
+      ...(early ? { only: 'early' } : {}),
+      ...(planeHull ? { seaplane: { planes: (k) => (s.slotPlanes || [])[k] || 0, value: (k, e) => EA.seaplaneValue(s, k, e, seaCtx) } } : {}),
+      onFill: (e, r) => roleOf.set(e, { ship: s, pred: r.pred, scoreFn: r.score }),
+    });
+    arr.forEach((t, k) => { s.equips[k] = t; });
+  };
+  // (fifth false: the fifth-slot filler is left to the two calls of fifthFill below)
+  const legalizeShip = (s, fill, fifth = true) => {
     const restricted = hasSlotRestrictions(s);
     if (restricted) {
       const r = EA.legalizeSlots(s, s.equips);
@@ -784,10 +811,19 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
       }
     }
     const fillIt = fill && FILL_STYPES.has(s.stype) && (restricted || ((s.stype === STYPE.DD || s.stype === STYPE.DE) && (s.slotCount || 0) >= 4));
+    // Wave 88: a battleship / cruiser with five slots -- the role greedy names four, the fifth stayed empty (EA.FIFTH_SLOT_STYPES).
+    // Anti-sub gear only for the hulls that get an anti-sub loadout (a battleship that may carry a sonar takes none).
+    // The night double attack of a hull with two main guns is kept (no torpedo / gun as the filler). profile.fifthSlot: false
+    // = as before (also whenever gear is required, profile.requireEquip).
+    // Wave 89: not right after the role greedy any more -- the AACI kit step and the leftover ex slots come first, so that the
+    // filler takes none of the AA gear they want and a kit may use the empty slot: the radar she lacks / a plane slot's
+    // seaplane after the kits (before the LoS top-up, which then counts them), the rest after the ex slots' second phase
+    // (before the same-kind pass); the final call here fills what is still empty.
+    const fillFifth = fill && fifth && !fillIt && fifthHull(s);
     if (fillIt && s.equips.some((e) => !e)) {
       const arr = EA.fillEmptySlots(s, s.equips, (x) => x, (pred, sc) => takeBest(s, pred, sc), { antiSub: !!antiSubMode, antiInstall: !!antiInstallMode, exItem: s.exEquip || null });
       arr.forEach((t, k) => { s.equips[k] = t; });
-    }
+    } else if (fillFifth) fifthFill(s, false);
   };
 
   const result = baseShips.map((s) => ({
@@ -835,12 +871,22 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   const antiSubMode = antiSubReq === 'none' || lightOasw ? null : antiSubReq;
   const antiInstallMode = profile.antiInstall != null ? !!profile.antiInstall : traits.bossHasInstallation;
   const cvAntiInstall = profile.cvAntiInstall != null ? !!profile.cvAntiInstall : (traits.bossHasInstallation && antiInstallMode);
+  // Wave 84: profile.airLevel = the air state the carriers' fighters aim at below air superiority -- 'parity' (above 2/3 of the
+  // route's peak enemy air power), 'denial' (above 1/3) or 'none' (no fighter at all); the same 1.15 margin as the AS target.
+  // Absent (and with aimASPlus / airScale / an explicit airTarget, which keep their meaning): the AS / AS+ target as before. The
+  // air state is a step function of the air power, and the only targets were AS, AS x 0.72 and AS+: a fleet that cannot reach AS
+  // filled every carrier slot but the largest with fighters (live 7-5-3: a 龍驤改 fleet scored 6.7% boss S in Stage 1 and was
+  // cut; with no fighter and three dive bombers it reaches 47%).
+  const airLevel = profile.airTarget == null && !profile.aimASPlus && profile.airScale == null && AIR_LEVELS.includes(profile.airLevel) ? profile.airLevel : null;
   const rawAirTarget = profile.airTarget != null
     ? profile.airTarget
-    : estimateRouteAirTarget(baseShips, mapDef, hqLevel, !!profile.aimASPlus, profile.gaugePhase || 'all', !!profile.assumeHqSub, profile.routeChoices, profile.lbasFpScale || null, profile.gaugeLeft != null ? profile.gaugeLeft : null);
+    : airLevel
+      ? airLevelTarget(airLevel, routeMaxEnemyAirPower(baseShips, mapDef, hqLevel, profile.gaugePhase || 'all', !!profile.assumeHqSub, profile.routeChoices, profile.lbasFpScale || null, profile.gaugeLeft != null ? profile.gaugeLeft : null))
+      : estimateRouteAirTarget(baseShips, mapDef, hqLevel, !!profile.aimASPlus, profile.gaugePhase || 'all', !!profile.assumeHqSub, profile.routeChoices, profile.lbasFpScale || null, profile.gaugeLeft != null ? profile.gaugeLeft : null);
   const airTarget = (profile.airScale != null && profile.airTarget == null)
     ? Math.ceil(rawAirTarget * profile.airScale)
     : rawAirTarget;
+  const noFighters = airLevel === 'none';
   const protectSmallSlots = profile.protectSmallSlots !== false; // avoid putting bombers in <=5-plane slots
   // Wave 42: seaplane value context (EA.seaplaneValue): the route needs air power (air target > 0), the map's submarines
   //    (submarines anywhere / in mixed fleets) and the fleet's carriers (contact weight of recon planes, EA.fleetSeaCtx)
@@ -849,6 +895,17 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
     seaMap.subs && baseShips.some((s) => EA.SPB_ASW_STYPES.has(s.stype)) ? routeSubShares(baseShips, mapDef, hqLevel, profile.routeChoices, profile.gaugePhase || 'all', profile.gaugeLeft != null ? profile.gaugeLeft : null) : { mixed: 0, pure: 0 });
   // (recon contact: the trigger sum already provided by the other ships' current recon planes, read when a score is computed)
   seaCtx.contactCoverOf = EA.contactCoverFn(() => result.map((x) => ({ ship: x, equips: x.equips })));
+  if (profile.legacySubLoss) seaCtx.legacySubLoss = true; // (Wave 91: the linear charge for sub + surface battles, EA.seaplaneValue)
+  if (profile.objective != null) seaCtx.objective = profile.objective; // (Wave 92: the boss-battle charge is for the boss S objectives only)
+  // Wave 90: on a route with many sub + surface battles (EA.FORCED_ASW_MIXED) a five-slot BBV / CAV that flies no anti-sub
+  // bomber is not given a first one -- neither by the fifth-slot filler nor by the same-kind pass after it (EA.seaplaneValue
+  // reads this when it scores a bomber; the hull's loadout of the moment).
+  if ((seaCtx.subMixed != null ? seaCtx.subMixed : (seaCtx.subsMixed ? 1 : 0)) >= EA.FORCED_ASW_MIXED) {
+    // (Wave 91: aviation battleships only -- a cruiser loses little: 最上改 in the 7-4 fleet, 瑞雲 against a recon plane, is boss
+    // S -0.65pp at a share of 0.60 and level at 0.41, and no cruiser has five slots)
+    seaCtx.noFirstAswSpb = (ship) => ship.stype === STYPE.BBV && fifthHull(ship)
+      && !(ship.equips || []).some((e, k) => e && e.type2 === ETYPE.SEAPLANE_BOMBER && (e.asw || 0) > 0 && ((ship.slotPlanes || [])[k] || 0) > 0);
+  }
 
   // Wave 35: joint ex slots, two phases (review 7):
   //  phase 1 (before the main greedy) = kinds the main roles never use (AA gun, lookout, bulges, AAFD; a damecon only as the
@@ -1051,7 +1108,7 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
         // already met an attack plane there is worth more, e.g. 2-4 / 3-4 Ryuujou 2nd 5-slot fighter -> torpedo bomber +2pp S;
         // 2-5 carrier radars -> attack planes +8pp). Bombers placed in the larger slots are already counted here.
         // no air target: still one fighter per carrier (FBA cut-in needs it; review P3-1)
-        const airMet = airTarget <= 0 ? s.equips.some((e) => e && e.type2 === ETYPE.FIGHTER) : calcCurrentAP() >= airTarget;
+        const airMet = noFighters || (airTarget <= 0 ? s.equips.some((e) => e && e.type2 === ETYPE.FIGHTER) : calcCurrentAP() >= airTarget); // (Wave 84: 'none' = no FBA fighter either)
         const extraF = (airMet && !profile.legacyTinySlots) ? null
           : takeBest(s, (e) => e.type2 === ETYPE.FIGHTER, (e) => e.aa * 10 + e.alv * 6 + e.lv * 2); // Wave 34 review: same formula as the air-target fighters
         if (extraF) { s.equips[cs.slotIdx] = extraF; continue; }
@@ -1326,7 +1383,7 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   }
 
   // 3c'. Wave 51: per-slot restrictions -- arrange / fill the role greedy's surface ships (later steps place into fixed slots)
-  for (const s of result) legalizeShip(s, true);
+  for (const s of result) legalizeShip(s, true, false); // (Wave 89: the fifth-slot filler comes after the AACI kits)
 
   // 3d. Wave 46 (geminireview §32): submarines / submarine carriers (no branch before: they sortied with empty slots). EA.subLoadout
   //    'auto': SSV plane slots by the Wave 42 seaplane value, a midget below Lv 10 (opening torpedo; review 1: after the AV / CLT
@@ -1467,6 +1524,7 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   //     the kit took, and never strips a kit item: aaciKitItems)
   const aaciKitItems = new Set();
   if (profile.aaci && exCtx.air && !isPureASWMap) applyAaciKit();
+  for (const s of result) if (fifthHull(s)) fifthFill(s, true); // (Wave 89: the radar she lacks, a plane slot's seaplane)
 
   // 4. LoS Safety Top-up (ONLY if this specific fleet actually hits a LoS check along its route!)
   let lookoutRadarSwap = null; // (new LoS flow only) re-run after the Wave 34 reassignment pass
@@ -1918,6 +1976,7 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   //    The legacy-LoS re-run below runs the same pass (recursive call); the requireEquip repair comes after it.
   //    (Wave 35: the still-empty opened ex slots are filled from the leftovers first, phase 2.)
   if (jointEx) exPhase2();
+  for (const s of result) if (fifthHull(s)) fifthFill(s, false); // (Wave 89: the rest of the fifth-slot filler, before the same-kind pass)
   //    profile.noEquipReassign (tests / diagnostics) keeps the plain greedy; profile._reassignTrace (array) records each applied kind.
   const traceStart = Array.isArray(profile._reassignTrace) ? profile._reassignTrace.length : 0;
   if (!profile.noEquipReassign) {
@@ -2378,7 +2437,12 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
   const mapDef = MAPS[mapId];
   const hqLevel = constraints.hqLevel != null ? Number(constraints.hqLevel) : (port.admiral.level || 65);
   // Wave 35: ex-slot mode for every auto-equip profile (keepExSlot = pre-Wave-35 lock; damecon only with allowDamcon)
-  const exProfT = constraints.keepExSlot ? { keepExSlot: true } : (constraints.allowDamcon ? { allowDamcon: true } : {});
+  const exProfT0 = constraints.keepExSlot ? { keepExSlot: true } : (constraints.allowDamcon ? { allowDamcon: true } : {});
+  const exProfT1 = constraints.fifthSlot === false ? { ...exProfT0, fifthSlot: false } : exProfT0; // (Wave 88: a five-slot hull's fifth slot left empty, as before)
+  const exProfT2 = constraints.legacySubLoss === true ? { ...exProfT1, legacySubLoss: true } : exProfT1; // (Wave 91: the linear sub-battle charge, as before)
+  // (Wave 92: an objective not ranked by boss S rides along with every auto-equip profile -- the seaplane value then leaves the
+  // boss-battle charge out; nothing is added for bossS / costPerS)
+  const exProfT = EA.bossSubLossFor(constraints.objective || 'bossS') ? exProfT2 : { ...exProfT2, objective: constraints.objective };
   // Wave 33d: gaugeLeft (kills left) -> every Monte Carlo run / auto-equip profile / LBAS context (glOpt empty when unset)
   const { gaugePhase, gaugeLeft } = gaugeOfConstraints(mapDef, constraints);
   const glOpt = gaugeLeft != null ? { gaugeLeft } : {};
@@ -3340,6 +3404,7 @@ module.exports = {
   resolvePureASWMap, pureASWCensusOf, makeAswPotentialCtx, oaswPotential, OASW_POTENTIAL_BONUS, // Wave 39
   estimateRouteAirTarget,
   routeMaxEnemyAirPower, // Wave 80
+  AIR_LEVELS, airLevelTarget, // Wave 84
   routeLoSTarget,
   routeSubShares, // Wave 42
   exRouteCtx, // Wave 45

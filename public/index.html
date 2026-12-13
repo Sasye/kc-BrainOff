@@ -324,7 +324,7 @@
           <input id="optBucketCost" type="number" min="0" max="10000" step="10" value="300" />
         </div>
         <div class="field" style="min-width:85px">
-          <label title="自然入渠（不用桶）每分钟的成本。留空 = 自动：按时间规则取 桶权重/用桶阈值（默认 300/60 = 5/分，成本连续）；旧规则取 1.5/分">修分权重(/分)</label>
+          <label title="自然入渠（不用桶）每分钟的成本，按分钟直线计价。留空 = 按时间规则用曲线折合桶数（见「入渠曲线」）；填了就按直线，每分这个价；旧规则留空取 1.5/分">修分权重(/分)</label>
           <input id="optRepairMinCost" type="number" min="0" max="100" step="0.5" placeholder="自动" />
         </div>
         <div class="field" style="min-width:205px" title="四资单位价值（默认 油1/弹1/钢1/铝3 = 自然回复速度的倒数）；只影响资源成本/综合成本/每S综合，不改变原始资源量">
@@ -337,16 +337,20 @@
           </div>
         </div>
         <label class="check" title="按快照库存相对软上限(750+250×HQ)自动定权：基础1/1/1/3 × √(软上限/库存)，单项倍率先限制在0.25~4倍再几何平均归一（归一后最终倍率约0.125~8倍）（以服务端回显为准）"><input type="checkbox" id="optAutoRW" onchange="onAutoRWChange('opt')" /> 按库存自动权重</label>
-        <div class="field" style="min-width:110px" title="按时间（默认）：每艘存活受损舰修理时间超过阈值才用桶，不超过的自然入渠按修分权重计价（小破/中破/大破同规则）。旧规则：中破/大破各 1 桶，小破按 1.5/分">
+        <div class="field" style="min-width:110px" title="按时间（默认）：每艘存活受损舰修理时间达到阈值用桶，不到的自然入渠按折合桶数（入渠曲线）计价（小破/中破/大破同规则）。旧规则：中破/大破各 1 桶，小破按 1.5/分">
           <label>桶规则</label>
           <select id="optBucketRule" onchange="onBucketRuleChange('opt')">
             <option value="time" selected>按修理时间</option>
             <option value="legacy">旧规则(中大破计桶)</option>
           </select>
         </div>
-        <div class="field opt-bucket-time" style="min-width:95px" title="修理时间 &gt; T 分用 1 桶，≤ T 分自然入渠（默认 60；0 = 受损都用桶）">
+        <div class="field opt-bucket-time" style="min-width:95px" title="修理时间 ≥ T 分用 1 桶，&lt; T 分自然入渠按折合桶数计价（默认 60；0 = 受损都用桶）">
           <label>用桶阈值(分)</label>
           <input id="optBucketMinutes" type="number" min="0" max="1440" step="5" value="60" />
+        </div>
+        <div class="field opt-bucket-time" style="min-width:110px" title="自然入渠（修理 &lt; 阈值）折合几分之一桶：三个数依次为阈值 1/6、1/2、5/6 处的折合桶数（0~1，不递减），其间直线插值、到阈值正好 1 桶。默认 0.05,0.3,0.8 = 10 分 0.05 桶、30 分 0.3 桶、50 分 0.8 桶。填 linear = 按分钟直线计价（修分权重）；填了修分权重时也按直线">
+          <label>入渠曲线</label>
+          <input id="optBucketCurve" type="text" placeholder="0.05,0.3,0.8" style="width:110px" />
         </div>
         <div class="field opt-bucket-legacy" style="min-width:95px;display:none" title="旧规则：中破且入渠时间 &lt; N 分不计桶（修理时间按修分权重计价）；大破总是计桶；0 = 所有中破都计桶（默认）">
           <label>中破&lt;N分不计桶</label>
@@ -500,7 +504,7 @@
           <input id="simBucketCost" type="number" min="0" max="10000" step="10" value="300" />
         </div>
         <div class="field" style="min-width:85px">
-          <label title="自然入渠（不用桶）每分钟的成本。留空 = 自动：按时间规则取 桶权重/用桶阈值（默认 300/60 = 5/分，成本连续）；旧规则取 1.5/分">修分权重(/分)</label>
+          <label title="自然入渠（不用桶）每分钟的成本，按分钟直线计价。留空 = 按时间规则用曲线折合桶数（见「入渠曲线」）；填了就按直线，每分这个价；旧规则留空取 1.5/分">修分权重(/分)</label>
           <input id="simRepairMinCost" type="number" min="0" max="100" step="0.5" placeholder="自动" />
         </div>
         <div class="field" style="min-width:205px" title="四资单位价值（默认 油1/弹1/钢1/铝3 = 自然回复速度的倒数）；只影响资源成本/综合成本/每S综合，不改变原始资源量">
@@ -513,16 +517,20 @@
           </div>
         </div>
         <label class="check" title="按快照库存相对软上限(750+250×HQ)自动定权：基础1/1/1/3 × √(软上限/库存)，单项倍率先限制在0.25~4倍再几何平均归一（归一后最终倍率约0.125~8倍）（以服务端回显为准）"><input type="checkbox" id="simAutoRW" onchange="onAutoRWChange('sim')" /> 按库存自动权重</label>
-        <div class="field" style="min-width:110px" title="按时间（默认）：每艘存活受损舰修理时间超过阈值才用桶，不超过的自然入渠按修分权重计价（小破/中破/大破同规则）。旧规则：中破/大破各 1 桶，小破按 1.5/分">
+        <div class="field" style="min-width:110px" title="按时间（默认）：每艘存活受损舰修理时间达到阈值用桶，不到的自然入渠按折合桶数（入渠曲线）计价（小破/中破/大破同规则）。旧规则：中破/大破各 1 桶，小破按 1.5/分">
           <label>桶规则</label>
           <select id="simBucketRule" onchange="onBucketRuleChange('sim')">
             <option value="time" selected>按修理时间</option>
             <option value="legacy">旧规则(中大破计桶)</option>
           </select>
         </div>
-        <div class="field sim-bucket-time" style="min-width:95px" title="修理时间 &gt; T 分用 1 桶，≤ T 分自然入渠（默认 60；0 = 受损都用桶）">
+        <div class="field sim-bucket-time" style="min-width:95px" title="修理时间 ≥ T 分用 1 桶，&lt; T 分自然入渠按折合桶数计价（默认 60；0 = 受损都用桶）">
           <label>用桶阈值(分)</label>
           <input id="simBucketMinutes" type="number" min="0" max="1440" step="5" value="60" />
+        </div>
+        <div class="field sim-bucket-time" style="min-width:110px" title="自然入渠（修理 &lt; 阈值）折合几分之一桶：三个数依次为阈值 1/6、1/2、5/6 处的折合桶数（0~1，不递减），其间直线插值、到阈值正好 1 桶。默认 0.05,0.3,0.8 = 10 分 0.05 桶、30 分 0.3 桶、50 分 0.8 桶。填 linear = 按分钟直线计价（修分权重）；填了修分权重时也按直线">
+          <label>入渠曲线</label>
+          <input id="simBucketCurve" type="text" placeholder="0.05,0.3,0.8" style="width:110px" />
         </div>
         <div class="field sim-bucket-legacy" style="min-width:95px;display:none" title="旧规则：中破且入渠时间 &lt; N 分不计桶（修理时间按修分权重计价）；大破总是计桶；0 = 所有中破都计桶（默认）">
           <label>中破&lt;N分不计桶</label>
@@ -1154,6 +1162,8 @@ function costPayload(prefix) {
   } else {
     const bt = document.getElementById(prefix + 'BucketMinutes').value;
     if (bt !== '') out.bucketMinutes = Number(bt);
+    const bc = document.getElementById(prefix + 'BucketCurve').value.trim(); // (Wave 96b: the server validates it)
+    if (bc !== '') out.bucketCurve = bc;
   }
   return out;
 }
@@ -1163,7 +1173,14 @@ function onBucketRuleChange(prefix) {
   for (const el of document.querySelectorAll('.' + prefix + '-bucket-time')) el.style.display = legacy ? 'none' : '';
 }
 // Wave 37: bucket rule text of an echo / result costWeights ("桶=300·修理>60分, ≤60分 5/分" or the legacy rule)
+// Wave 96b: "10/30/50分=0.05/0.3/0.8桶" -- the natural-repair curve at T/6, T/2, 5T/6
+function curveTagUI(T, p) {
+  return `${[T / 6, T / 2, (T * 5) / 6].map((t) => Math.round(t * 100) / 100).join('/')}分=${p.join('/')}桶`;
+}
 function bucketRuleText(cw) {
+  if (cw && cw.bucketRule === 'time' && Array.isArray(cw.bucketCurve)) { // (Wave 96b: the natural-repair curve)
+    return `桶=${esc(cw.bucketCost)}·修理≥${esc(cw.bucketMinutes)}分, &lt;${esc(cw.bucketMinutes)}分折合桶(${esc(curveTagUI(cw.bucketMinutes, cw.bucketCurve))})`;
+  }
   if (cw && cw.bucketRule === 'time') {
     const r = cw.repairMinuteCost != null ? `${Math.round(cw.repairMinuteCost * 100) / 100}/分` : '-';
     return `桶=${esc(cw.bucketCost)}·修理&gt;${esc(cw.bucketMinutes)}分, ≤${esc(cw.bucketMinutes)}分 ${esc(r)}`;
@@ -1175,7 +1192,7 @@ const rwText = (w) => RW_UI.map(([k, , zh]) => zh + w[k]).join('/');
 function costRuleStatus(data) {
   const cw = data && data.costWeights;
   if (!cw) return '';
-  const rule = data.bucketRule === 'legacy' ? ' · 旧桶规则' : (cw.bucketRule === 'time' ? ` · 桶: 修理>${cw.bucketMinutes}分` : '');
+  const rule = data.bucketRule === 'legacy' ? ' · 旧桶规则' : (cw.bucketRule === 'time' ? (Array.isArray(cw.bucketCurve) ? ` · 桶: 修理≥${cw.bucketMinutes}分, 以下折合 ${curveTagUI(cw.bucketMinutes, cw.bucketCurve)}` : ` · 桶: 修理>${cw.bucketMinutes}分`) : '');
   return rule + (data.costHint ? ` · ⚠️ ${data.costHint}` : '');
 }
 // --compare-sparkle block of one TOP entry
@@ -1340,7 +1357,7 @@ function renderResultBlock(res, titleHtml, extraHtml = '', plan = null) {
   const cwRw = cw.resourceWeights ? `,权=${rwText(cw.resourceWeights)}` : '';
   const bb = cost.bucketBreakdown;
   const bbText = bb && bb.rule === 'time'
-    ? ` · 用桶 大破${bb.taiha}+中破${bb.chuuha}+小破${bb.shouhai} · 自然入渠${bb.naturalShips}艘/${bb.naturalMinutes}分(≤${esc(bb.thresholdMinutes)}分) · 用桶省时${bb.bucketedMinutes}分`
+    ? ` · 用桶 大破${bb.taiha}+中破${bb.chuuha}+小破${bb.shouhai} · 自然入渠${bb.naturalShips}艘/${bb.naturalMinutes}分(${Array.isArray(bb.curvePoints) ? '&lt;' : '≤'}${esc(bb.thresholdMinutes)}分)${Array.isArray(bb.curvePoints) ? `折合${bb.naturalBuckets}桶 · 合计折合${bb.bucketsEquiv}桶` : ''} · 用桶省时${bb.bucketedMinutes}分`
     : bb ? ` · 大破${bb.taiha}+中破${bb.chuuha} · 自然入渠${bb.naturalChuuha}艘(&lt;${esc(bb.thresholdMinutes)}分)` : '';
   const costCiText = Array.isArray(cost.costPerBossSCI95) ? ` [${cost.costPerBossSCI95[0]}–${cost.costPerBossSCI95[1]}]` : '';
   const gainText = (cost.resourceGain && cost.resourceGain.totalValue > 0) ? ` · 资源点+${cost.resourceGain.totalValue}(净${cost.netCompositeCost})` : '';

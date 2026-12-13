@@ -36,8 +36,8 @@ const SIM_VALUE_FLAGS = new Set([
   '--comp-asof', '--comp-source', '--comp-model',
   // Wave 27 (Phase B): resource weights / bucket threshold
   '--fuel-w', '--ammo-w', '--steel-w', '--baux-w', '--bucket-min-minutes',
-  // Wave 37: bucket rule (time / legacy) and the time-rule threshold
-  '--bucket-rule', '--bucket-minutes',
+  // Wave 37: bucket rule (time / legacy) and the time-rule threshold (Wave 96b: + the natural-repair curve)
+  '--bucket-rule', '--bucket-minutes', '--bucket-curve',
   // Wave 28 (Phase C): target statistics, saury preset, extra night-battle nodes
   '--target-nodes', '--target-stype', '--kill-scope', '--preset', '--sanma-a-rank', '--night-nodes',
   // Phase D (E1): player branch choices
@@ -69,8 +69,8 @@ const OPT_VALUE_FLAGS = new Set([
   '--exclude', '--fix-fleet', '--ships', '--min-ships', '--max-ships', '--require-stype', '--require-group', '--require-flag-ship',
   // Wave 27 (Phase B): resource weights / bucket threshold / --pareto gap
   '--fuel-w', '--ammo-w', '--steel-w', '--baux-w', '--bucket-min-minutes', '--pareto-gap',
-  // Wave 37: bucket rule (time / legacy) and the time-rule threshold
-  '--bucket-rule', '--bucket-minutes',
+  // Wave 37: bucket rule (time / legacy) and the time-rule threshold (Wave 96b: + the natural-repair curve)
+  '--bucket-rule', '--bucket-minutes', '--bucket-curve',
   // Wave 28 (Phase C): nodeS / kills targets, equipment rules, saury preset, extra night-battle nodes
   '--target-nodes', '--target-stype', '--kill-scope', '--ban-equip', '--require-equip', '--fish-gear', '--preset', '--sanma-a-rank', '--night-nodes',
   // Phase D (E1): player branch choices
@@ -223,7 +223,7 @@ function parseCostFlags(flags, port) {
   const bmmOn = flags['--bucket-min-minutes'] != null && toDec(flags['--bucket-min-minutes']) !== 0;
   if (!legacy && (bmmOn || flags['--bucket-cv-chuuha'])) {
     const which = [bmmOn ? '--bucket-min-minutes' : null, flags['--bucket-cv-chuuha'] ? '--bucket-cv-chuuha' : null].filter(Boolean).join(' / ');
-    fail(`${which} 只用于旧桶规则（中破/大破计桶）。默认已改为按修理时间计桶（修理 >${CM.DEFAULT_BUCKET_MINUTES} 分用桶，可用 --bucket-minutes 调整）；如需旧规则请加上 --bucket-rule legacy`);
+    fail(`${which} 只用于旧桶规则（中破/大破计桶）。默认已改为按修理时间计桶（修理 ≥${CM.DEFAULT_BUCKET_MINUTES} 分用桶，不到的折合几分之一桶，可用 --bucket-minutes / --bucket-curve 调整）；如需旧规则请加上 --bucket-rule legacy`);
   }
   if (flags['--bucket-minutes'] != null) {
     if (legacy) fail('--bucket-minutes 只用于按时间计桶规则（默认），不能与 --bucket-rule legacy 同时使用（旧规则请用 --bucket-min-minutes）');
@@ -231,6 +231,15 @@ function parseCostFlags(flags, port) {
     if (!Number.isFinite(v) || v < 0 || v > CM.BUCKET_MINUTES_MAX) fail(`无效 --bucket-minutes 值 "${flags['--bucket-minutes']}" (需为 0~${CM.BUCKET_MINUTES_MAX} 的分钟数；0 = 所有受损舰都用桶)`);
     out.bucketMinutes = v;
   }
+  // Wave 96b: --bucket-curve a,b,c -- a natural repair (< T minutes) costs a bucket fraction, a / b / c at T/6, T/2, 5T/6
+  // (default 0.05,0.3,0.8), straight between; linear = the straight line, as with --repair-min-cost
+  if (flags['--bucket-curve'] != null) {
+    if (legacy) fail('--bucket-curve 只用于按时间计桶规则（默认），不能与 --bucket-rule legacy 同时使用');
+    const pc = CM.parseBucketCurve(String(flags['--bucket-curve']));
+    if (pc.error || pc.value === undefined) fail(`无效 --bucket-curve 值 "${flags['--bucket-curve']}" (应为 linear（按分钟直线计价）或三个 0~1 的折合桶数，依次为阈值的 1/6、1/2、5/6 处，不递减，如默认 ${CM.DEFAULT_BUCKET_CURVE.join(',')})`);
+    out.bucketCurve = pc.value;
+  }
+  if (Array.isArray(out.bucketCurve) && flags['--repair-min-cost'] != null) fail('--repair-min-cost（按分钟直线计价）与 --bucket-curve（折合桶数曲线）不能同时指定；给了 --repair-min-cost 时自然入渠按分钟计价（--bucket-curve linear 可以）');
   if (flags['--bucket-min-minutes'] != null) {
     const v = toDec(flags['--bucket-min-minutes']);
     if (!Number.isFinite(v) || v < 0 || v > 1440) fail(`无效 --bucket-min-minutes 值 "${flags['--bucket-min-minutes']}" (需为 0~1440 的分钟数)`);
@@ -428,8 +437,12 @@ function printResult(title, res, extra = {}) {
   const rwTag = w.resourceWeights ? `,权=${CM.formatWeightsShort(w.resourceWeights, '/')}` : '';
   // Wave 37: time rule (costWeights.bucketRule 'time') shows the threshold; results without the key use the legacy rule
   // (tag unchanged; the legacy rule is named in the cost-model banner)
+  // (Wave 96b: the natural-repair curve -- natural repair in bucket fractions, given at T/6, T/2, 5T/6)
+  const curveTag = (T, p) => `${[T / 6, T / 2, (T * 5) / 6].map((t) => Math.round(t * 100) / 100).join('/')}分=${p.join('/')}桶`;
   const wTag = w.bucketRule === 'time'
-    ? `桶=${w.bucketCost}(修理>${w.bucketMinutes}分),修=${w.repairMinuteCost != null ? `${Math.round(w.repairMinuteCost * 100) / 100}/分(≤${w.bucketMinutes}分)` : '-'}`
+    ? (Array.isArray(w.bucketCurve)
+      ? `桶=${w.bucketCost}(修理≥${w.bucketMinutes}分),修=折合桶(${curveTag(w.bucketMinutes, w.bucketCurve)})`
+      : `桶=${w.bucketCost}(修理>${w.bucketMinutes}分),修=${w.repairMinuteCost != null ? `${Math.round(w.repairMinuteCost * 100) / 100}/分(≤${w.bucketMinutes}分)` : '-'}`)
     : `桶=${w.bucketCost},修=${w.repairMinuteCost}/分`;
   console.log(`劝退率: ${res.rates.retreat}% | 沟率: ${res.rates.offRoute}% | 场均资源: 油${res.avgCost.fuel} 弹${res.avgCost.ammo} 钢${res.avgCost.steel} 铝${res.avgCost.bauxite} (资源${res.avgCost.resourceCost} / 综合含桶${res.avgCost.compositeCost ?? res.avgCost.resourceCost} [${wTag}${rwTag}] / 每S综合${res.avgCost.costPerBossS ?? '-'}${cCi})`);
   if (res.avgCost.resourceGain && res.avgCost.resourceGain.totalValue > 0) {
@@ -439,8 +452,14 @@ function printResult(title, res, extra = {}) {
   const bb = res.avgCost.bucketBreakdown;
   if (bb && bb.rule === 'time') {
     // Wave 37: time rule breakdown (buckets by damage state; natural repair <= T minutes priced per minute)
-    const perMin = bb.perMinute != null ? `×${Math.round(bb.perMinute * 100) / 100}/分 = ${bb.naturalCost}` : '';
-    console.log(`场均桶耗: ${res.avgCost.buckets} (修理>${bb.thresholdMinutes}分用桶：大破 ${bb.taiha} + 中破 ${bb.chuuha} + 小破 ${bb.shouhai}；每BossS桶耗: ${res.avgCost.bucketsPerBossS ?? '-'}) | 自然入渠(≤${bb.thresholdMinutes}分): 场均 ${bb.naturalShips} 艘 / ${bb.naturalMinutes}分${perMin ? ` (${perMin})` : ''} | 用桶省下修理: ${bb.bucketedMinutes}分 | 场均修理: ${res.avgCost.repairMinutes}分`);
+    // (Wave 96(b): the natural-repair curve -- bucket fractions of the natural repairs, and buckets + fractions)
+    const cv = Array.isArray(bb.curvePoints);
+    const perMin = cv ? `折合 ${bb.naturalBuckets} 桶 = ${bb.naturalCost}`
+      : bb.perMinute != null ? `×${Math.round(bb.perMinute * 100) / 100}/分 = ${bb.naturalCost}` : '';
+    const cmp = cv ? '≥' : '>';
+    const natCmp = cv ? '<' : '≤';
+    if (cv) console.log(`场均折合桶: ${bb.bucketsEquiv} (用桶 ${res.avgCost.buckets} + 自然入渠折合 ${bb.naturalBuckets}；${CM.curvePointsText(bb.thresholdMinutes, bb.curvePoints)}，其间直线插值，修理 ${bb.thresholdMinutes} 分及以上算 1 桶)`);
+    console.log(`场均桶耗: ${res.avgCost.buckets} (修理${cmp}${bb.thresholdMinutes}分用桶：大破 ${bb.taiha} + 中破 ${bb.chuuha} + 小破 ${bb.shouhai}；每BossS桶耗: ${res.avgCost.bucketsPerBossS ?? '-'}) | 自然入渠(${natCmp}${bb.thresholdMinutes}分): 场均 ${bb.naturalShips} 艘 / ${bb.naturalMinutes}分${perMin ? ` (${perMin})` : ''} | 用桶省下修理: ${bb.bucketedMinutes}分 | 场均修理: ${res.avgCost.repairMinutes}分`);
   } else if (bb) {
     console.log(`场均桶耗: ${res.avgCost.buckets} (大破 ${bb.taiha} + 中破≥${bb.thresholdMinutes}分${bb.cvChuuha ? '/空母中破' : ''} ${bb.chuuha}；每BossS桶耗: ${res.avgCost.bucketsPerBossS ?? '-'}) | 中破自然入渠: 场均 ${bb.naturalChuuha} 艘 / ${bb.naturalChuuhaMinutes}分 | 未用桶修理合计: ${bb.unbucketedRepairMinutes}分 | 场均修理: ${res.avgCost.repairMinutes}分`);
   } else {
@@ -604,10 +623,10 @@ function printUsage() {
   console.log('      [--hq <1..120>] [--phase pre|final|post|all] [--gauge-left N] [--tp-left N] [--assume-hq-sub]');
   console.log('      [--form 1..6] [--boss-form 1..6] [--node-form C=4,D=3] [--no-night] [--no-retreat]');
   console.log('      [--no-empirical] [--cond 0..100] [--current-hp]');
-  console.log('      [--bucket-cost 300] [--repair-min-cost 桶价/阈值] [--seed 123] [--strong-maelstrom-prob 0.25]');
+  console.log('      [--bucket-cost 300] [--repair-min-cost 每分价(改为按分钟直线计价)] [--seed 123] [--strong-maelstrom-prob 0.25]');
   console.log('      [--comp-asof <ISO时间(无时区按UTC)|毫秒时间戳>] [--comp-source auto|live|seed] [--comp-model smooth|window]');
   console.log('      [--fuel-w 1] [--ammo-w 1] [--steel-w 1] [--baux-w 3] [--auto-resource-weights]');
-  console.log('      [--bucket-minutes 60] [--bucket-rule time|legacy] [--bucket-min-minutes 0 --bucket-cv-chuuha (仅 legacy)]');
+  console.log('      [--bucket-minutes 60] [--bucket-curve 0.05,0.3,0.8|linear] [--bucket-rule time|legacy] [--bucket-min-minutes 0 --bucket-cv-chuuha (仅 legacy)]');
   console.log('      [--route-choice A=D,C=D (能動分岐/玩家选路点；缺省按海域默认路线)]');
   console.log('      [--sub-supplies 0..99 (潜水艦補給物資库存；>0 时潜水母舰旗舰+潜艇编成可发动潜水艦隊攻撃，每发动一战消耗 1 个；缺省 0=不发动)]');
   console.log('  node src/cli.js opt <mapId> [--global] [--hq <1..120>] [--phase pre|final|post|all] [--gauge-left N] [--tp-left N]');
@@ -620,10 +639,10 @@ function printUsage() {
   console.log('      [--cond 49] [--sparkle] [--use-snapshot-cond] [--healthy]');
   console.log('      [--no-exp | --include-exp] [--no-dock | --include-dock]');
   console.log('      [--no-empirical] [--assume-hq-sub]');
-  console.log('      [--bucket-cost 300] [--repair-min-cost 桶价/阈值] [--strong-maelstrom-prob 0.25]');
+  console.log('      [--bucket-cost 300] [--repair-min-cost 每分价(改为按分钟直线计价)] [--strong-maelstrom-prob 0.25]');
   console.log('      [--comp-asof <ISO时间(无时区按UTC)|毫秒时间戳>] [--comp-source auto|live|seed] [--comp-model smooth|window]');
   console.log('      [--fuel-w 1] [--ammo-w 1] [--steel-w 1] [--baux-w 3] [--auto-resource-weights]');
-  console.log('      [--bucket-minutes 60] [--bucket-rule time|legacy] [--bucket-min-minutes 0 --bucket-cv-chuuha (仅 legacy)]');
+  console.log('      [--bucket-minutes 60] [--bucket-curve 0.05,0.3,0.8|linear] [--bucket-rule time|legacy] [--bucket-min-minutes 0 --bucket-cv-chuuha (仅 legacy)]');
   console.log('      [--compare-sparkle] [--pareto] [--pareto-gap 5]');
   console.log('      [--route-choice A=D,C=D (固定能動分岐；全局模式会搜索未固定且可优化的分岐)]');
   console.log('  --gauge-left N 剩余击沉数（sim / opt；有击沉血条的海域，1~血条次数）：1 = 最终形态(final)，≥2 = 磨血(pre)；未给 --phase 时自动设定阶段，');
@@ -647,8 +666,10 @@ function printUsage() {
   console.log('  资源成本口径（sim 与 opt 均可用）:');
   console.log('    --fuel-w/--ammo-w/--steel-w/--baux-w 四资单位价值（默认 1/1/1/3 = 自然回复速度的倒数；只给部分时其余取默认）');
   console.log('    --auto-resource-weights 按快照库存相对软上限 (750+250×HQ) 自动定权：基础1/1/1/3 × √(软上限/库存)，单项倍率先限制在0.25~4倍再几何平均归一（归一后最终倍率约0.125~8倍）');
-  console.log('    桶规则（默认 time）：每艘存活受损舰修理时间 >T 分（--bucket-minutes，默认 60，0~1440；0 = 受损都用桶）用 1 桶（--bucket-cost）；');
-  console.log('      ≤T 分自然入渠，按 --repair-min-cost 每分计价（默认 = 桶价/T，即成本 min(桶价, 分钟×桶价/T)）；小破/中破/大破同规则');
+  console.log('    桶规则（默认 time）：每艘存活受损舰修理时间 ≥T 分（--bucket-minutes，默认 60，0~1440；0 = 受损都用桶）用 1 桶（--bucket-cost）；');
+  console.log('      <T 分自然入渠，折合几分之一桶：--bucket-curve a,b,c 为阈值 1/6、1/2、5/6 处的折合桶数（0~1，不递减），');
+  console.log('      其间直线插值、到 T 分正好 1 桶；默认 0.05,0.3,0.8 = 10 分 0.05 桶、30 分 0.3 桶、50 分 0.8 桶；小破/中破/大破同规则');
+  console.log('      --bucket-curve linear 或指定 --repair-min-cost：改为按分钟直线计价（修理 >T 分用桶，≤T 分每分 --repair-min-cost，默认 桶价/T）');
   console.log('    --bucket-rule legacy 旧规则：存活中破/大破各 1 桶，小破修理按 --repair-min-cost（默认 1.5/分）计价；');
   console.log('      仅旧规则可用 --bucket-min-minutes N（中破且修理 < N 分不计桶）与 --bucket-cv-chuuha（正规/轻空母中破总计桶）');
   console.log('    --compare-sparkle 寻优后用同一种子把 TOP3 按另一士气(49↔85)复跑，打印刷闪收益');
@@ -1021,9 +1042,20 @@ function main() {
       });
       console.log(`\n--- 当前激活方案 #${activeIndex + 1}: ${plan.title || '-'} ---`);
       if (plan.note) console.log(`说明: ${plan.note}`);
+      const fmtSlot = (x) => {
+        if (!x) return '(空)';
+        const reqLv = Math.max(0, Number(x.minLv) || 0, Number(x.lv) || 0);
+        const reqAlv = Math.max(0, Number(x.minAlv) || 0, Number(x.alv) || 0);
+        let s = x.name || `#${x.masterId || '?'}`;
+        if (reqLv >= 10) s += `★${reqLv}`;
+        else if (reqLv > 0) s += `★≥${reqLv}`;
+        if (reqAlv >= 7) s += ` 熟${reqAlv}`;
+        else if (reqAlv > 0) s += ` 熟≥${reqAlv}`;
+        return s;
+      };
       (plan.ships || []).forEach((s, i) => {
-        const sl = (s.slots || []).map((x) => (x ? `${x.name}${x.lv ? `★${x.lv}` : (x.minLv ? `★≥${x.minLv}` : '')}` : '(空)')).join(', ');
-        const ex = s.exSlot ? ` + [增设: ${s.exSlot.name}${s.exSlot.lv ? `★${s.exSlot.lv}` : (s.exSlot.minLv ? `★≥${s.exSlot.minLv}` : '')}]` : '';
+        const sl = (s.slots || []).map(fmtSlot).join(', ');
+        const ex = s.exSlot ? ` + [增设: ${fmtSlot(s.exSlot)}]` : '';
         console.log(`  ${i + 1}. [#${s.rosterId || '?'}] ${s.name}: [${sl}]${ex}`);
       });
       return;

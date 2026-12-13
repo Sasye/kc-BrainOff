@@ -585,21 +585,21 @@ function generatePlanFilterRuntimeScript(initialPayload) {
     if (ignoreEnhance) return true;
     var lv = getSlotLevel(slot);
     var alv = getSlotAlv(slot);
-    if (target.lv != null && Number(target.lv) > 0 && lv !== Number(target.lv)) return false;
-    if (target.minLv != null && Number(target.minLv) > 0 && lv < Number(target.minLv)) return false;
-    if (target.alv != null && Number(target.alv) > 0 && alv !== Number(target.alv)) return false;
-    if (target.minAlv != null && Number(target.minAlv) > 0 && alv < Number(target.minAlv)) return false;
+    var reqLv = Math.max(0, Number(target.minLv) || 0, Number(target.lv) || 0);
+    var reqAlv = Math.max(0, Number(target.minAlv) || 0, Number(target.alv) || 0);
+    if (reqLv > 0 && lv < reqLv) return false;
+    if (reqAlv > 0 && alv < reqAlv) return false;
     return true;
   }
 
   function isStricterEquipSpec(wanted, existing) {
     if (!wanted || !existing) return false;
     if (Number(wanted.memId || 0) > 0 && !(Number(existing.memId || 0) > 0)) return true;
-    var wLv = Number(wanted.lv || wanted.minLv || 0);
-    var eLv = Number(existing.lv || existing.minLv || 0);
+    var wLv = Math.max(0, Number(wanted.minLv) || 0, Number(wanted.lv) || 0);
+    var eLv = Math.max(0, Number(existing.minLv) || 0, Number(existing.lv) || 0);
     if (wLv > 0 && wLv > eLv) return true;
-    var wAlv = Number(wanted.alv || wanted.minAlv || 0);
-    var eAlv = Number(existing.alv || existing.minAlv || 0);
+    var wAlv = Math.max(0, Number(wanted.minAlv) || 0, Number(wanted.alv) || 0);
+    var eAlv = Math.max(0, Number(existing.minAlv) || 0, Number(existing.alv) || 0);
     if (wAlv > 0 && wAlv > eAlv) return true;
     return false;
   }
@@ -845,10 +845,10 @@ function generatePlanFilterRuntimeScript(initialPayload) {
       var s = 1000;
       if (slotMatchesTarget(slot, t, false)) s += 100000;
       if (t.memId && memId === Number(t.memId)) s += 5000;
-      if (t.minLv != null && lv >= Number(t.minLv)) s += 200;
-      if (t.minAlv != null && alv >= Number(t.minAlv)) s += 200;
-      if (t.lv != null && lv === Number(t.lv)) s += 120;
-      if (t.alv != null && alv === Number(t.alv)) s += 120;
+      var reqLv = Math.max(0, Number(t.minLv) || 0, Number(t.lv) || 0);
+      var reqAlv = Math.max(0, Number(t.minAlv) || 0, Number(t.alv) || 0);
+      if (reqLv > 0 && lv >= reqLv) s += 200;
+      if (reqAlv > 0 && alv >= reqAlv) s += 200;
       s += lv * 10 + alv * 8;
       if (s > score) score = s;
     }

@@ -277,10 +277,11 @@ function describeEquipMismatch(curEq, spec) {
   }
   const curLv = Number(curEq.api_level || 0)
   const curAlv = Number(curEq.api_alv || 0)
-  if (spec.lv != null && Number(spec.lv) > 0 && curLv !== Number(spec.lv)) return `现★${curLv} ≠ ★${Number(spec.lv)}`
-  if (spec.minLv != null && Number(spec.minLv) > 0 && curLv < Number(spec.minLv)) return `现★${curLv} < ★≥${Number(spec.minLv)}`
-  if (spec.alv != null && Number(spec.alv) > 0 && curAlv !== Number(spec.alv)) return `现熟练${curAlv} ≠ ${Number(spec.alv)}`
-  if (spec.minAlv != null && Number(spec.minAlv) > 0 && curAlv < Number(spec.minAlv)) return `现熟练${curAlv} < ≥${Number(spec.minAlv)}`
+  // 兼容旧方案里的 lv/alv 字段：改修★与熟练度一律按「下限 ≥」判定，避免涨熟练或升星后误报 ≠
+  const reqLv = Math.max(0, Number(spec.minLv) || 0, Number(spec.lv) || 0)
+  const reqAlv = Math.max(0, Number(spec.minAlv) || 0, Number(spec.alv) || 0)
+  if (reqLv > 0 && curLv < reqLv) return `现★${curLv} < ★${reqLv >= 10 ? reqLv : `≥${reqLv}`}`
+  if (reqAlv > 0 && curAlv < reqAlv) return `现熟练${curAlv} < ${reqAlv >= 7 ? reqAlv : `≥${reqAlv}`}`
   return ''
 }
 

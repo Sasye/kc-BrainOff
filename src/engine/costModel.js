@@ -17,6 +17,12 @@
 //   default 60) uses one bucket (cost bucketCost B); t <= T is repaired naturally at r per minute, r = B / T unless
 //   repairMinuteCost is set explicitly -> cost = min(B, t * B / T), continuous at T. T = 0: every damaged ship uses a bucket.
 //   Sunk ships cost no repair; repair fuel / steel are unchanged (a bucket does not refund them).
+//   Wave 96 (user request): by default a natural repair costs a fraction f(t) of a bucket that rises with the docking time and
+//   reaches one bucket at T (cost f(t) * B); a docking time t >= T uses a bucket. Wave 96b (user request, the first version
+//   doubled every 10 minutes: 10 min 0.016, 50 min 0.49 -- too cheap early, too steep from 50 to 60): f is the broken line
+//   through the bucket fractions given at T/6, T/2 and 5T/6 (bucketCurve, default 0.05 / 0.3 / 0.8 -> T 60: 10 min 0.05 bucket,
+//   30 min 0.3, 50 min 0.8), from 0 at t = 0 to 1 at t = T. bucketCurve 'linear', or an explicit repairMinuteCost (a price per
+//   minute), = the straight line above, unchanged (t > T uses a bucket there).
 // - Wave 51: sunk ships (no-retreat runs) cost no sortie fuel / ammo / bauxite either (ja 補給: a sunk ship is never resupplied);
 //   fuel / ammo replenished by 洋上補給 (item 146) before the boss is drawn from the home port and charged as sortie fuel / ammo.
 
@@ -38,6 +44,10 @@ const BUCKET_RULES = Object.freeze(['time', 'legacy']);
 const DEFAULT_BUCKET_RULE = 'time';
 const DEFAULT_BUCKET_MINUTES = 60;
 const BUCKET_MINUTES_MAX = 1440;
+// Wave 96b: bucket fractions of a natural repair at T/6, T/2, 5T/6 (broken line from 0 at t = 0 to 1 at t = T; 'linear' = the
+// straight line t / T priced per minute)
+const DEFAULT_BUCKET_CURVE = Object.freeze([0.05, 0.3, 0.8]);
+const BUCKET_CURVE_LINEAR = 'linear';
 // explicit repairMinuteCost r under the time rule: hint when r * T is outside [B * 2/3, B * 1.5] (cost jumps at T)
 const PER_MINUTE_HINT_LO = 2 / 3;
 const PER_MINUTE_HINT_HI = 1.5;
@@ -161,6 +171,34 @@ function validateBucketMinutes(v) {
   if (v < 0 || v > BUCKET_MINUTES_MAX) return `参数 bucketMinutes 超出允许范围 [0, ${BUCKET_MINUTES_MAX}] (收到: ${v})`;
   return null;
 }
+// Wave 96b: the natural-repair curve -> { value } (undefined = unset, 'linear', or [a, b, c] = bucket fractions at T/6, T/2,
+// 5T/6) or { error }. Accepts 'linear' / '直线', an array of three numbers, or a string of three numbers ('0.05,0.3,0.8';
+// commas -- also full-width -- or spaces). Each fraction in [0, 1], not decreasing.
+function parseBucketCurve(v) {
+  if (isUnset(v)) return { value: undefined };
+  const bad = (why) => ({ error: `参数 bucketCurve 非法: ${JSON.stringify(v)}（${why}；应为 'linear'（按分钟直线计价）或三个 0~1 的折合桶数，依次为阈值的 1/6、1/2、5/6 处，不递减，默认 ${DEFAULT_BUCKET_CURVE.join(',')}）` });
+  let nums;
+  if (typeof v === 'string') {
+    const s = v.trim();
+    if (s.toLowerCase() === BUCKET_CURVE_LINEAR || s === '直线') return { value: BUCKET_CURVE_LINEAR };
+    const parts = s.split(/[\s,，]+/).filter((x) => x !== '');
+    if (parts.length !== 3) return bad('需要正好三个数');
+    if (!parts.every((x) => /^(\d+(\.\d*)?|\.\d+)$/.test(x))) return bad('含非数字');
+    nums = parts.map(Number);
+  } else if (Array.isArray(v)) {
+    if (v.length !== 3) return bad('需要正好三个数');
+    if (!v.every((x) => typeof x === 'number' && Number.isFinite(x))) return bad('含非数值');
+    nums = v.slice();
+  } else return bad('类型错误');
+  if (!nums.every((x) => x >= 0 && x <= 1)) return bad('每个数需在 0~1 之间');
+  if (!(nums[0] <= nums[1] && nums[1] <= nums[2])) return bad('需不递减');
+  return { value: nums };
+}
+function validateBucketCurve(v) {
+  const r = parseBucketCurve(v);
+  return r.error || null;
+}
+const isLinearCurve = (v) => parseBucketCurve(v).value === BUCKET_CURVE_LINEAR;
 // Cross-field rule: bucketMinMinutes / bucketCvChuuha belong to the legacy rule, bucketMinutes to the time rule.
 // (bucketCvChuuha: false and bucketMinMinutes: 0 -- the pre-Wave-37 defaults -- are "off" and accepted under either rule.)
 function bucketRuleConflict(c = {}) {
@@ -173,29 +211,56 @@ function bucketRuleConflict(c = {}) {
   if (legacy && !isUnset(c.bucketMinutes)) {
     return "参数 bucketMinutes 只用于按时间计桶规则（bucketRule: 'time'，默认），不能与 bucketRule: 'legacy' 同时使用（旧规则请用 bucketMinMinutes / bucketCvChuuha）";
   }
+  // Wave 96(b): the curve belongs to the time rule, and prices natural repair itself (no price per minute beside it)
+  if (legacy && !isUnset(c.bucketCurve)) {
+    return "参数 bucketCurve 只用于按时间计桶规则（bucketRule: 'time'，默认），不能与 bucketRule: 'legacy' 同时使用";
+  }
+  if (!legacy && !isUnset(c.repairMinuteCost) && !isUnset(c.bucketCurve) && !validateBucketCurve(c.bucketCurve) && !isLinearCurve(c.bucketCurve)) {
+    return "冲突参数: repairMinuteCost（按分钟直线计价）与 bucketCurve（折合桶数曲线）不能同时指定；指定 repairMinuteCost 时自然入渠按分钟计价（bucketCurve: 'linear' 可以）";
+  }
   return null;
 }
 function bucketRuleError(c = {}) {
-  return validateBucketRule(c.bucketRule) || bucketRuleConflict(c) || validateBucketMinutes(c.bucketMinutes);
+  return validateBucketRule(c.bucketRule) || bucketRuleConflict(c) || validateBucketMinutes(c.bucketMinutes) || validateBucketCurve(c.bucketCurve);
 }
 
 // Time rule parameters from (normalised) options / constraints: T, the bucket price B and the natural-repair price per minute
 // r (explicit repairMinuteCost, else B / T; T = 0 -> r unused: 0 for the arithmetic, perMinute null in the JSON).
+// Wave 96b: curvePoints (explicit bucketCurve; else none with an explicit repairMinuteCost; else 0.05 / 0.3 / 0.8; 'linear' ->
+// none); curve = points and T > 0 -> natural repair priced by naturalBucketFraction (perMinuteOut null: no price per minute).
 function resolveTimeRule(o = {}) {
   const T = !isUnset(o.bucketMinutes) ? Number(o.bucketMinutes) : DEFAULT_BUCKET_MINUTES;
   const B = !isUnset(o.bucketCost) ? Number(o.bucketCost) : DEFAULT_BUCKET_COST;
   const explicit = !isUnset(o.repairMinuteCost);
   const r = explicit ? Number(o.repairMinuteCost) : (T > 0 ? B / T : 0);
-  return { thresholdMinutes: T, bucketCost: B, perMinute: r, perMinuteAuto: !explicit, perMinuteOut: explicit || T > 0 ? r : null };
+  const pc = parseBucketCurve(o.bucketCurve);
+  if (pc.error) throw costError(pc.error, 400);
+  const pts = pc.value === undefined ? (explicit ? null : DEFAULT_BUCKET_CURVE) : (pc.value === BUCKET_CURVE_LINEAR ? null : pc.value);
+  const curve = !!pts && T > 0;
+  return { thresholdMinutes: T, bucketCost: B, perMinute: r, perMinuteAuto: !explicit, perMinuteOut: curve ? null : (explicit || T > 0 ? r : null), curvePoints: curve ? pts : null, curve };
+}
+// Wave 96b: the bucket fraction of a natural repair of t minutes: the broken line through (0, 0), (T/6, a), (T/2, b),
+// (5T/6, c), (T, 1) with [a, b, c] = tr.curvePoints (tr = resolveTimeRule(...) with curve true); clamped to [0, 1].
+const CURVE_X = Object.freeze([0, 1, 3, 5, 6]); // knots in sixths of T
+function naturalBucketFraction(minutes, tr) {
+  const T = tr.thresholdMinutes;
+  const p = tr.curvePoints;
+  const x = (6 * Math.min(Math.max(0, minutes), T)) / T;
+  const Y = [0, p[0], p[1], p[2], 1];
+  let i = 0;
+  while (i < 3 && x > CURVE_X[i + 1]) i++;
+  const f = Y[i] + ((Y[i + 1] - Y[i]) * (x - CURVE_X[i])) / (CURVE_X[i + 1] - CURVE_X[i]);
+  return f < 0 ? 0 : f > 1 ? 1 : f;
 }
 
 // Hint text when an explicit r makes the cost jump at T (r * T far from B); null otherwise
+// (Wave 97, geminireview2 §84-1: without --repair-min-cost the default is the curve, the automatic B / T needs --bucket-curve linear)
 function perMinuteHint(tr) {
   if (!tr || tr.perMinuteAuto || !(tr.thresholdMinutes > 0)) return null;
   const at = tr.perMinute * tr.thresholdMinutes;
   if (at >= tr.bucketCost * PER_MINUTE_HINT_LO && at <= tr.bucketCost * PER_MINUTE_HINT_HI) return null;
   const x = Math.round(at * 100) / 100;
-  return `自然入渠单价 ${tr.perMinute}/分 × 阈值 ${tr.thresholdMinutes} 分 = ${x}，与桶价 ${tr.bucketCost} 相差较大：成本在阈值处跳变（${x > tr.bucketCost ? '阈值前泡澡比用桶还贵' : '阈值前泡澡几乎不计成本'}）。不指定 --repair-min-cost 时自动取 桶价/阈值 = ${Math.round((tr.bucketCost / tr.thresholdMinutes) * 100) / 100}/分（成本连续）。`;
+  return `自然入渠单价 ${tr.perMinute}/分 × 阈值 ${tr.thresholdMinutes} 分 = ${x}，与桶价 ${tr.bucketCost} 相差较大：成本在阈值处跳变（${x > tr.bucketCost ? '阈值前泡澡比用桶还贵' : '阈值前泡澡几乎不计成本'}）。不指定 --repair-min-cost 时默认按入渠曲线折合桶数（到阈值正好 1 桶，成本连续）；要按分钟直线计价又不自定单价，可用 --bucket-curve linear，单价自动取 桶价/阈值 = ${Math.round((tr.bucketCost / tr.thresholdMinutes) * 100) / 100}/分（成本连续）。`;
 }
 
 // Library-level validation of the Phase B constraint fields (both optimizer modes). Throws statusCode 400.
@@ -265,8 +330,11 @@ function resolveCostOptions(constraints = {}, port = null) {
     const extra = {};
     if (resourceWeights) extra.resourceWeights = resourceWeights;
     extra.bucketMinutes = tr.thresholdMinutes;
+    // (Wave 96b: the curve always passed, like T -- the three fractions, or 'linear' for the straight line)
+    extra.bucketCurve = tr.curve ? tr.curvePoints.slice() : BUCKET_CURVE_LINEAR;
     // cache keys: rule + T + r (+ explicit / auto) are part of every evaluation key (never shared with legacy runs: '' / |cm:)
-    const keySuffix = `|cm:${resourceWeights ? RW_KEYS.map((k) => resourceWeights[k]).join(',') : 'd'}|br:time/${tr.thresholdMinutes}/${tr.perMinute}/${tr.perMinuteAuto ? 'a' : 'x'}`;
+    // (Wave 96b: + '/c<a>,<b>,<c>' under the curve; the straight line keeps its key)
+    const keySuffix = `|cm:${resourceWeights ? RW_KEYS.map((k) => resourceWeights[k]).join(',') : 'd'}|br:time/${tr.thresholdMinutes}/${tr.perMinute}/${tr.perMinuteAuto ? 'a' : 'x'}${tr.curve ? `/c${tr.curvePoints.join(',')}` : ''}`;
     const hint = perMinuteHint(tr);
     const info = {
       ...rwInfo(),
@@ -275,6 +343,7 @@ function resolveCostOptions(constraints = {}, port = null) {
       bucketCost: tr.bucketCost,
       perMinute: tr.perMinuteOut,
       perMinuteAuto: tr.perMinuteAuto,
+      ...(tr.curve ? { curvePoints: tr.curvePoints.slice() } : {}), // (Wave 96b)
       ...(hint ? { hint } : {}),
     };
     return { rule, bucketMinutes: tr.thresholdMinutes, timeRule: tr, resourceWeights, bucketMinMinutes: 0, bucketCvChuuha: false, extra, keySuffix, info, hint };
@@ -330,10 +399,18 @@ function describeCostModel(info, opts = {}) {
   return lines;
 }
 const fmtNum = (v) => String(Math.round(v * 100) / 100);
+// Wave 96b: '10分 0.05 桶、30分 0.3 桶、50分 0.8 桶' (T = 60) -- the curve's three points
+// (Wave 97, geminireview2 §84-2: the fractions as given, like the CLI / UI cost tags; only the minutes are rounded)
+function curvePointsText(T, pts) {
+  return [T / 6, T / 2, (T * 5) / 6].map((t, i) => `${fmtNum(t)}分 ${String(pts[i])} 桶`).join('、');
+}
 // Wave 37: one-line description of the time rule (info: costModel info of the time rule)
 function describeTimeRule(info) {
   const T = info.bucketMinutes;
   if (!(T > 0)) return `🪣 桶规则(按时间): 阈值 0 分 → 所有受损(存活)舰都用桶，每桶 ${fmtNum(info.bucketCost)}`;
+  if (info.curvePoints) { // Wave 96b
+    return `🪣 桶规则(按时间): 修理 ≥${fmtNum(T)} 分用 1 桶（每桶 ${fmtNum(info.bucketCost)}）；<${fmtNum(T)} 分自然入渠，折合桶数 ${curvePointsText(T, info.curvePoints)}，其间按直线插值、到 ${fmtNum(T)} 分正好 1 桶；小破/中破/大破同规则`;
+  }
   const r = info.perMinute;
   const rTxt = info.perMinuteAuto ? `${fmtNum(r)}/分（=桶价/阈值，成本 min(桶价, 分钟×桶价/阈值) 连续）` : `${fmtNum(r)}/分（手动 --repair-min-cost）`;
   return `🪣 桶规则(按时间): 修理 >${fmtNum(T)} 分用桶（每桶 ${fmtNum(info.bucketCost)}）；≤${fmtNum(T)} 分自然入渠，按 ${rTxt}；小破/中破/大破同规则`;
@@ -358,9 +435,11 @@ function classifyRepair(ship, sec, opts = {}) {
 
 // Wave 37: time-rule classification of one SURVIVING ship (pure): 'none' (no damage / sunk) | 'natural' (t <= T) | 'bucket'
 // (t > T minutes; T = 0 -> every damaged ship). The damage state does not matter.
-function classifyRepairTime(ship, sec, thresholdMinutes = DEFAULT_BUCKET_MINUTES) {
+// Wave 96: inclusive (the natural-repair curve) -> t >= T uses a bucket.
+function classifyRepairTime(ship, sec, thresholdMinutes = DEFAULT_BUCKET_MINUTES, inclusive = false) {
   if (!ship || !(ship.hp > 0) || !(sec > 0)) return 'none';
-  return sec > Number(thresholdMinutes) * 60 ? 'bucket' : 'natural';
+  const lim = Number(thresholdMinutes) * 60;
+  return (inclusive ? sec >= lim : sec > lim) ? 'bucket' : 'natural';
 }
 
 // Wave 27 --compare-sparkle entry: same plan, same seed / trials, two morale values; deltas are high - low (= the sparkle gain)
@@ -453,6 +532,13 @@ module.exports = {
   bucketRuleConflict,
   bucketRuleError,
   resolveTimeRule,
+  // Wave 96(b): the natural-repair curve
+  DEFAULT_BUCKET_CURVE,
+  BUCKET_CURVE_LINEAR,
+  parseBucketCurve,
+  validateBucketCurve,
+  naturalBucketFraction,
+  curvePointsText,
   perMinuteHint,
   describeTimeRule,
   describeLegacyRule,

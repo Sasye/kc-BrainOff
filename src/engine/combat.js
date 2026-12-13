@@ -116,6 +116,32 @@ function getFlagshipProtectionRate(formDef) {
 // Fast Math helpers
 const randInt = (min, max) => (max <= min ? min : min + Math.floor(Math.random() * (max - min + 1)));
 const randFloat = (min, max) => min + Math.random() * (max - min);
+// Wave 84: keyed combat streams (rng.createKeyedCombatRng; runMonteCarlo options.nodeStreams 'keyed'). useStream names the unit
+// about to draw -- a phase, a ship (ours by roster id, the enemy's by position), a plane slot. Without a keyed stream
+// (Math.random.use undefined: every default run) it does nothing and the draw sequence is untouched.
+const SK = { BATTLE: 0, AIR_S1: 1, AIR_AACI: 2, AIR_S2: 3, AIR_CONTACT: 4, AIR_TARGET: 5, AIR_STRIKE: 6, AIR_AARB: 7, AIR_WAVE2: 8,
+  OASW: 16, TORP_TARGET: 17, TORP: 18, TORP_CLOSING: 2, SHELL: 24, NIGHT: 40, NIGHT_STAR: 41, NIGHT_RECON: 42, NIGHT_SPECIAL: 43, NIGHT_ATK: 44, JET: 48 };
+const streamShip = (s) => (s.isEnemy ? 0x800000 + (s.slotPos | 0) : (s.rosterId ? s.rosterId % 0x700000 : 0x700000 + (s.slotPos | 0)));
+let shellRoundNo = 0; // (shelling rounds of the running battle: 2 vs a single fleet, up to 3 vs a combined one)
+function useStream(phase, ship = null, slot = 0) {
+  const u = Math.random.use;
+  if (u !== undefined) u(phase, ship === null ? 0 : streamShip(ship), slot);
+}
+// A uniform pick among the ships of `list`. With a keyed stream the pick stays put when another ship leaves the list: one draw
+// gives every ship a priority (a hash of the draw and the ship's key) and the listed ship with the highest one is taken, so a
+// ship sunk in one plan and afloat in the other changes the pick only when it was the one picked (an index into the list moves
+// for most draws). Always one draw there, a single candidate included. Without a keyed stream: the index pick, as before.
+function pickShip(list) {
+  if (Math.random.use === undefined) return list[randInt(0, list.length - 1)];
+  const u = (Math.random() * 4294967296) >>> 0;
+  let best = list[0], bp = -1;
+  for (let i = 0; i < list.length; i++) {
+    let h = (u ^ Math.imul(streamShip(list[i]) + 1, 0x9e3779b1)) >>> 0;
+    h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16; h >>>= 0;
+    if (h > bp) { bp = h; best = list[i]; }
+  }
+  return best;
+}
 const applyCap = (power, cap) => (power > cap ? cap + Math.sqrt(power - cap) : power);
 
 const isSub = (s) => s.stype === STYPE.SS || s.stype === STYPE.SSV;
@@ -1191,10 +1217,10 @@ function pickAmagiriPtTarget(atk, defenders, formDef) {
   if (!atk || !(atk._amagiriAcc > 0) || isAbyssal(atk)) return null;
   const pts = defenders.filter((d) => isAlive(d) && isPtBoat(d));
   if (!pts.length) return null;
-  const picked = pts[randInt(0, pts.length - 1)];
+  const picked = pickShip(pts);
   if (picked.isFlagship && !picked.isInstallation) {
     const protectors = defenders.filter((s) => isAlive(s) && !s.isFlagship && !s.isInstallation && dmgState(s) === 0 && isSub(s) === isSub(picked));
-    if (protectors.length > 0 && Math.random() < getFlagshipProtectionRate(formDef)) return protectors[randInt(0, protectors.length - 1)];
+    if (protectors.length > 0 && Math.random() < getFlagshipProtectionRate(formDef)) return pickShip(protectors);
   }
   return picked;
 }
@@ -1409,12 +1435,12 @@ function pickTargetCF(candidates, formDef) {
     const escs = candidates.filter((s) => s._cfRole !== 'main');
     pool = wantMain ? (mains.length ? mains : escs) : (escs.length ? escs : mains);
   }
-  const picked = pool[randInt(0, pool.length - 1)];
+  const picked = pickShip(pool);
   if (picked.isFlagship && !picked.isInstallation) {
     const src = cfg.fsMainOnly ? candidates.filter((s) => s._cfRole === 'main') : candidates;
     const protectors = src.filter((s) => !s.isFlagship && !s.isInstallation && dmgState(s) === 0 && isSub(s) === isSub(picked));
     if (protectors.length > 0 && Math.random() < getFlagshipProtectionRate(formDef)) {
-      return protectors[randInt(0, protectors.length - 1)];
+      return pickShip(protectors);
     }
   }
   return picked;
@@ -1430,12 +1456,12 @@ function pickTarget(candidates, formDef, fleetLen, nightSearchlightShip = null) 
   if (CFX !== null && CFX.pick && candidates[0]._cfRole) return pickTargetCF(candidates, formDef);
   const drawOne = () => {
     if (formDef && formDef.isVanguard && candidates.length >= 2) {
-      const pick1 = candidates[randInt(0, candidates.length - 1)];
+      const pick1 = pickShip(candidates);
       return isVanguardMain(pick1.slotPos, fleetLen)
-        ? candidates[randInt(0, candidates.length - 1)]
+        ? pickShip(candidates)
         : pick1;
     }
-    return candidates[randInt(0, candidates.length - 1)];
+    return pickShip(candidates);
   };
 
   let picked = drawOne();
@@ -1451,7 +1477,7 @@ function pickTarget(candidates, formDef, fleetLen, nightSearchlightShip = null) 
   if (picked && picked.isFlagship && !picked.isInstallation) {
     const protectors = candidates.filter((s) => !s.isFlagship && !s.isInstallation && dmgState(s) === 0 && isSub(s) === isSub(picked));
     if (protectors.length > 0 && Math.random() < getFlagshipProtectionRate(formDef)) {
-      return protectors[randInt(0, protectors.length - 1)];
+      return pickShip(protectors);
     }
   }
   return picked;
@@ -1561,6 +1587,7 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
     });
   }
 
+  const skW = airWave >= 2 ? SK.AIR_WAVE2 : 0; // (keyed streams: the second wave of an aerial-battle node has its own)
   // Stage 1: Fighter Combat shootdowns
   // Per zh.kcwiki「航空战」: even when enemy air power/planes = 0 (AS+, C=1), ally planes still incur Stage 1 proportional loss!
   if (allyHasPlanes) {
@@ -1570,6 +1597,7 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
         const cnt = s.planes[i] || 0;
         if (cnt > 0 && isAirCombatPlane(s.equips[i])) {
           const jetMod = s.equips[i].type2 === ETYPE.JET_FIGHTER_BOMBER ? 0.6 : 1.0;
+          useStream(SK.AIR_S1 + skW, s, i);
           const loss = Math.floor(cnt * (randFloat(0, C / 3) + C / 4) / 10 * jetMod);
           s.planes[i] = Math.max(0, cnt - loss);
         }
@@ -1588,6 +1616,7 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
           // PLAYER loss with their own side's air-state constant (AS+ for us = AI for them) incl. the type-57 jet ×0.6, as the
           // docs state (演习: 对手按玩家舰娘计算); the branch is on the plane owner, not on the attack direction.
           let loss;
+          useStream(SK.AIR_S1 + skW, s, i);
           if (isAbyssal(s)) {
             loss = Math.floor(cnt * (0.035 * randInt(0, 11 - C) + 0.065 * randInt(0, 11 - C)));
           } else {
@@ -1639,6 +1668,7 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
     // ships with hp <= 0, so an LBAS-sunk ship is passed as a read-only view with hp 1 (prototype = the ship: equips /
     // masterId / slotPos are read through it, the real ship is not touched). K and guaranteed total (= 1 + fixed) come
     // from ./aaci.js.
+    useStream(SK.AIR_AACI + skW, null, isAllyDefending ? 1 : 2);
     const aaci = rollAACI(aaPool === aliveDefs
       ? aliveDefs
       : aaPool.map((d) => (isAlive(d) ? d : Object.create(d, { hp: { value: 1, enumerable: true } }))));
@@ -1655,7 +1685,8 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
       for (let i = 0; i < atk.equips.length; i++) {
         const cnt = atk.planes[i] || 0;
         if (cnt <= 0 || !isAttackPlane(atk.equips[i])) continue;
-        const idx = randInt(0, aliveDefs.length - 1);
+        useStream(SK.AIR_S2 + skW, atk, i);
+        const idx = aliveDefs.length > 1 || Math.random.use !== undefined ? aliveDefs.indexOf(pickShip(aliveDefs)) : 0;
         const { adjustedAA: rawAdjAA } = aaStats[idx];
         // Anti-air resistance of named player planes (en Aerial_Combat §Proportional and Fixed shootdowns / §Anti-Air Resistance,
         // zh 航空战 §对空射击回避, wikiwiki「対空砲火」対空射撃回避): Prop uses floor(AdjAA × AAR_ship), Fixed uses
@@ -1779,9 +1810,10 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
         const eq = atk.equips[i];
         const cnt = atk.planes[i] || 0;
         if (cnt <= 0 || !isAttackPlane(eq)) continue;
+        useStream(SK.AIR_TARGET + skW, atk, i);
         const target = pickTarget(surfaceTargets, defForm, defenders.length);
         const fitStat = (i === torpBonusSlot ? (atk.bonusTorp || 0) : 0) + (i === bombBonusSlot ? (atk.bonusBomb || 0) : 0);
-        strikes.push({ atk, eq, cnt, target, shipProf, fitStat, isTorpFit: i === torpBonusSlot, contactMod });
+        strikes.push({ atk, eq, cnt, target, shipProf, fitStat, isTorpFit: i === torpBonusSlot, contactMod, si: i });
       }
     }
     return strikes;
@@ -1789,6 +1821,7 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
   const resolveStrikes = (strikes, aarbShips = null) => {
     for (let k = 0; k < strikes.length; k++) {
       const { atk, eq, cnt, target, shipProf, fitStat, isTorpFit, contactMod } = strikes[k];
+      useStream(SK.AIR_STRIKE + skW, atk, strikes[k].si);
       const targetAlreadyDead = !isAlive(target);
       // Wave 62 (audit62 A3): a ship whose rocket barrage succeeded in this phase takes no airstrike damage (no roll)
       if (aarbShips && aarbShips.has(target)) {
@@ -1857,8 +1890,10 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
     }
   };
 
+  useStream(SK.AIR_CONTACT + skW, null, 1);
   const allyContact = isAirRaid ? 1.0 : rollContact(allyFleet, airState);
   const enemyAirState = 6 - airState;
+  useStream(SK.AIR_CONTACT + skW, null, 2);
   const enemyContact = rollContact(enemyFleet, enemyAirState);
 
   // Wave 62 (audit62 A1): lock both sides' targets first, then resolve (see collectStrikes). The random draws are unchanged when
@@ -1873,6 +1908,7 @@ function runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid =
       if (!isAlive(s)) continue;
       const rate = calcAarbRate(s);
       if (!(rate > 0)) continue;
+      useStream(SK.AIR_AARB + skW, s);
       const ok = Math.random() < rate;
       if (ev) ev({ type: 'aarb', wave: airWave, ship: s, rate, success: ok });
       if (ok) (aarbShips || (aarbShips = new Set())).add(s);
@@ -2248,6 +2284,7 @@ function doASWAttack(atk, target, atkFleetLen, defFleetLen, atkForm, defForm, en
 // --- Torpedo Phase (Opening & Closing) ---
 function runTorpedoPhase(allyFleet, enemyFleet, allyForm, enemyForm, engMod, isOpening, ev = null, useEmpirical = true) {
   const phase = isOpening ? 'otorp' : 'ctorp';
+  const skT = isOpening ? 0 : SK.TORP_CLOSING;
   if (ev) ev({ type: 'phase', phase });
   const resolveSide = (attackers, defenders, defForm) => {
     // Opening & closing torpedoes cannot target submarines OR installations (wikiwiki「対地攻撃」)
@@ -2270,12 +2307,14 @@ function runTorpedoPhase(allyFleet, enemyFleet, allyForm, enemyForm, engMod, isO
         if (!canOpen) continue;
         // Taiha still fires opening torp with 0 power (scratch damage only)
         const dmgMod = d >= 3 ? 0.0 : d === 2 ? 0.8 : 1.0;
+        useStream(SK.TORP_TARGET + skT, s);
         const target = pickTarget(targets, defForm, defenders.length);
         actions.push({ atk: s, target, dmgMod });
       } else {
         // Closing torpedo requires NOT chuuha/taiha AND naked baseTorp > 0
         if (d >= 2) continue;
         if (s.baseTorp <= 0) continue;
+        useStream(SK.TORP_TARGET + skT, s);
         const target = pickTarget(targets, defForm, defenders.length);
         actions.push({ atk: s, target, dmgMod: 1.0 });
       }
@@ -2291,6 +2330,7 @@ function runTorpedoPhase(allyFleet, enemyFleet, allyForm, enemyForm, engMod, isO
   const cfTorp = CFX !== null && CFX.torp === true;
   const exec = (actions, atkFleetLen, defFleetLen, atkForm, defForm) => {
     for (const { atk, target, dmgMod } of actions) {
+      useStream(SK.TORP + skT, atk);
       // Targets are locked at phase start (simultaneous fire); a target already sunk by an earlier torpedo of this phase is flagged
       // so telemetry can drop the zero-damage "hit" (the shot itself is still resolved to keep the RNG stream unchanged).
       const targetAlreadyDead = !isAlive(target);
@@ -3132,6 +3172,8 @@ function runShellingRound(allyFleet, enemyFleet, allyForm, enemyForm, engMod, ai
   // Nothing to shell once one side is wiped out (e.g. enemy fleet sunk during opening phases / round 1): no phase event, no queue.
   if (!enemyFleet.some(isAlive) || !allyFleet.some(isAlive)) return;
   if (ev) ev({ type: 'phase', phase: 'shell' });
+  const skR = SK.SHELL + 2 * Math.min(shellRoundNo++, 3);
+  useStream(skR);
   const buildQueue = (fleet, defenders) => {
     const defHasAliveInstall = defenders.some((d) => isAlive(d) && d.isInstallation);
     const enrolled = fleet.filter((s) => {
@@ -3153,12 +3195,16 @@ function runShellingRound(allyFleet, enemyFleet, allyForm, enemyForm, engMod, ai
     // Enemy combined fleet: the round ends once the targeted enemy fleet is wiped (wikiwiki「連合艦隊」).
     if (CFX !== null && !enemyFleet.some(isAlive)) break;
     if (aQueue[i]) {
+      useStream(skR + 1, aQueue[i]);
       // Flagship turn: ship special attacks are rolled first (before the flagship's own ASW priority — en: a Yamato K2J with
       // ASW gear still fires its touch against a fleet mixed with submarines).
       const fired = aQueue[i] === allyFleet[0] && tryDaySpecialAttack(aQueue[i], allyFleet, enemyFleet, allyForm, enemyForm, engMod, airState, ev, bctx);
       if (!fired) doDayShellAttack(aQueue[i], enemyFleet, allyFleet, allyForm, enemyForm, engMod, airState, ev);
     }
-    if (eQueue[i]) doDayShellAttack(eQueue[i], allyFleet, enemyFleet, enemyForm, allyForm, engMod, airState, ev);
+    if (eQueue[i]) {
+      useStream(skR + 1, eQueue[i]);
+      doDayShellAttack(eQueue[i], allyFleet, enemyFleet, enemyForm, allyForm, engMod, airState, ev);
+    }
   }
 }
 
@@ -3396,15 +3442,19 @@ function runNightBattle(allyFleet, enemyFleet, allyForm, enemyForm, airState, is
     fleet.find((s) => s.hp >= 2 && s.equips.some((e) => e.type2 === ETYPE.LARGE_SEARCHLIGHT))
     || fleet.find((s) => s.hp >= 2 && s.equips.some((e) => e.type2 === ETYPE.SEARCHLIGHT))
     || null;
+  useStream(SK.NIGHT);
   const allySL = pickActiveSL(allyFleet);
   const enemySL = pickActiveSL(enemyFleet);
   // Star Shell: HP >= 5, 70% proc rate (en/wikiwiki「照明弾」)
+  useStream(SK.NIGHT_STAR, null, 1);
   const allyStar = allyFleet.some((s) => s.hp >= 5 && s.equips.some((e) => e.type2 === ETYPE.STAR_SHELL) && Math.random() < 0.70);
+  useStream(SK.NIGHT_STAR, null, 2);
   const enemyStar = enemyFleet.some((s) => s.hp >= 5 && s.equips.some((e) => e.type2 === ETYPE.STAR_SHELL) && Math.random() < 0.70);
 
   // Night Recon (夜间触接): eligible on AS+(1), AS(2), AD(4), or night-start node; proc = 4 * floor(sqrt(los * lv)) %
   // Power bonus: +5 / +7 / +9; Accuracy multiplier on (69 + star): 1.10 / 1.15 / 1.20;
   // Critical rate constant Const_contact added to night critCoeff (1.5 + 0.07 / 0.14 / 0.21 per en wiki)!
+  useStream(SK.NIGHT_RECON);
   let allyNightReconPower = 0;
   let allyNightReconAccMult = 1.0;
   let allyNightReconCritConst = 0;
@@ -3439,6 +3489,7 @@ function runNightBattle(allyFleet, enemyFleet, allyForm, enemyForm, airState, is
   // the touch multiplier as the pre-cap CI multiplier (night touches are キャップ前), scratch on miss; taiha escorts still fire (Nelson).
   const doNightAttack = (atk, defenders, atkFleetLen, atkForm, defForm, hasSL, hasStar, nrPower, nrAccMult, nrCritConst, oppSL, oppStar, starRef = null, touchShot = null) => {
     if (!isAlive(atk) || (isTaiha(atk) && !touchShot)) return;
+    useStream(SK.NIGHT_ATK, atk);
     // Abyssal carriers with nightattack: true (ヲ級flagship, ヌ級flagship, etc.) can shell at night unless Taiha!
     const canAbyssalCarrierNight = isCarrier(atk) && isAbyssal(atk) && !!atk.nightattack;
     const aliveSubs = defenders.filter((d) => isAlive(d) && isSub(d));
@@ -3772,6 +3823,7 @@ function runNightBattle(allyFleet, enemyFleet, allyForm, enemyForm, airState, is
   const tryNightSpecial = () => {
     const flag = allyFleet[0];
     if (!bctx || bctx.practice || !flag || !isAlive(flag) || isTaiha(flag)) return false;
+    useStream(SK.NIGHT_SPECIAL);
     const ctx = { formationId: allyForm.id, engagementId: bctx.engagementId, phase: 'night', isNightStart: isNightStartNode, state: bctx.state };
     let plan = SA.rollFlagshipTouch(allyFleet, enemyFleet, ctx) || SA.rollKongouTouch(allyFleet, enemyFleet, ctx);
     if (!plan && !bctx.subNightUsed) {
@@ -3883,6 +3935,7 @@ function runFleetJetAssault(allyFleet, enemyFleet, enemyForm, ev = null) {
   if (!slots.length) return 0;
   // No surface target (pure-submarine node): no airstrike, so no jet assault and no steel "?"
   if (!enemyFleet.some((d) => isAlive(d) && !isSub(d))) return 0;
+  useStream(SK.JET);
   let steel = 0;
   for (const { s, i, e } of slots) {
     const k = FLEET_JET_STEEL_X10[e.id];
@@ -3899,7 +3952,7 @@ function runFleetJetAssault(allyFleet, enemyFleet, enemyForm, ev = null) {
   for (const { s, i, e } of bombers) {
     const n = s.planes[i] || 0;
     if (!(n > 0) || !defs.length) continue;
-    const idx = randInt(0, defs.length - 1);
+    const idx = defs.length > 1 || Math.random.use !== undefined ? defs.indexOf(pickShip(defs)) : 0;
     const [aShip, aFleet] = getPlaneAAR(e.id);
     const adj = Math.floor(aaStats[idx].adjustedAA * aShip);
     let loss = 0;
@@ -3975,6 +4028,8 @@ function simulateBattle(allyFleet, enemyFleet, options = {}) {
   const enemyStartHPs = enemyFleet.map((s) => s.hp);
 
   // Engagement roll and special-attack battle context (rollEngagement / createBattleContext below)
+  shellRoundNo = 0;
+  useStream(SK.BATTLE);
   const { engMod, engagementId } = rollEngagement(allyFleet, options);
   const bctx = createBattleContext(engagementId, options);
 
@@ -4039,6 +4094,7 @@ function simulateBattle(allyFleet, enemyFleet, options = {}) {
       const aliveAllySubs = () => allyFleet.filter((d) => isAlive(d) && isSub(d));
       // Wave 62 (audit62 D8): range order with PHP-quicksort ties (sortByRange; was a uniform shuffle)
       const buildOaswQueue = (fleet) => sortByRange(fleet.filter((s) => canOASW(s)));
+      useStream(SK.OASW);
       const allyOaswQueue = aliveEnemySubs().length > 0 ? buildOaswQueue(allyFleet) : [];
       // Abyssal OASW (KC3 alwaysOASW, see canEnemyOASW) against the player's submarines. Both sides act in range order and
       // alternate ally[i] / enemy[i] like a shelling round (kancolle-replay shellPhase with isOASW).
@@ -4050,11 +4106,13 @@ function simulateBattle(allyFleet, enemyFleet, options = {}) {
         const a = allyOaswQueue[qi];
         if (a && isAlive(a)) {
           const subs = aliveEnemySubs();
+          useStream(SK.OASW, a);
           if (subs.length) doASWAttack(a, pickTarget(subs, enemyForm, enemyFleet.length), allyFleet.length, enemyFleet.length, allyForm, enemyForm, engMod, ev, 'oasw');
         }
         const en = enemyOaswQueue[qi];
         if (en && isAlive(en)) {
           const subs = aliveAllySubs();
+          useStream(SK.OASW, en);
           if (subs.length) doASWAttack(en, pickTarget(subs, allyForm, allyFleet.length), enemyFleet.length, allyFleet.length, enemyForm, allyForm, engMod, ev, 'oasw');
         }
       }
@@ -4303,6 +4361,8 @@ function simulateBattleVsCombined(allyFleet, mainFleet, escortFleet, options = {
   });
   const allyStartHPs = allyFleet.map((s) => s.hp);
   const enemyStartHPs = enemyAll.map((s) => s.hp);
+  shellRoundNo = 0;
+  useStream(SK.BATTLE);
   const { engMod, engagementId } = rollEngagement(allyFleet, options);
   const bctx = createBattleContext(engagementId, options);
 
@@ -4345,6 +4405,7 @@ function simulateBattleVsCombined(allyFleet, mainFleet, escortFleet, options = {
       const aliveAllySubs = () => allyFleet.filter((d) => isAlive(d) && isSub(d));
       // Wave 62 (audit62 D8): range order with PHP-quicksort ties (sortByRange; was a uniform shuffle)
       const buildOaswQueue = (fleet) => sortByRange(fleet.filter((s) => canOASW(s)));
+      useStream(SK.OASW);
       const allyOaswQueue = aliveEnemySubs().length > 0 ? buildOaswQueue(allyFleet) : [];
       const enemyOaswQueue = aliveAllySubs().length > 0 && escortFleet.some((s) => (isAbyssal(s) ? (s.enemyFlags && s.enemyFlags.alwaysOASW) : true))
         ? buildOaswQueue(escortFleet) : [];
@@ -4354,6 +4415,7 @@ function simulateBattleVsCombined(allyFleet, mainFleet, escortFleet, options = {
         if (a && isAlive(a)) {
           const subs = aliveEnemySubs();
           if (subs.length) {
+            useStream(SK.OASW, a);
             const t = pickTarget(subs, escortForm, escortFleet.length);
             doASWAttack(a, t, allyFleet.length, escortFleet.length, allyForm, escortForm, engMod, ev, 'oasw');
           }
@@ -4361,6 +4423,7 @@ function simulateBattleVsCombined(allyFleet, mainFleet, escortFleet, options = {
         const en = enemyOaswQueue[qi];
         if (en && isAlive(en)) {
           const subs = aliveAllySubs();
+          useStream(SK.OASW, en);
           if (subs.length) doASWAttack(en, pickTarget(subs, allyForm, allyFleet.length), escortFleet.length, allyFleet.length, escortForm, allyForm, engMod, ev, 'oasw');
         }
       }

@@ -168,10 +168,12 @@ function toPlanSlot(spec) {
     name: String(spec.name || `#${masterId}`),
   };
   if (Number(spec.memId) > 0) out.memId = Number(spec.memId);
-  if (spec.lv != null && Number(spec.lv) > 0) out.lv = Number(spec.lv);
-  if (spec.minLv != null && Number(spec.minLv) > 0) out.minLv = Number(spec.minLv);
-  if (spec.alv != null && Number(spec.alv) > 0) out.alv = Number(spec.alv);
-  if (spec.minAlv != null && Number(spec.minAlv) > 0) out.minAlv = Number(spec.minAlv);
+  // 改修★与舰载机熟练度在实战/改修中只会单调提升，推送到 POI 的方案一律按「下限」写入 minLv / minAlv，
+  // 避免飞机出击涨熟练（如 熟练3 → 熟练4）或装备升星后误报「现熟练4 ≠ 3」。
+  const minLv = Math.max(0, Number(spec.minLv) || 0, Number(spec.lv) || 0);
+  const minAlv = Math.max(0, Number(spec.minAlv) || 0, Number(spec.alv) || 0);
+  if (minLv > 0) out.minLv = minLv;
+  if (minAlv > 0) out.minAlv = minAlv;
   return out;
 }
 

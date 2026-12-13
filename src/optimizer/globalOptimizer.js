@@ -28,7 +28,7 @@ const { canEquipMaster, canEquipExSlotMaster, canEquipInSlot, hasSlotRestriction
 const { calcEquipFitScoreBonus, CL_LIGHT_TWIN_IDS, CL_OVERWEIGHT_203_IDS } = require('../data/equipBonuses');
 const {
   shipScore, shipScoreHybrid, isAntiInstallGear, antiInstallGearScore,
-  autoEquipFleet, estimateRouteAirTarget, routeMaxEnemyAirPower, optimizeForMap, routeLoSTarget, routeSubShares, exRouteCtx, bossInstallFlagShare, airRaidNodeForms,
+  autoEquipFleet, estimateRouteAirTarget, routeMaxEnemyAirPower, AIR_LEVELS, airLevelTarget, optimizeForMap, routeLoSTarget, routeSubShares, exRouteCtx, bossInstallFlagShare, airRaidNodeForms,
   aaciRouteRelevant, // Wave 52
   aaciMultiRoute, AACI_MULTI, // Wave 59
   validateOptimizerConstraints, describePortAvailability, optimizerError, gaugeOfConstraints,
@@ -805,14 +805,30 @@ function restoreRadarShips(cand, pool, si, targetShips) {
 // the confirmation sample) skips it for the next one, under the same gate (the Stage 3 race's rule). null = no promotion.
 // Wave 79 (geminireview2 §62): once the guard skipped one, the rest are judged like the race's finalists (the first passing
 // the gate), so a noisy runner-up below the gate no longer ends the search before a significant candidate behind it.
-function unionAccept(conf, zAccept, blocked = null) {
-  let skipped = false;
+function unionAccept(conf, zAccept, blocked = null, anyPassing = false) {
+  let skipped = anyPassing;
   for (const x of conf) {
     if (!(x.d > 0 && x.zC >= zAccept)) { if (skipped) continue; return null; }
     if (blocked && blocked(x)) { skipped = true; continue; }
     return x;
   }
   return null;
+}
+// Wave 87: the plans the runner-up roster is named from. The duel's screen holds the challengers only (each measured against
+// the incumbent, the default search's #1), so when the duel promoted a challenger of another roster the incumbent's roster was
+// never a candidate: its plan went unpolished however close it was. It joins the list then, at d = 0 (it is the screen's
+// reference). Not when the promoted plan has the incumbent's roster -- the winner's polish covers that roster, and after a
+// hull swap of that polish the incumbent would count as another roster and be polished once more. (An incumbent the polish
+// leaves as it is never replaces the winner: it lost the duel to that plan on the confirmation sample.)
+function secondRosterPool(screen, incumbent, promoted, rosterOf) {
+  const list = (screen || []).slice();
+  if (promoted && rosterOf(promoted) !== rosterOf(incumbent)) list.push({ cand: incumbent, src: 'default', z: 0, d: 0 });
+  return list;
+}
+// Wave 95 (geminireview2 §81): the runner-up roster of that pool -- the best screen difference (within margin of the incumbent)
+// among the plans whose roster is not in skip (the rosters the winner's polish started from, passed through and ended on).
+function secondRosterPick(list, skip, rosterOf, margin) {
+  return (list || []).filter((x) => !skip.has(rosterOf(x.cand)) && x.d >= -margin).sort((a, b) => b.d - a.d)[0] || null;
 }
 // Wave 78 (geminireview2 §53): the final polish's equipment step after a hull swap. released = pool ids the swap freed (held by
 // the old plan, by no ship now); each one goes onto every slot of cand that holds an item of its family (any radar tier for a
@@ -873,7 +889,10 @@ function idleUpgradeMoves(cand, pool, opts = {}) {
       const r = pool[pid];
       if (releasedFamily(r) !== fam || sameItem(e, r) || !fits(r)) continue;
       const v = EA.commonValue(sl.ship, k === 'ex' ? -1 : k, r, opts.ctx || {});
-      if (v >= v0) list.push({ pid, v });
+      // (Wave 84, opts.any: the best perSlot idle items of the family whatever the score says -- the one linear score misorders
+      // some pairs, and Stage 3 only ever tries the item it ranks first: live 2-5 Johnston 改 kept a 5inch Mk.30 (54) over the
+      // idle 12.7cm C 型改二 ★3 (47), boss S -0.33pp, z 8 on 30000 trials)
+      if (opts.any || v >= v0) list.push({ pid, v });
     }
     // (Wave 81, geminireview2 §73: identical items -- same master, improvement, proficiency -- take one place, so two free SK
     // radars no longer fill perSlot and push out the SG radar)
@@ -909,6 +928,242 @@ function idleUpgradeMoves(cand, pool, opts = {}) {
     }
   });
   return out;
+}
+// Wave 85: the night-battle auxiliaries anywhere. Stage 3 (Op 5) tries each kind -- night recon, star shell, searchlight,
+// lookout -- on one ship only: the first hull of a hand-picked type list in fleet order (flagship last for the searchlight), at
+// its side slot, and only while the fleet carries none. Which ship that is depends on the order the search happened to reach,
+// and the lists are narrower than the game's (no searchlight on a BBV / CAV / AV, no star shell on a battleship, no lookout
+// on a cruiser or battleship): live 7-4, the searchlight was only ever tried on Johnston 改 (it breaks her anti-sub kit) while
+// on 日向改's third slot it is +2pp boss S; live 7-5-3, one seed never tried it on 妙高改 (+1.26pp, z 9 on 30000 trials); a lookout
+// on a cruiser counts against PT boats. nightAuxMoves lists
+//  - every free item of a kind (the best copy of each master, at most NIGHT_AUX_PER_SHIP masters per ship, best first) on
+//    every ship that can equip it and holds none of the kind, at every slot (slots holding the same item once; not a carrier's
+//    plane slot, not over transport / routing / damage-control gear, an aircraft only into a slot with planes) -- for the
+//    searchlight only while the fleet carries none (the engine lights one; another holder only pays the evasion penalty), for
+//    the other kinds also as a second one (each star shell and each night recon rolls on its own, a lookout works per ship);
+//  - the item of a kind exactly one ship carries in a main slot, exchanged with every slot of every other ship that may hold it
+//    (the displaced item, if any, legal in the old slot).
+// Returns [{ cand, desc, si, k, pid }].
+const NIGHT_AUX_KINDS = [
+  { tag: '夜侦', pred: (e) => isNightRecon(e), single: false },
+  { tag: '照明弹', pred: (e) => e.type2 === ETYPE.STAR_SHELL, single: false },
+  { tag: '探照灯', pred: (e) => e.type2 === ETYPE.SEARCHLIGHT || e.type2 === ETYPE.LARGE_SEARCHLIGHT, single: true },
+  { tag: '见张员', pred: (e) => e.type2 === ETYPE.LOOKOUT, single: false },
+];
+const NIGHT_AUX_PER_SHIP = 2;
+function nightAuxMoves(cand, pool) {
+  const out = [];
+  const used = getUsedPoolIds(cand);
+  for (const pid of EA.lbasReservedIds(cand)) used.add(pid);
+  const planes = (sl, k) => (sl.ship.slotPlanes || [])[k] || 0;
+  const sigAt = (sl, k) => { const p = sl.equipIds[k]; return p == null ? 'x' : `${pool[p].id}.${pool[p].lv || 0}.${pool[p].alv || 0}${isAircraftEq(pool[p]) ? `@${planes(sl, k)}` : ''}`; };
+  const kept = (e) => TR.isTpItem(e) || RADAR_MOVE_PROTECT_T2.has(e.type2);
+  // may `it` go into slot k of sl (in place of what is there)?
+  const fits = (sl, k, it) => canEquipInSlot(sl.ship, it, k) && !(isCarrier(sl.ship) && planes(sl, k) > 0) && !(isAircraftEq(it) && planes(sl, k) <= 0)
+    && !(sl.equipIds[k] != null && kept(pool[sl.equipIds[k]]));
+  const score = (e) => (e.id === TORP_SQD_LOOKOUT_ID ? 300 : 0) + (e.acc || 0) * 10 + (e.los || 0) * 5; // (Op 5's order)
+  for (const aux of NIGHT_AUX_KINDS) {
+    const held = [];
+    const holders = new Set();
+    cand.slots.forEach((sl, si) => {
+      sl.equipIds.forEach((pid, k) => { if (pid != null && aux.pred(pool[pid])) { held.push({ si, k, pid }); holders.add(si); } });
+      if (sl.exEquipPoolId != null && aux.pred(pool[sl.exEquipPoolId])) { held.push({ si, k: 'ex', pid: sl.exEquipPoolId }); holders.add(si); }
+    });
+    const best = new Map(); // master id -> its best free copy
+    for (let pid = 0; pid < pool.length; pid++) {
+      const e = pool[pid];
+      if (used.has(pid) || !aux.pred(e)) continue;
+      const cur = best.get(e.id);
+      if (cur == null || (e.lv || 0) > (pool[cur].lv || 0)) best.set(e.id, pid);
+    }
+    const free = [...best.values()].sort((a, b) => score(pool[b]) - score(pool[a]) || a - b);
+    if (free.length && !(aux.single && held.length)) cand.slots.forEach((sl, si) => {
+      if (holders.has(si)) return;
+      let n = 0;
+      for (const pid of free) {
+        if (n >= NIGHT_AUX_PER_SHIP) break;
+        const seen = new Set();
+        sl.equipIds.forEach((cur, k) => {
+          if (!fits(sl, k, pool[pid])) return;
+          const sg = sigAt(sl, k);
+          if (seen.has(sg)) return;
+          seen.add(sg);
+          const c = cloneCandidate(cand);
+          c.slots[si].equipIds[k] = pid;
+          out.push({ cand: c, desc: `终选夜战辅助:${sl.ship.name}格${k + 1}→${pool[pid].name}`, si: `na${si}`, k, pid });
+        });
+        if (seen.size) n++;
+      }
+    });
+    if (held.length === 1 && held[0].k !== 'ex') {
+      const h = held[0];
+      const A = cand.slots[h.si];
+      cand.slots.forEach((sl, si) => {
+        if (si === h.si) return;
+        const seen = new Set();
+        sl.equipIds.forEach((cur, k) => {
+          if (!fits(sl, k, pool[h.pid])) return;
+          if (cur != null && (!canEquipInSlot(A.ship, pool[cur], h.k) || (isAircraftEq(pool[cur]) && planes(A, h.k) <= 0))) return;
+          const sg = sigAt(sl, k);
+          if (seen.has(sg)) return;
+          seen.add(sg);
+          const c = cloneCandidate(cand);
+          c.slots[si].equipIds[k] = h.pid;
+          c.slots[h.si].equipIds[h.k] = cur;
+          out.push({ cand: c, desc: `终选夜战辅助:${pool[h.pid].name} ${A.ship.name}格${h.k + 1}⇄${sl.ship.name}格${k + 1}`, si: `nx${si}`, k, pid: h.pid });
+        });
+      });
+    }
+  }
+  return out;
+}
+// Wave 86: one ship's loadout decided again. Stage 3 changes the loadout of a battleship / cruiser / seaplane tender one slot at
+// a time, from the third slot on, and an anti-air cut-in kit comes as one move (aaciKitProposals) -- nothing takes it off again:
+// live 7-4, 摩耶改's kit against two main guns + radar + searchlight is -1.65 / -1.50 / -0.06pp boss S slot by slot, -1.03 /
+// -0.41 / +0.28 in pairs and +1.20 as a whole. The other hulls have whole-ship modes (destroyers, torpedo cruisers, submarines,
+// auxiliaries: hasShipModes) or their own re-solve (carriers). shipRedoMoves lists, for every other ship that holds no
+// transport / routing / damage-control gear in a main slot, her main slots equipped anew from her own and the free items
+// (equipSingleShipFromPoolCore: the loadout a ship swapped in gets; her teammates and her ex slot stay as they are) when at
+// least SHIP_REDO_MIN_DIFF items differ (a slot the re-equip leaves empty: once keeping its item, once filled anew -- Wave 87),
+// and each such loadout with every night auxiliary nightAuxMoves places on her or exchanges onto her (ctx.aux false: without
+// those). ctx = { mapDef, hqLevel, features, gaugePhase, gaugeLeft, aux, fill }. Returns [{ cand, desc, si, k, pid }].
+const SHIP_REDO_MIN_DIFF = 2;
+const hasShipModes = (s) => s.stype === STYPE.DD || s.stype === STYPE.DE || s.stype === STYPE.CLT || s.stype === STYPE.SS || s.stype === STYPE.SSV
+  || EA.AUX_FALLBACK_STYPES.has(s.stype);
+function shipRedoMoves(cand, pool, ctx) {
+  const out = [];
+  const sg = (pid) => `${pool[pid].id}.${pool[pid].lv || 0}.${pool[pid].alv || 0}`;
+  const kept = (e) => TR.isTpItem(e) || RADAR_MOVE_PROTECT_T2.has(e.type2);
+  cand.slots.forEach((sl, si) => {
+    const s = sl.ship;
+    if (isCarrier(s) || hasShipModes(s) || sl.equipIds.some((pid) => pid != null && kept(pool[pid]))) return;
+    const c = cloneCandidate(cand);
+    // (Wave 88: the re-equip itself now fills a five-slot hull's fifth slot; here it is asked not to -- the two loadouts below
+    // are the kept item and that same filler)
+    // (Wave 90: with a field of its own -- features.fifthSlot stays the run's, the anti-sub bomber guard of seaCtxOfCand reads it)
+    equipSingleShipFromPoolCore(c, si, pool, ctx.mapDef, ctx.hqLevel, { ...(ctx.features || {}), _noFifthFill: true }, ctx.gaugePhase, ctx.gaugeLeft);
+    const n = c.slots[si];
+    if ((n.exEquipPoolId ?? null) !== (sl.exEquipPoolId ?? null)) { // (the re-equip picks the ex slot again: put back)
+      if (sl.exEquipPoolId != null && n.equipIds.includes(sl.exEquipPoolId)) return;
+      n.exEquipPoolId = sl.exEquipPoolId ?? null;
+      n.exEquipAdded = !!sl.exEquipAdded;
+    }
+    // The re-equip fills the role slots only -- a fifth slot, a seaplane slot with no seaplane free, a tender's last slot without
+    // a midget submarine stay empty. Two loadouts come of it: such a slot keeps the item it held (first, as in Wave 86), and
+    // (Wave 87, ctx.fill false: not this one) such a slot is filled anew from the free items and her own -- the filler every
+    // empty slot gets elsewhere (EA.fillEmptySlots: anti-sub gear for an anti-sub hull on anti-sub maps, a radar when she has
+    // none, an AA gun, a plain item; desc ...(空格另配)) -- when that gives another loadout. Before that a five-slot hull kept
+    // whatever sat in her fifth slot, a piece of the kit included.
+    const holes = n.equipIds.some((p) => p == null);
+    let loads = [c];
+    const feats = ctx.features || {};
+    // (Wave 89: a five-slot hull the re-equip itself fills -- not with the run's switch off, not a restricted cruiser the old
+    // filler covers; her filler here is the re-equip's own)
+    const fifthRedo = feats.fifthSlot !== false && (s.slotCount || 0) >= 5 && EA.FIFTH_SLOT_STYPES.has(s.stype)
+      && !((s.stype === STYPE.CL || s.stype === STYPE.CT || s.stype === STYPE.CA) && hasSlotRestrictions(s));
+    if (holes && ctx.fill !== false) {
+      const b = cloneCandidate(c);
+      const nb = b.slots[si];
+      const used = getUsedPoolIds(b);
+      for (const pid of EA.lbasReservedIds(b)) used.add(pid);
+      const filled = EA.fillEmptySlots(s, nb.equipIds, (p) => pool[p], (pred, sc) => {
+        const p = findBestUnused(pool, used, s, pred, sc);
+        if (p < 0) return null;
+        used.add(p);
+        return p;
+      }, { antiSub: !!(feats.isPureASWMap || feats.bossHasSubs) && EA.ASW_ROLE_STYPES.has(s.stype), // (the hulls the re-equip gives anti-sub gear)
+        antiInstall: !!feats.bossHasInstallation, exItem: nb.exEquipPoolId != null ? pool[nb.exEquipPoolId] : null,
+        // (Wave 89: a five-slot hull's filler is the re-equip's own -- the double attack kept, a plane slot's seaplane)
+        ...(fifthRedo ? { keepDoubleAttack: true, ...fifthSeaplaneCtx(b, s, pool, ctx.mapDef, ctx.hqLevel, ctx.gaugePhase, ctx.gaugeLeft, feats) } : {}) });
+      filled.forEach((p, k) => { nb.equipIds[k] = p; });
+      // (a slot the filler finds nothing for keeps its item too)
+      sl.equipIds.forEach((p, k) => { if (p != null && nb.equipIds[k] == null && !nb.equipIds.includes(p)) nb.equipIds[k] = p; });
+      loads.push(b);
+    }
+    sl.equipIds.forEach((p, k) => { if (p != null && n.equipIds[k] == null && !n.equipIds.includes(p)) n.equipIds[k] = p; });
+    // (Wave 89 / 90: the item of a slot the re-equip leaves empty may be the very one it took into a role slot -- the slot then
+    // stays empty in the kept-item loadout. When the filled loadout holds every item of it and what it adds is no main gun,
+    // secondary gun or torpedo (on a hull of four slots the filler does not keep the night double attack), the filled one
+    // dominates it: the kept-item loadout is not offered. Wave 89: five-slot hulls; Wave 90: every hull)
+    if (loads.length > 1 && sl.equipIds.some((p, k) => p != null && n.equipIds[k] == null)) {
+      const fb = loads[1].slots[si].equipIds.filter((p) => p != null);
+      const kept = n.equipIds.filter((p) => p != null);
+      const extra = fb.filter((p) => !kept.includes(p));
+      const daBreak = (e) => e.type2 === ETYPE.SMALL_GUN || e.type2 === ETYPE.MEDIUM_GUN || e.type2 === ETYPE.LARGE_GUN || e.type2 === ETYPE.SECONDARY_GUN || e.type2 === ETYPE.TORPEDO;
+      if (kept.every((p) => fb.includes(p)) && !extra.some((p) => daBreak(pool[p]))) loads = loads.slice(1);
+    }
+    const names = (x) => x.slots[si].equipIds.map((p) => (p != null ? pool[p].name : '空')).join('/');
+    const seen = new Set();
+    loads.forEach((x) => {
+      const ids = x.slots[si].equipIds;
+      const key = ids.map((p) => (p != null ? sg(p) : '')).sort().join('|');
+      if (seen.has(key)) return;
+      seen.add(key);
+      const left = sl.equipIds.filter((p) => p != null).map(sg); // (items of the old loadout the new one does not hold)
+      let added = 0;
+      for (const p of ids) {
+        if (p == null) continue;
+        const i = left.indexOf(sg(p));
+        if (i >= 0) left.splice(i, 1); else added++;
+      }
+      if (Math.max(added, left.length) < SHIP_REDO_MIN_DIFF) return;
+      const tag = `rd${si}${x !== c ? '.f' : ''}`;
+      const mark = x !== c ? '(空格另配)' : '';
+      out.push({ cand: x, desc: `终选重配:${s.name}→${names(x)}${mark}`, si: tag, k: 0, pid: -1 });
+      if (ctx.aux !== false) nightAuxMoves(x, pool).forEach((mv, i) => {
+        if (mv.si === `na${si}`) out.push({ cand: mv.cand, desc: `终选重配:${s.name}→${names(mv.cand)}${mark}`, si: tag, k: i + 1, pid: mv.pid });
+        else if (mv.si === `nx${si}`) out.push({ cand: mv.cand, desc: `终选重配:${s.name}→${names(mv.cand)}${mark}(${mv.desc.replace('终选夜战辅助:', '')})`, si: tag, k: i + 1, pid: mv.pid });
+      });
+    });
+  });
+  return out;
+}
+// Wave 84: a kit move completed. The pieces a kit pushes off its ship (a surface radar, a seaplane, a gun) went back to the
+// warehouse and the move was judged with them idle, although a teammate would use them: live 7-2-2, the anti-air cut-in kit of
+// 日向改 alone is boss S -1.6pp (reach +5.2pp) and was never taken; with her surface radar and seaplane bomber passed on to 摩耶改
+// and 伊勢改 the same kit is +4.0pp. Whether a run got there depended on which ship happened to hold which item when the kit came
+// up. settleReleased places every item the move released (held by base, by no ship of next) on the teammate slot -- not one
+// the move changed, not a carrier plane slot -- that holds an item of its family (releasedFamily) and scores higher with it
+// (EA.commonValue), largest gain first; the item pushed out there is placed in turn, each slot once, at most maxSteps
+// placements. Returns { cand, steps: [{ si, k, pid, out }] } or null when nothing moves.
+function settleReleased(base, next, pool, opts = {}) {
+  const usedN = getUsedPoolIds(next);
+  const ok = (e) => !!e && !!EA.stage3SlotClass(e) && !TR.isTpItem(e);
+  const queue = [...getUsedPoolIds(base)].filter((pid) => !usedN.has(pid) && ok(pool[pid]));
+  if (!queue.length) return null;
+  const touched = new Set();
+  next.slots.forEach((sl, si) => {
+    const b = base.slots[si];
+    sl.equipIds.forEach((pid, k) => { if (!b || b.ship.rosterId !== sl.ship.rosterId || b.equipIds[k] !== pid) touched.add(`${si}:${k}`); });
+  });
+  const c = cloneCandidate(next);
+  const steps = [];
+  const maxSteps = opts.maxSteps != null ? opts.maxSteps : 4;
+  while (queue.length && steps.length < maxSteps) {
+    let best = null;
+    for (const pid of queue) {
+      const r = pool[pid];
+      const fam = releasedFamily(r);
+      c.slots.forEach((sl, si) => {
+        sl.equipIds.forEach((cur, k) => {
+          if (cur == null || touched.has(`${si}:${k}`)) return;
+          const e = pool[cur];
+          if (!ok(e) || releasedFamily(e) !== fam || sameItem(e, r)) return;
+          if (isCarrier(sl.ship) && ((sl.ship.slotPlanes || [])[k] || 0) > 0) return;
+          if (!canEquipInSlot(sl.ship, r, k)) return;
+          const gain = EA.commonValue(sl.ship, k, r, opts.ctx || {}) - EA.commonValue(sl.ship, k, e, opts.ctx || {});
+          if (gain > 0 && (!best || gain > best.gain)) best = { pid, si, k, gain, out: cur };
+        });
+      });
+    }
+    if (!best) break;
+    c.slots[best.si].equipIds[best.k] = best.pid;
+    touched.add(`${best.si}:${best.k}`);
+    queue.splice(queue.indexOf(best.pid), 1);
+    queue.push(best.out);
+    steps.push({ si: best.si, k: best.k, pid: best.pid, out: best.out });
+  }
+  return steps.length ? { cand: c, steps } : null;
 }
 function transplantSwap(src, si, alt, pool, fresh) {
   const ids = src.slots[si].equipIds;
@@ -1343,7 +1598,13 @@ const TOP_MAX = 6; // TOP entries shown (Stage 4 selectTop; the union promotion 
 const UNION = {
   branches: [{ name: 'b1', seedXor: 0x13579bdf }], // (one branch: the user accepts at most 2~3x the time of a default run)
   perBranch: 3, screenTrials: 4000, confirmKeep: 4, confirmTrials: 30000, zAccept: 2.5, mixedPoolFlip: true, mixedFlipSameSeed: false,
-  polish: { rounds: [{ trials: 600, keep: 12 }, { trials: 4000, keep: 3 }], maxHulls: 64, maxPasses: 3, releasedPasses: 2, idlePerSlot: 2 }, // (Wave 79 §60: released / idle items)
+  polish: { rounds: [{ trials: 600, keep: 12 }, { trials: 4000, keep: 3 }], maxHulls: 64, maxPasses: 3, releasedPasses: 2, idlePerSlot: 2, // (Wave 79 §60: released / idle items)
+    nbCap: 200, nbRounds: [{ trials: 600, keep: 40 }, { trials: 2400, keep: 12 }, { trials: 9600, keep: 4 }], secMargin: 0.005, zMerge: 1.0, zKeep: 1.0 },
+  second: { margin: 0.03, reach: 0.01, salt: 0x5a17c0de, // (Wave 84: the runner-up roster's polish)
+    auxSpan: 0.03, auxRounds: [{ trials: 600, keep: 12 }, { trials: 2400, keep: 1 }] }, // (Wave 86, unionSecondAux: a runner-up up to auxSpan past the margin, with its night auxiliary)
+  // (Wave 84: the polish of the winner and of the runner-up together starts no new pass beyond polishBudget x the Stage 3 race
+  // budget in sorties -- 3.0M at the default budget; a pass is about 0.45M. live 7-4 took seven passes, 5.0M, uncapped)
+  polishBudget: 2.5, // (Wave 84: the winner's whole Stage 3 neighbourhood)
 };
 // Wave 74 (benchmark only, _wide.swapV2): same-bucket alternatives a Stage 3 swap tries per slot (default 2) and the swap that
 // keeps the outgoing ship's items (transplantSwap)
@@ -1656,7 +1917,7 @@ function isPairedImprovement(evalBase, evalChall, objective, constraints, zThres
 // Wave 42: seaplane value context of a pool-id candidate (EA.seaplaneValue): map traits (enemy air, submarines), the fleet's
 // carriers (recon contact weight) and its route's submarine exposure (optimizer.routeSubShares, cached by roster).
 const seaAirCache = new Map();
-function seaCtxOfCand(cand, mapDef, hqLevel, pool, gaugePhase = 'all', gaugeLeft = null) {
+function seaCtxOfCand(cand, mapDef, hqLevel, pool, gaugePhase = 'all', gaugeLeft = null, features = null) {
   const ships = cand.slots.map((sl) => sl.ship);
   const m = EA.mapSeaCtx(mapDef, ENEMIES);
   const sh = m.subs && ships.some((x) => EA.SPB_ASW_STYPES.has(x.stype)) ? routeSubShares(ships, mapDef, hqLevel, cand.routeChoices, gaugePhase, gaugeLeft) : { mixed: 0, pure: 0 };
@@ -1673,6 +1934,22 @@ function seaCtxOfCand(cand, mapDef, hqLevel, pool, gaugePhase = 'all', gaugeLeft
   // (recon contact cover by the other ships, snapshot of this candidate)
   const eqOf = cand.slots.map((sl) => ({ ship: sl.ship, equips: sl.equipIds.map((pid) => (pid != null && pool ? pool[pid] : null)) }));
   c.contactCoverOf = EA.contactCoverFn(() => eqOf);
+  if (features && features.legacySubLoss) c.legacySubLoss = true; // (Wave 91: the linear charge for sub + surface battles)
+  if (features && features.subObjective) c.objective = features.subObjective; // (Wave 92: set for an objective not ranked by boss S)
+  // Wave 90: a five-slot BBV of this candidate that flies no anti-sub bomber is not given a first one on a route with many
+  // sub + surface battles (EA.FORCED_ASW_MIXED; EA.seaplaneValue reads it). Only with the run's features (the fifth-slot switch on).
+  // Wave 95 (geminireview2 §83): not in the polish's second view (features._noAswGuard, set by withBossCharge) -- there the
+  // charged value alone decides, so one of the two views lets the bomber compete. The search and the first view keep the
+  // guard under every objective: its evidence is 7-4, where the first bomber loses boss S and boss A alike.
+  if (features && features.fifthSlot !== false && !features._noAswGuard && (sh.mixed || 0) >= EA.FORCED_ASW_MIXED && pool) {
+    const flagged = new Set();
+    for (const sl of cand.slots) {
+      const s = sl.ship;
+      if (s.stype !== STYPE.BBV || (s.slotCount || 0) < 5) continue; // (Wave 91: aviation battleships only)
+      if (!sl.equipIds.some((pid, k) => pid != null && pool[pid].type2 === ETYPE.SEAPLANE_BOMBER && (pool[pid].asw || 0) > 0 && ((s.slotPlanes || [])[k] || 0) > 0)) flagged.add(s.rosterId);
+    }
+    if (flagged.size) c.noFirstAswSpb = (ship) => flagged.has(ship.rosterId);
+  }
   return c;
 }
 
@@ -1724,7 +2001,7 @@ function equipSingleShipFromPool(cand, slotIdx, pool, mapDef, hqLevel, features,
   // (Wave 42: role-compatible classes, EA.stage3MergeClass -- e.g. one seaplane class for recon / bomber / fighter)
   const kinds = new Set(cand.slots[slotIdx].equipIds.map((pid) => (pid != null ? EA.stage3MergeClass(pool[pid]) : null)).filter(Boolean));
   if (features.releasedKinds === true) for (const k of prevKinds) kinds.add(k);
-  if (kinds.size) EA.reassignCandidateByKind(cand, pool, getUsedPoolIds(cand), { kinds, ctx: seaCtxOfCand(cand, mapDef, hqLevel, pool, gaugePhase, gaugeLeft) });
+  if (kinds.size) EA.reassignCandidateByKind(cand, pool, getUsedPoolIds(cand), { kinds, ctx: seaCtxOfCand(cand, mapDef, hqLevel, pool, gaugePhase, gaugeLeft, features) });
   // Wave 39 (geminireview §28 RC2): the swapped-in ship (e.g. 松輪 for a DD) may reach OASW only with an item another ship holds
   if (features.isPureASWMap || features.bossHasSubs) oaswRepairCandidate(cand, pool, !!features.exJoint);
   if (rules && rules.require) ER.repairCandidate(cand, pool, rules.require);
@@ -1806,6 +2083,13 @@ function candLoSShort(cand, pool, mapDef, hqLevel, features) {
   return tgt > 0 && calcFleetLoS33(curFleet.map((x) => cloneShipForSortie(x, false)), hqLevel, mapDef.losCn) < tgt + 1.2;
 }
 
+// Wave 89: the fifth-slot filler's seaplane option (EA.fillEmptySlots ctx.seaplane) for a BBV / CAV -- an empty slot with planes
+// takes the seaplane worth most there (EA.seaplaneValue on the candidate's fleet); {} for the other hulls.
+function fifthSeaplaneCtx(cand, s, pool, mapDef, hqLevel, gaugePhase, gaugeLeft, features) {
+  if (s.stype !== STYPE.BBV && s.stype !== STYPE.CAV) return {};
+  const seaCtx = seaCtxOfCand(cand, mapDef, hqLevel, pool, gaugePhase, gaugeLeft, features);
+  return { seaplane: { planes: (k) => (s.slotPlanes || [])[k] || 0, value: (k, e) => EA.seaplaneValue(s, k, e, seaCtx) } };
+}
 // Re-equip a single newly swapped-in ship using unused pool items cleanly (preserving fixed slotCount length & reserving port exEquip)
 function equipSingleShipFromPoolCore(cand, slotIdx, pool, mapDef, hqLevel, features, gaugePhase = 'pre', gaugeLeft = null) {
   const sl = cand.slots[slotIdx];
@@ -1837,9 +2121,16 @@ function equipSingleShipFromPoolCore(cand, slotIdx, pool, mapDef, hqLevel, featu
     legalizeCandSlot(sl, pool, { used });
     const FILL = [STYPE.DD, STYPE.DE, STYPE.CL, STYPE.CT, STYPE.CLT, STYPE.CA];
     const fillIt = FILL.includes(s.stype) && (hasSlotRestrictions(s) || ((s.stype === STYPE.DD || s.stype === STYPE.DE) && count >= 4));
-    if (!fillIt || !sl.equipIds.some((p) => p == null)) return;
+    // Wave 88: a battleship / cruiser with five slots -- the role picks below name four, the fifth stayed empty (as in
+    // autoEquipFleet; EA.FIFTH_SLOT_STYPES). Anti-sub gear only for the hulls that get an anti-sub loadout; the night double
+    // attack of a hull with two main guns is kept. features.fifthSlot false (constraints.fifthSlotFill: false, or a run with
+    // required gear) = as before.
+    const fillFifth = !fillIt && features.fifthSlot !== false && !features._noFifthFill && count >= 5 && EA.FIFTH_SLOT_STYPES.has(s.stype);
+    if (!(fillIt || fillFifth) || !sl.equipIds.some((p) => p == null)) return;
+    const antiSub = !!(features.isPureASWMap || features.bossHasSubs) && (fillIt || EA.ASW_ROLE_STYPES.has(s.stype));
     const out = EA.fillEmptySlots(s, sl.equipIds, (p) => pool[p], (pred, sc) => { const p = takeBest(pred, sc); return p >= 0 ? p : null; },
-      { antiSub: !!(features.isPureASWMap || features.bossHasSubs), antiInstall: !!features.bossHasInstallation, exItem: sl.exEquipPoolId != null ? pool[sl.exEquipPoolId] : null });
+      { antiSub, antiInstall: !!features.bossHasInstallation, exItem: sl.exEquipPoolId != null ? pool[sl.exEquipPoolId] : null,
+        ...(fillIt ? {} : { keepDoubleAttack: true, ...fifthSeaplaneCtx(cand, s, pool, mapDef, hqLevel, gaugePhase, gaugeLeft, features) }) });
     out.forEach((p, k) => { sl.equipIds[k] = p; });
   };
 
@@ -1851,11 +2142,42 @@ function equipSingleShipFromPoolCore(cand, slotIdx, pool, mapDef, hqLevel, featu
       ? estimateRouteAirTarget(curShips, mapDef, hqLevel, false, gaugePhase, false, undefined, features.lbasFpScale, gaugeLeft)
       : (gaugeLeft != null ? estimateRouteAirTarget(curShips, mapDef, hqLevel, false, gaugePhase, false, undefined, null, gaugeLeft) : estimateRouteAirTarget(curShips, mapDef, hqLevel, false, gaugePhase));
     const slotOrder = Array.from({ length: count }, (_, i) => i).sort((a, b) => (s.slotPlanes[a] || 0) - (s.slotPlanes[b] || 0));
+    // Wave 84: an air superiority this carrier cannot give the fleet is not chased -- a dry run of the fill below tells what air
+    // power is within reach; short of the AS target the fighters aim at the highest line reached (parity, denial; none: no
+    // fighter). The fill used to put a fighter in every slot but the largest whenever AS was out of reach, so a carrier swapped
+    // into a fleet on such a route looked far worse than she is (the same loadout that cut the 龍驤改 skeleton of live 7-5-3 in
+    // Stage 1). features.airFallback false (constraints.stage3AirFallback: false) = the pre-84 fill.
+    let fillTarget = targetAP;
+    // Wave 95 (geminireview2 §79): a fighter's air power in a slot is the engine's (calcSlotAirPower, what curAP is made of). It
+    // was sqrt(planes) x AA + 15 -- 10 short for a fighter at full proficiency (+25), 15 over for one without: 赤城改 on 4-3
+    // (target 179) with three full-proficiency 紫電改二 reaches 183, the dry run said 153, fell back to parity and she got two
+    // fighters (124). features.airExact false (constraints.stage3AirExact: false; always with airFallback off) = the old sum.
+    const exactAP = features.airFallback !== false && features.airExact !== false;
+    const slotAP = (pid, idx) => (exactAP ? calcSlotAirPower(pool[pid], s.slotPlanes[idx] || 0, false) : Math.floor(Math.sqrt(s.slotPlanes[idx] || 0) * (pool[pid].aa || 0) + 15));
+    if (features.airFallback !== false && targetAP > 0) {
+      // (the air level most of the run's kept carrier skeletons scored best with in Stage 1, when below air superiority)
+      // Wave 95 (§79): of the skeletons with as many carriers as this fleet (features.mapAirLevelByCv) -- one vote over all of
+      // them gave a two-carrier fleet the 'none' that single light carriers scored best with (4-5: 赤城改 + 翔鶴改 reach 330
+      // against a target of 290; swapped in, 赤城改 got no fighter). No kept skeleton with that many carriers: no cap.
+      const lvCap = features.mapAirLevelByCv ? features.mapAirLevelByCv[cand.slots.filter((x) => isCarrier(x.ship)).length] : features.mapAirLevel;
+      if (lvCap && lvCap !== 'as') fillTarget = Math.min(targetAP, airLevelTarget(lvCap, routeMaxEnemyAirPower(curShips, mapDef, hqLevel, gaugePhase, false, undefined, features.lbasFpScale || null, gaugeLeft)));
+      const dry = new Set(used);
+      let apMax = curAP;
+      for (const idx of slotOrder) {
+        if (apMax >= fillTarget || idx === slotOrder[slotOrder.length - 1]) continue;
+        const f = findBestUnused(pool, dry, s, (e) => e.type2 === ETYPE.FIGHTER, (e) => (e.aa || 0) * 10 + (e.alv || 0) * 6, undefined, hasSlotRestrictions(s) ? arr : undefined);
+        if (f >= 0) { dry.add(f); apMax += slotAP(f, idx); }
+      }
+      if (apMax < fillTarget) {
+        const maxE = routeMaxEnemyAirPower(curShips, mapDef, hqLevel, gaugePhase, false, undefined, features.lbasFpScale || null, gaugeLeft);
+        fillTarget = ['parity', 'denial'].map((lv) => airLevelTarget(lv, maxE)).find((t) => t <= apMax) || 0;
+      }
+    }
     let ap = curAP;
     for (const idx of slotOrder) {
-      if (ap < targetAP && idx !== slotOrder[slotOrder.length - 1]) {
+      if (ap < fillTarget && idx !== slotOrder[slotOrder.length - 1]) {
         const f = takeBest((e) => e.type2 === ETYPE.FIGHTER, (e) => (e.aa || 0) * 10 + (e.alv || 0) * 6);
-        if (f >= 0) { arr[idx] = f; ap += Math.floor(Math.sqrt(s.slotPlanes[idx] || 0) * (pool[f].aa || 0) + 15); }
+        if (f >= 0) { arr[idx] = f; ap += slotAP(f, idx); }
       }
     }
     // Wave 65 (geminireview §43 P3a): the remaining slots biggest first (as autoEquipFleet's bomberOrder), so the best attack
@@ -1939,7 +2261,7 @@ function equipSingleShipFromPoolCore(cand, slotIdx, pool, mapDef, hqLevel, featu
     }
     if (count >= 3) {
       // Wave 42 (geminireview §30.1): BBV recon-or-bomber slot valued per kind (EA.seaplaneValue, as autoEquipFleet)
-      const seaCtx = seaCtxOfCand(cand, mapDef, hqLevel, pool, gaugePhase, gaugeLeft);
+      const seaCtx = seaCtxOfCand(cand, mapDef, hqLevel, pool, gaugePhase, gaugeLeft, features);
       const r = s.stype === STYPE.BBV
         ? takeBest((e) => e.type2 === ETYPE.SEAPLANE_RECON || e.type2 === ETYPE.SEAPLANE_BOMBER, (e) => EA.seaplaneValue(s, EA.seaplaneSlotIdx(s), e, seaCtx))
         : takeBest((e) => e.type2 === ETYPE.SEAPLANE_RECON, (e) => (e.los || 0) * 8 + (e.acc || 0) * 3 + calcEquipFitScoreBonus(s, e));
@@ -1958,7 +2280,7 @@ function equipSingleShipFromPoolCore(cand, slotIdx, pool, mapDef, hqLevel, featu
     if (count >= 3) {
       const ai3 = (features.bossHasInstallation && (s.stype === STYPE.CL || s.stype === STYPE.CT)) ? takeBest(isAntiInstallGear, antiInstallGearScore) : -1;
       // Wave 42: a CAV's seaplane slot also takes seaplane bombers, valued per kind (EA.seaplaneValue, 0.8 x: the recon scale here)
-      const seaCtx = s.stype === STYPE.CAV ? seaCtxOfCand(cand, mapDef, hqLevel, pool, gaugePhase, gaugeLeft) : null;
+      const seaCtx = s.stype === STYPE.CAV ? seaCtxOfCand(cand, mapDef, hqLevel, pool, gaugePhase, gaugeLeft, features) : null;
       const r = ai3 >= 0 ? ai3 : (seaCtx
         ? takeBest((e) => e.type2 === ETYPE.SEAPLANE_RECON || e.type2 === ETYPE.SEAPLANE_BOMBER || isRadar(e), (e) => (EA.SEAPLANE_TYPES.has(e.type2) ? 100 + 0.8 * EA.seaplaneValue(s, EA.seaplaneSlotIdx(s), e, seaCtx) : (e.los || 0) * 8 + (e.acc || 0) * 4))
         : takeBest((e) => e.type2 === ETYPE.SEAPLANE_RECON || isRadar(e), (e) => (e.type2 === ETYPE.SEAPLANE_RECON ? 100 : 0) + (e.los || 0) * 8 + (e.acc || 0) * 4));
@@ -2007,7 +2329,7 @@ function equipSingleShipFromPoolCore(cand, slotIdx, pool, mapDef, hqLevel, featu
   } else if (s.stype === STYPE.SS || s.stype === STYPE.SSV) {
     // Wave 46 (geminireview §32): the same loadout as autoEquipFleet (EA.subLoadout 'auto': opening midget below Lv 10, amp tank on
     // installation bosses, night CI kit, torpedoes; SSV plane slots by the seaplane value) instead of torpedoes only
-    const seaCtx = s.stype === STYPE.SSV ? seaCtxOfCand(cand, mapDef, hqLevel, pool, gaugePhase, gaugeLeft) : null;
+    const seaCtx = s.stype === STYPE.SSV ? seaCtxOfCand(cand, mapDef, hqLevel, pool, gaugePhase, gaugeLeft, features) : null;
     const sub = EA.subLoadout(s, count, (pred, sc) => { const r = takeBest(pred, sc); return r >= 0 ? r : null; }, {
       mode: 'auto', bossInstall: !!features.bossHasInstallation, bossInstallMain: !!features.bossInstallMain,
       seaScore: seaCtx ? (k, e) => EA.seaplaneValue(s, k, e, seaCtx) : null,
@@ -2078,6 +2400,9 @@ function makeRunClock(spec) {
 const TRUNCATION_STAGE_ZH = {
   stage1_route: '第 1 阶段路线普查',
   stage1_sim: '第 1 阶段短模拟',
+  stage1_race: '第 1 阶段裁剪前加样', // (Wave 84: raceCut -- the larger sample of the contenders before a cut)
+  stage2a_race: '第 2 阶段初筛裁剪前加样',
+  stage2b_race: '第 2 阶段复筛裁剪前加样',
   template_baseline: '模板基线',
   stage2a: '第 2 阶段初筛',
   stage2b: '第 2 阶段复筛',
@@ -2087,11 +2412,13 @@ const TRUNCATION_STAGE_ZH = {
   stage4: '第 4 阶段最终复验',
   stage4_polish: '收尾精修', // (Wave 70)
   union_branch: '并集附加搜索', // (Wave 75)
+  union_polish: '终局打磨', // (Wave 84: a polish pass not started for lack of time -- the plan is the one before that pass)
   sparkle_compare: '刷闪对照',
   pareto: '省资源备选 (--pareto)',
 };
 // (Wave 70: the polish only adds a look at the finished ranking; without it the run is the Wave 69 result)
-const OPTIONAL_TRUNCATION_STAGES = new Set(['sparkle_compare', 'pareto', 'stage4_polish', 'union_branch']);
+// (Wave 84: a cut made on the base sample is the pre-84 cut)
+const OPTIONAL_TRUNCATION_STAGES = new Set(['sparkle_compare', 'pareto', 'stage4_polish', 'union_branch', 'union_polish', 'stage1_race', 'stage2a_race', 'stage2b_race']);
 const TPL_TIER_ZH = { full: '完整', mid: '中等', light: '轻量' };
 // Wave 36: text of a template-baseline cut (stats.templateBaselineCut = { configured, used }; used null = skipped)
 function templateBaselineCutText(cut) {
@@ -2113,7 +2440,13 @@ function describeTruncation(stages) {
 // --- Main 4-Stage Global Optimizer ---
 // Worker-pool wrapper (2026-11-30): Monte Carlo evaluations run in parallel batches (src/engine/mcPool.js) with results
 // bit-identical to the sequential algorithm (same seed + same inputs -> same output); constraints.workers (0/1 = off).
-function optimizeGlobalForMap(mapId, port, constraints = {}) {
+// Wave 84: constraints.pre84 true = every Wave 84 change of the search off (the pre-84 search, bit for bit: the legacy pins and
+// the benchmark's attribution runs); a switch given explicitly still wins.
+const PRE84 = Object.freeze({ crnNodeStreams: false, stage1AirLevels: false, stageRaceCut: false, stage3AirFallback: false, stage3KitSettle: false,
+  unionNeighbourhood: false, unionSecondary: false, unionPlaneSwap: false, unionCvFewSlots: false, unionIdleAny: false, unionBranch: true,
+  unionNightAux: false, unionAcceptPassing: false, unionShipRedo: false, unionSecondAux: false, unionSecondIncumbent: false, fifthSlotFill: false, subLossV2: false });
+function optimizeGlobalForMap(mapId, port, constraints0 = {}) {
+  const constraints = constraints0.pre84 === true ? { ...PRE84, ...constraints0 } : constraints0;
   if (constraints._mcPool !== undefined) return optimizeGlobalForMapImpl(mapId, port, constraints);
   validateOptimizerConstraints(mapId, port, constraints, 'global');
   const pool = createMcPool(constraints.workers != null && constraints.workers !== '' ? Number(constraints.workers) : defaultWorkerCount());
@@ -2261,10 +2594,40 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
   features.mixedSubNodes = mixedSubNodes(mapDef, ENEMIES, { hqLevel, gaugePhase, assumeHqSub, gaugeLeft });
   // Wave 35: joint main + ex-slot allocation unless constraints.keepExSlot (pre-Wave-35: port ex items locked to their ship)
   features.exJoint = !constraints.keepExSlot;
+  if (constraints.stage3AirFallback === false) features.airFallback = false; // (Wave 84: single-carrier re-equip chases an unreachable AS target, pre-84)
+  if (constraints.stage3AirExact === false) features.airExact = false; // (Wave 95, §79: the old sqrt(planes) x AA + 15)
+  // Wave 88: constraints.fifthSlotFill false = a five-slot battleship / cruiser keeps an empty fifth slot, as before -- in every
+  // auto-equip profile of the run (exProf0), the template baseline and the single-ship re-equip. Also in a run with required
+  // gear (--require-equip): the repair puts a required item into an empty slot first, and with the fifth slot filled it would
+  // replace a later ship's item instead.
+  const fifthOff = constraints.fifthSlotFill === false || !!reqRules;
+  if (fifthOff) features.fifthSlot = false;
+  // Wave 91: the seaplane value's extra charge for a boss fleet of submarines and surface ships (EA.seaplaneValue,
+  // BOSS_SUB_LOSS: aviation battleships / cruisers). The whole search keeps the value without it (features.legacySubLoss:
+  // every auto-equip profile, the template baseline, every candidate's value context); the union's polish makes its
+  // candidates a second time with the charge and adds the ones that differ (subViews in runPolish), on maps whose boss
+  // fleets hold submarines. Two things were tried first, with the charge instead of the old value:
+  //  - in Stages 1~4: the Stage 1 / 2 loadouts of the rosters with an aviation hull change and with them the search path --
+  //    live 7-2-1 ended on another loadout of the same six ships (none of them an aviation hull), boss S -0.82±0.28pp;
+  //  - in the polish only: live 5-5 (boss S 0.4%, where the bomber is level on S and +0.5pp on reach) lost the hull swap its
+  //    polish used to confirm (the swapped-in fleet got a recon plane) and ended boss reach -1.34±0.33pp, S level.
+  // Offered side by side nothing the old value proposes is lost, and each step passes the confirmation gate.
+  // constraints.subLossV2 false = the old value only (pre84).
+  // Wave 92: the charge is calibrated on boss S (EA.bossSubLossFor) -- with any other objective (bossA, bossFlagKill, node /
+  // kill counts and reach targets, TP) every value context names the objective and the value stays the old one.
+  // Wave 94: the polish's second view is made under every objective (it had none for the others in Wave 92). Which seaplane
+  // is better depends on the rest of the fleet, which the value does not see -- on 7-2-1 an aviation cruiser's bomber is
+  // +0.2~0.3pp boss A beside three destroyers with anti-sub gear and -0.3~-1.1pp beside two; the old value was right in two
+  // of those four fleets. The second view is the value with the charge, whatever the objective: one more candidate per
+  // differing loadout, judged by the simulation like every other.
+  const subLossOld = constraints.subLossV2 === false;
+  if (!EA.bossSubLossFor(objective)) features.subObjective = objective;
+  features.legacySubLoss = true;
   features.exCtx = { allowDamcon, antiSub: !!(features.isPureASWMap || features.bossHasSubs) }; // (+ route air / subs: exCtxOfCand)
   // Wave 46b: installations lead most boss comps -> a 1-slot sub takes an amphibious tank (EA.subLoadout bossInstallMain)
   features.bossInstallMain = !!features.bossHasInstallation && bossInstallFlagShare(mapDef, hqLevel, gaugePhase, gaugeLeft) >= 0.5;
-  const exProf0 = constraints.keepExSlot ? { keepExSlot: true } : (allowDamcon ? { allowDamcon: true } : {});
+  const exProf00 = constraints.keepExSlot ? { keepExSlot: true } : (allowDamcon ? { allowDamcon: true } : {});
+  const exProf0 = { ...exProf00, ...(fifthOff ? { fifthSlot: false } : {}), legacySubLoss: true }; // (Wave 88 / 91: Stages 1~2 keep the linear sub-battle charge)
   // Wave 42 (Part B): constraints.noRepairFacility (API opt-out) -> no anchorage-repair facility on a flagship 明石
   features.noRepairFacility = !!constraints.noRepairFacility;
   // Wave 78 (geminireview2 §53): opt-in -- a single-ship re-equip also re-solves the kinds the outgoing loadout released (benchmark:
@@ -2554,6 +2917,12 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
   // Phase L (design §5.3): LBAS run settings as a key suffix only in LBAS runs (the squadrons are in the candidate signature)
   const lbKeySfx = lbasRun ? `|lb:${lbasRun.raid}/${lbasRun.condPolicy}/${lbasRun.countPolicy}` : '';
   const evalKey = (cand, trials, seedBase, collectTrials, condOv) => `${candidateSignature(cand, pool, runRc)}|${trials}|${seedBase}|${collectTrials ? 1 : 0}|${hqLevel}|${gaugePhase}|${assumeHqSub ? 1 : 0}|${useEmpirical ? 1 : 0}|${condOverride ?? 'snap'}|${bucketCost ?? ''}|${repairMinuteCost ?? ''}|${strongMaelstromProb ?? ''}${costOpts.keySuffix}${condOv !== undefined ? `|c:${condOv}` : ''}${mtSuffix}${lbKeySfx}${glKeySfx}${tpKeySfx}`;
+  // Wave 84: every evaluation of the search draws its battles from keyed combat streams (rng.createKeyedCombatRng: a stream per
+  // acting unit of every battle), so two plans compared on one seed differ only where the change matters -- the paired sd of a
+  // one-item / order / formation step falls to 0.18~0.33 from 0.56~0.63 (fixture 4-3, boss S), 3~11 times the sample for the same
+  // trials. The rates are the same in distribution, not draw by draw. constraints.crnNodeStreams: false = the pre-84 single combat
+  // stream per trial; true = a stream per battle only.
+  const crnOpt = constraints.crnNodeStreams === false ? {} : { nodeStreams: constraints.crnNodeStreams === true ? true : 'keyed' };
   const mcOptions = (cand, trials, seedBase, collectTrials, condOv) => ({
     trials,
     hqLevel,
@@ -2561,6 +2930,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
     ...glOpt, // Wave 33d (plain number: crosses the worker message as is)
     ...tpOpt, // Wave 61 (plain number)
     ...(constraints.battleDetection === false ? { battleDetection: false } : {}), // (Wave 59: tests / attribution only)
+    ...crnOpt, // Wave 84 (keyed combat streams)
     assumeHqSub,
     useEmpirical,
     empiricalCompWeights: compTbl,
@@ -3430,6 +3800,8 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
         strongMaelstromProb,
         ...tplTrialOpts,
         ...phaseAOpts,
+        ...(fifthOff ? { fifthSlot: false } : {}), // (Wave 88: the template baseline follows the run's switch)
+        legacySubLoss: true, // (Wave 91: Stages 1~4 keep the linear sub-battle charge)
         seed,
         _passAOnly: true,
         _mcPool: mcPool,
@@ -3549,12 +3921,98 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
     for (const p of tp) if (bossNodeIds.has(p.path.slice(p.path.lastIndexOf('-') + 1))) return p.path;
     return 'OFF';
   };
+  // Wave 84: sample size before a cut. Stage 1 / 2A / 2B each rank their candidates on one fixed sample (150 / 160 / 400 trials) and
+  // cut by rank; where the objective is rare the ranks are noise (fixture 4-5, boss S 3~5%: the roster that ends best scored 1.0%
+  // in 2B -- 4 wins -- and was no elite; only the union branch found it). So before the cut the contenders are re-run on a
+  // larger sample of the same CRN seed (a trial's stream depends on the seed and its index, so the larger sample extends the
+  // smaller one): a contender is a candidate not significantly below the keepN-th best (paired z > -zCut on the objective's
+  // per-trial metric); x mult trials per round up to capN, until the contenders are the keepN best or the cap is reached.
+  // Only `score` (and rr, the larger result) change: `res` stays the base sample that later pairings use. Rate / count
+  // objectives whose per-trial metric is the objective (HULL_PROBE_OBJECTIVES), not reach runs. constraints.stageRaceCut: false =
+  // the fixed samples (pre-84).
+  const RACE_CUT = { zCut: 1.5, mult: 4 };
+  const RACE_ZERO_KEYS = { bossS: ['bossA', 'bossReach'], bossFlagKill: ['bossA', 'bossReach'], bossA: ['bossReach'] }; // (Wave 95, §78)
+  const raceCutOn = constraints.stageRaceCut !== false && HULL_PROBE_OBJECTIVES.has(objective) && !reachRun;
+  const raceCutStats = {};
+  const raceCutDiag = {}; // (Wave 95: + the pool size / the candidates the zero-score rule dropped; diagnostics hooks only)
+  const cutMetricKey = OBJ.metricKeyOf(objective);
+  const cutRes = (x) => x.rr || x.res;
+  const raceCut = (tag, items, keepN, n0, capN, sd) => {
+    if (!raceCutOn || items.length <= keepN) return;
+    const st = { rounds: 0, reruns: 0, trials: n0 };
+    const dg = { pool: items.length, zeroDropped: 0 }; // (Wave 95: diagnostics, not in the run's stats)
+    const order = (a, b) => b.score - a.score || secRate(cutRes(b)) - secRate(cutRes(a)) || cutRes(b).rates.bossReach - cutRes(a).rates.bossReach;
+    let field = items.filter((x) => x.res && x.res.trialMetrics && x.res.trialMetrics[cutMetricKey]);
+    let n = n0;
+    // Wave 95 (geminireview2 §78): a candidate that has not scored once in its sample is "not significantly below" a keepN-th
+    // best with 0, 1 or 2 scores (z = 0, -1, -1.41 > -zCut), so on a hard map the whole pool was re-run -- fixture 5-5: all 343
+    // of Stage 2A at 640 trials, a quarter of them never reaching the boss; with a wall cap the round's cost then stops the race
+    // for everyone. For the boss objectives such a candidate is now a contender only when
+    //  - it reached the boss at all (when the keepN-th best did), and
+    //  - on the next keys of the order -- boss A (boss S / flagship-kill runs), then boss reach -- it is not significantly
+    //    below the keepN-th best; a key on which it is significantly above settles it (the order is lexicographic: a route
+    //    that arrives less often and wins more when it does stays in).
+    // Candidates with a score are judged as before. When the rule leaves no challenger (or the keepN-th best never reached
+    // the boss, so nothing behind it did), the kept candidates that reached the boss still get the cap's sample -- they had it
+    // while the whole pool was re-run, and the order among them (which six start Stage 3) is noise on the base sample of a map
+    // where the objective is that rare. constraints.stageRaceZero: false = the objective alone, as before.
+    const zeroKeys = constraints.stageRaceZero !== false && RACE_ZERO_KEYS[cutMetricKey] ? RACE_ZERO_KEYS[cutMetricKey] : null;
+    const anyHit = (arr) => { for (let i = 0; i < arr.length; i++) if (arr[i]) return true; return false; };
+    while (n < capN && field.length > keepN) {
+      field.sort(order);
+      const kthM = cutRes(field[keepN - 1]).trialMetrics;
+      const kth = kthM[cutMetricKey];
+      let dropped = 0;
+      let cont;
+      if (zeroKeys && !anyHit(kth) && !zeroKeys.some((k) => anyHit(kthM[k]))) { cont = field.slice(0, keepN); dropped = field.length - keepN; } // (nothing behind it reached the boss)
+      else cont = field.filter((x, i) => {
+        if (i < keepN) return true;
+        const xm = cutRes(x).trialMetrics;
+        if (!(pairedCompare(kth, xm[cutMetricKey], true).z > -RACE_CUT.zCut)) return false;
+        if (zeroKeys && !anyHit(xm[cutMetricKey])) {
+          if (anyHit(kthM.bossReach) && !anyHit(xm.bossReach)) { dropped++; return false; }
+          for (const k of zeroKeys) {
+            const z = pairedCompare(kthM[k], xm[k], true).z;
+            if (!(z > -RACE_CUT.zCut)) { dropped++; return false; }
+            if (z >= RACE_CUT.zCut) break;
+          }
+        }
+        return true;
+      });
+      dg.zeroDropped += dropped;
+      const topOnly = cont.length <= keepN;
+      if (topOnly && !dropped) break;
+      const run = topOnly ? cont.filter((x) => anyHit(cutRes(x).trialMetrics.bossReach)) : cont;
+      if (!run.length) break;
+      // (time: the round's estimated cost must fit before the Stage 3 deadline; with no time passed since the start -- a frozen
+      // test clock, a cap of a few seconds -- nothing is cut, as in Stage 1 / 2 themselves)
+      const nNext = topOnly ? capN : Math.min(capN, n * RACE_CUT.mult);
+      if (nowMs() > tStart && nowMs() + run.length * nNext * estMsPerSortie() * 1.10 > stage3DeadlineMs()) { markTruncated(`${tag}_race`); break; }
+      n = nNext;
+      const pfc = prefetchChunk();
+      for (let i = 0; pfc && i < run.length; i += pfc) prefetch(run.slice(i, i + pfc).map((x) => ({ cand: x.cand, trials: n, seed: sd, collect: true })));
+      for (const x of run) {
+        x.rr = evaluate(x.cand, n, sd, true);
+        x.score = objectiveScalar(x.rr, objective, constraints);
+      }
+      st.rounds++;
+      st.reruns += run.length;
+      st.trials = n;
+      if (topOnly) { dg.topOnly = true; break; }
+      field = cont;
+    }
+    if (st.rounds) raceCutStats[tag] = st;
+    if (st.rounds || dg.zeroDropped) raceCutDiag[tag] = { ...st, ...dg };
+  };
   const stage1Scored = [];
   const s1Built = new Array(shortSimSkeletons.length);
   // (Wave 74: ships = a roster of the skeleton's buckets in place of its own -- the hull probe; same profile and routing variant)
-  const buildS1Sk = (sk, ships = sk.ships) => {
+  // Wave 84: airLevel = the carriers' fighter target below air superiority (optimizer AIR_LEVELS; null = the AS target), by
+  // default the level Stage 1 measured best for the skeleton (sk.airLevel)
+  const buildS1Sk = (sk, ships = sk.ships, airLevel = sk.airLevel || null) => {
     const baseProf = {
       name: '默认配装',
+      ...(airLevel ? { airLevel } : {}),
       formation: (features.isPureASWMap || features.bossHasSubs) ? 5 : 1,
       antiSub: features.isPureASWMap ? 'full' : (features.bossHasSubs ? 'hybrid' : null),
       antiInstall: features.bossHasInstallation,
@@ -3580,7 +4038,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
     }
     return buildCandidateFromAutoEquip(ships, mapDef, pool, hqLevel, lbx(baseProf), ships === sk.ships ? sk.label : summarizeCompLabel(ships), equipRules);
   };
-  const buildS1 = (i) => buildS1Sk(shortSimSkeletons[i]);
+  const buildS1 = (i) => buildS1Sk(shortSimSkeletons[i], shortSimSkeletons[i].ships, null);
   // --- STAGE 0L (Phase L, design §5.4): the run's default land-based air squadrons ------------------------------------------
   // auto: <= 6 static variants (LP.buildDefaultLoadouts: fighters 0 / 1 / 2 x range extender), port / manual: the given squadrons;
   // then, when the targets are not fixed, <= 4 target variants {boss x2, boss + X, X x2} of the best (X = dangerous route nodes).
@@ -3627,6 +4085,29 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
   // reach falls below the best short-sim rate - boundMarginPp the rest (lower reach) is skipped)
   const wideBound = wideAll && !targetWeights && (objective === 'bossS' || objective === 'bossA' || objective === 'bossFlagKill');
   let wideBest = -Infinity;
+  // Wave 84: a skeleton with carriers is short-simmed at every air level (AS target, parity, denial, no fighters; identical
+  // loadouts once) and scored by its best one, which its Stage 2 profiles inherit (sk.airLevel). Every cut ranked skeletons on
+  // one loadout, and a carrier loadout aimed at an air superiority the fleet cannot reach is all fighters: live 7-5-3, the
+  // 龍驤改 skeleton scored 6.7% and was cut here; without fighters it is the best of the map (47% after Stage 3 vs 38%).
+  // constraints.stage1AirLevels: false = one loadout per skeleton (pre-84).
+  const s1AirOn = constraints.stage1AirLevels !== false && !features.isPureASWMap;
+  const s1Variants = (i) => {
+    if (s1Built[i]) return s1Built[i];
+    const sk = shortSimSkeletons[i];
+    const list = [{ level: null, cand: buildS1Sk(sk, sk.ships, null) }];
+    if (s1AirOn && sk.ships.some(isCarrier)) {
+      const seenSig = new Set([candidateSignature(list[0].cand, pool, runRc)]);
+      for (const lv of AIR_LEVELS) {
+        const c = buildS1Sk(sk, sk.ships, lv);
+        const sg = candidateSignature(c, pool, runRc);
+        if (seenSig.has(sg)) continue;
+        seenSig.add(sg);
+        list.push({ level: lv, cand: c });
+      }
+    }
+    return (s1Built[i] = list);
+  };
+  let s1AirSims = 0;
   for (let i = 0; i < shortSimSkeletons.length; i++) {
     if (wideBound && reachOf(shortSimSkeletons[i]) < wideBest - wv('boundMarginPp', 10)) { wideStats.boundStopAt = i; break; }
     if (i >= 6 && nowMs() >= stage3DeadlineMs() - 1200) {
@@ -3637,23 +4118,33 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
     if (pfc && i % pfc === 0) {
       const reqs = [];
       for (let j = i; j < Math.min(shortSimSkeletons.length, i + pfc); j++) {
-        s1Built[j] = s1Built[j] || buildS1(j);
-        if (rulesGate && !rulesGate(s1Built[j])) continue; // Wave 28 (never with no rules)
-        reqs.push({ cand: s1Built[j], trials: s1Trials, seed: stage1SimSeed, collect: true });
+        for (const v of s1Variants(j)) {
+          if (rulesGate && !rulesGate(v.cand)) continue; // Wave 28 (never with no rules)
+          reqs.push({ cand: v.cand, trials: s1Trials, seed: stage1SimSeed, collect: true });
+        }
       }
       prefetch(reqs);
     }
     const sk = shortSimSkeletons[i];
-    const cand = s1Built[i] || buildS1(i);
-    if (rulesGate && !rulesGate(cand)) { equipRuleStats.stage1Dropped++; continue; } // Wave 28: repair could not satisfy
-    const res = evaluate(cand, s1Trials, stage1SimSeed, true);
+    const vars = s1Variants(i).filter((v) => !(rulesGate && !rulesGate(v.cand)));
+    if (!vars.length) { equipRuleStats.stage1Dropped++; continue; } // Wave 28: repair could not satisfy
+    let pick = null;
+    for (const v of vars) {
+      const res = evaluate(v.cand, s1Trials, stage1SimSeed, true);
+      const score = objectiveScalar(res, objective, constraints);
+      if (v.level) s1AirSims++;
+      if (!pick || score > pick.score || (score === pick.score && (secRate(res) > secRate(pick.res) || (secRate(res) === secRate(pick.res) && res.rates.bossReach > pick.res.rates.bossReach)))) pick = { ...v, res, score };
+    }
+    const { cand, res } = pick;
+    sk.airLevel = pick.level;
     if (wideStats) wideStats.shortSimRun++;
-    if (wideBound) wideBest = Math.max(wideBest, objectiveScalar(res, objective, constraints));
+    if (wideBound) wideBest = Math.max(wideBest, pick.score);
     if (wideAll) s1Built[i] = null; // (thousands of skeletons: keep only the scored copy)
     const domPath = routeKeyOf(res, sk.dominantPath, sk.dominantPath);
-    stage1Scored.push({ sk, cand, res, score: objectiveScalar(res, objective, constraints), domPath });
+    stage1Scored.push({ sk, cand, res, score: pick.score, domPath });
   }
-  stage1Scored.sort((a, b) => b.score - a.score || secRate(b.res) - secRate(a.res) || b.res.rates.bossReach - a.res.rates.bossReach);
+  raceCut('stage1', stage1Scored, wv('stage1Keep', 16) + wv('stage1Ties', 6), s1Trials, wv('s1RaceCap', 600), stage1SimSeed); // (Wave 84)
+  stage1Scored.sort((a, b) => b.score - a.score || secRate(cutRes(b)) - secRate(cutRes(a)) || cutRes(b).rates.bossReach - cutRes(a).rates.bossReach);
   // Route-diversity reservation only for competitive skeletons (score floor 20pp below the best, as in 2A/2B): without the floor,
   // weak skeletons on rare routes could take reserved slots and push a rank-6 skeleton out (3-3 seed 1, P2-26).
   const floor1 = calcDiversityFloor(stage1Scored[0]?.score, objective, 20, 2500);
@@ -3662,12 +4153,39 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
   // (paired z > -1.0 on the shared 150-trial CRN sample) instead of cutting purely by rank.
   const tieKey = OBJ.metricKeyOf(objective);
   widenStats.stage1 = addStatisticalTies(stage1Scored, topSkeletons, tieKey, wv('stage1Ties', 6), -1.0, (x) => rosterKey(x.sk.ships));
+  // Wave 84: the map's air level for single-carrier re-equips (Stage 3 ship swaps, final hull polish): the level most kept carrier
+  // skeletons scored best with, when that is below air superiority (ties: the higher level)
+  if (s1AirOn && constraints.stage3AirFallback !== false) {
+    const cnt = new Map();
+    for (const x of topSkeletons) if (x.sk.ships.some(isCarrier)) cnt.set(x.sk.airLevel || 'as', (cnt.get(x.sk.airLevel || 'as') || 0) + 1);
+    const lvBest = ['as', ...AIR_LEVELS].reduce((b, lv) => ((cnt.get(lv) || 0) > (cnt.get(b) || 0) ? lv : b), 'as');
+    if (lvBest !== 'as') features.mapAirLevel = lvBest;
+    // Wave 95 (geminireview2 §79): the same vote among the skeletons of each carrier count ({ count: level }; ties: the higher
+    // level). A count with a single kept skeleton has no entry (no cap): one 150-trial comparison is no vote.
+    // constraints.stage3AirByCarriers: false = the one vote above for every fleet.
+    if (constraints.stage3AirByCarriers !== false) {
+      const byN = new Map();
+      for (const x of topSkeletons) {
+        const nCv = x.sk.ships.filter(isCarrier).length;
+        if (!nCv) continue;
+        const m = byN.get(nCv) || new Map();
+        m.set(x.sk.airLevel || 'as', (m.get(x.sk.airLevel || 'as') || 0) + 1);
+        byN.set(nCv, m);
+      }
+      features.mapAirLevelByCv = {};
+      for (const [nCv, m] of byN) {
+        if ([...m.values()].reduce((x, y) => x + y, 0) < 2) continue;
+        features.mapAirLevelByCv[nCv] = ['as', ...AIR_LEVELS].reduce((b, lv) => ((m.get(lv) || 0) > (m.get(b) || 0) ? lv : b), 'as');
+      }
+    }
+  }
   // Optional diagnostics (constraints._trace = {}): stage survivor lists, for seed-stability analysis only
   const trace = constraints._trace && typeof constraints._trace === 'object' ? constraints._trace : null;
   const trItem = (cand, res, extra = {}) => ({ sk: canonicalCompKey(cand.slots.map((sl) => sl.ship)), label: cand.label, S: res.rates.bossS, reach: res.rates.bossReach, ...extra });
+  const trN = (x) => (x.rr ? { S: x.rr.rates.bossS, n: x.rr.trials || undefined, S0: x.res.rates.bossS } : {}); // (Wave 84: the raced sample)
   if (trace) {
     trace.viable = viableSkeletons.slice(0, 300).map((x, i) => ({ sk: canonicalCompKey(x.ships), label: x.label, reach: x.bossReach, battles: battlesOf(x), ...(reachRun ? { targetReach: x.targetReach } : {}), path: x.dominantPath, power: Math.round(fleetStaticPower(x.ships, features.isPureASWMap, features.aswCtx)), shortSim: shortSimSkeletons.includes(x), rank: i + 1 }));
-    trace.stage1 = stage1Scored.map((x) => trItem(x.cand, x.res, { kept: topSkeletons.includes(x), ...(reachRun ? { score: x.score } : {}) }));
+    trace.stage1 = stage1Scored.map((x) => trItem(x.cand, x.res, { kept: topSkeletons.includes(x), ...(x.sk.airLevel ? { air: x.sk.airLevel } : {}), ...(reachRun ? { score: x.score } : {}), ...trN(x) }));
     if (taskActive) trace.rawSkeletonRosters = rawSkeletons.map((sk) => sk.ships.map((s) => s.rosterId)); // Wave 26 diagnostics
     // Phase D diagnostics: rosters / branch choices of the viable skeletons (named-ship buckets, E1 v2 Stage 1 combos)
     trace.viableRosters = viableSkeletons.slice(0, 300).map((x) => ({ ids: x.ships.map((s) => s.rosterId), routeChoice: x.routeChoice || null, variant: x.variant }));
@@ -3677,7 +4195,9 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
   if (constraints._stage1Only === 'sim') { // (diagnostics: Stage 1 short-sim scores, survivors)
     return {
       mode: 'stage1sim', mapId, shortSim: shortSimSkeletons.length,
-      scored: stage1Scored.map((x) => ({ ids: x.cand.slots.map((sl) => sl.ship.rosterId), label: x.cand.label, score: x.score, rates: x.res.rates, path: x.domPath, kept: topSkeletons.includes(x) })),
+      scored: stage1Scored.map((x) => ({ ids: x.cand.slots.map((sl) => sl.ship.rosterId), label: x.cand.label, score: x.score, rates: x.res.rates, path: x.domPath, kept: topSkeletons.includes(x),
+        raced: !!x.rr, air: x.sk.airLevel || null, carriers: x.sk.ships.filter(isCarrier).length })), // (Wave 95: re-run before the cut / the skeleton's air level / its carriers)
+      stageRaceCut: raceCutDiag, airLevel: features.mapAirLevel || null, airLevelByCv: features.mapAirLevelByCv || null, // (Wave 95)
     };
   }
   // --- STAGE 1H (Wave 74): hull probe (see HULL_PROBE) ---
@@ -3831,6 +4351,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
       gaugePhase,
       ...glOpt,
       ...(constraints.stage2TinyReserve === false ? { tinyReserve: false } : {}), // (Wave 80 §66: no tiny-slot reservation on the default LoS order, opt-in)
+      ...(sk.airLevel ? { airLevel: sk.airLevel } : {}), // (Wave 84: the skeleton's best air level of Stage 1; AS+ / 少战多攻 profiles keep their own target)
       assumeHqSub,
       minDrumShips: sk.variant.useDrums ? 2 : 0,
       minRadarShips: sk.variant.useRadars ? 4 : 0,
@@ -3923,6 +4444,14 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
         profList.splice(0, profList.length, ...tpList);
       }
     }
+    // Wave 84: the first profile of a carrier skeleton also at every other air level (Stage 1 chose the level on 150 trials), and
+    // the profiles that follow the skeleton's level are named after it
+    if (s1AirOn && skHasCarrier) {
+      const follows = (p) => !p.aimASPlus && p.airScale == null;
+      const p0 = profList.find(follows);
+      if (p0) for (const lv of [null, ...AIR_LEVELS]) if (lv !== (sk.airLevel || null)) profList.push({ ...p0, airLevel: lv, name: airLevelName(p0.name, lv), fsProtect: false });
+      for (const p of profList) if (follows(p) && p.airLevel === sk.airLevel && sk.airLevel) p.name = airLevelName(p.name, sk.airLevel);
+    }
     // Identify most fragile eligible ship for flagship-protection macro variant (avoids relying on noisy Stage 3 confirmation for a +2..+6pp structural gain)
     let fragileIdx = -1;
     let minDef = Infinity;
@@ -3982,13 +4511,14 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
     const skKey = canonicalCompKey(cand.slots.map((s) => s.ship));
     r2a.push({ cand, res, score: objectiveScalar(res, objective, constraints), domPath: routeKeyOf(res, 'P', censusKeyOf(cand)), skKey });
   }
-  r2a.sort((a, b) => b.score - a.score || secRate(b.res) - secRate(a.res) || b.res.rates.bossReach - a.res.rates.bossReach);
+  raceCut('stage2a', r2a, wv('s2aKeep', 22) + wv('s2aTies', 6), s2aTrials, wv('s2aRaceCap', 640), stage2SeedA); // (Wave 84)
+  r2a.sort((a, b) => b.score - a.score || secRate(cutRes(b)) - secRate(cutRes(a)) || cutRes(b).rates.bossReach - cutRes(a).rates.bossReach);
   const floor2a = calcDiversityFloor(r2a[0]?.score, objective, 20, 2500);
   // Keep up to 14 distinct skeletons (1 each) + 8 runner-up policy slots (e.g. flagship-protected vs default) so 160-trial noise never kills a top skeleton's best policy!
   const survivors2a = selectDiverseTwoLevel(r2a, (x) => x.domPath, (x) => x.skKey, wv('s2aKeep', 22), 1, 1, floor2a, wv('s2aPrimary', 14));
   // + up to 6 statistically tied (z > -1.0 vs 2A best) candidates of rosters not yet represented (P2-26)
   widenStats.stage2a = addStatisticalTies(r2a, survivors2a, tieKey, wv('s2aTies', 6), -1.0, (x) => rosterKey(x.cand.slots.map((sl) => sl.ship)));
-  if (trace) trace.stage2a = r2a.map((x) => trItem(x.cand, x.res, { kept: survivors2a.includes(x), ...(reachRun ? { score: x.score } : {}) }));
+  if (trace) trace.stage2a = r2a.map((x) => trItem(x.cand, x.res, { kept: survivors2a.includes(x), ...(reachRun ? { score: x.score } : {}), ...trN(x) }));
 
   // Round 2B: 400 CRN trials -> Top 6 Elites diversified by domPath + distinct ship-type skeleton (always guarantee templateBaseline enters Stage 3)
   const r2b = [];
@@ -4018,7 +4548,8 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
       r2b.push({ cand: tplC, res, score: objectiveScalar(res, objective, constraints), domPath: routeKeyOf(res, 'P'), skKey });
     }
   }
-  r2b.sort((a, b) => b.score - a.score || secRate(b.res) - secRate(a.res) || b.res.rates.bossReach - a.res.rates.bossReach);
+  raceCut('stage2b', r2b, wv('elites', 6) + wv('s2bTies', 1), s2bTrials, wv('s2bRaceCap', 3200), stage2SeedB); // (Wave 84)
+  r2b.sort((a, b) => b.score - a.score || secRate(cutRes(b)) - secRate(cutRes(a)) || cutRes(b).rates.bossReach - cutRes(a).rates.bossReach);
   const floor2b = calcDiversityFloor(r2b[0]?.score, objective, 15, 1500);
   // Reserve 5 distinct skeleton slots + 1 top runner-up policy slot (e.g. flagship-protected vs default of #1 skeleton)
   let elites = selectDiverseTwoLevel(r2b, (x) => x.domPath, (x) => x.skKey, wv('elites', 6), 1, 1, floor2b, wv('elitesPrimary', 5));
@@ -4054,7 +4585,8 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
       cvAirMaxE.set(key, maxE);
     }
     const curAP = candAirPower(cand, pool);
-    const vs = carrierAirVariants(cand, pool, { subs: !!features.hasEnemySubs, install: !!features.bossHasInstallation, fleetAP: curAP, targets: carrierAirTargets(curAP, maxE) });
+    const vs = carrierAirVariants(cand, pool, { subs: !!features.hasEnemySubs, install: !!features.bossHasInstallation, fleetAP: curAP, targets: carrierAirTargets(curAP, maxE),
+      fewSlots: constraints.unionCvFewSlots !== false });
     if (cvAirMemo.size > 20000) cvAirMemo.clear();
     cvAirMemo.set(gk, vs.map(({ cand: _c, ...rest }) => rest));
     return vs;
@@ -4117,9 +4649,9 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
   const nBaseElites = elites.length;
   if (constraints.stage2SkeletonRescue !== false) elites.push(...skeletonRescueElites(elites, r2b, (x) => simKeyed.has(x.cand), floor2b));
   const skeletonRescued = elites.length - nBaseElites;
-  if (trace) trace.stage2b = r2b.map((x) => trItem(x.cand, x.res, { kept: elites.includes(x), ...(reachRun ? { score: x.score } : {}) }));
+  if (trace) trace.stage2b = r2b.map((x) => trItem(x.cand, x.res, { kept: elites.includes(x), ...(reachRun ? { score: x.score } : {}), ...trN(x) }));
   if (constraints._stage1Only === 'elites') { // (diagnostics: the Stage 3 starts)
-    return { mode: 'elites', mapId, elites: elites.map((x, i) => ({ sk: x.skKey, label: x.cand.label, domPath: x.domPath, score: x.score, sig: candidateSignature(x.cand, pool, runRc), ids: x.cand.slots.map((sl) => sl.ship.rosterId), simKeyed: simKeyed.has(x.cand), ...(i >= nBaseElites ? { rescued: true } : {}) })) };
+    return { mode: 'elites', mapId, elites: elites.map((x, i) => ({ sk: x.skKey, label: x.cand.label, domPath: x.domPath, score: x.score, sig: candidateSignature(x.cand, pool, runRc), ids: x.cand.slots.map((sl) => sl.ship.rosterId), simKeyed: simKeyed.has(x.cand), ...(i >= nBaseElites ? { rescued: true } : {}) })), stageRaceCut: raceCutDiag }; // (Wave 95: + the race-cut counts)
   }
 
   lap('stage2');
@@ -4582,13 +5114,23 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
         if (gs !== eliteGearSig && gs !== lastReassignSig) {
           lastReassignSig = gs;
           const next = cloneCandidate(curCand);
-          const nRe = EA.reassignCandidateByKind(next, pool, getUsedPoolIds(next), { ctx: seaCtxOfCand(next, mapDef, hqLevel, pool, gaugePhase, gaugeLeft) }); // (Wave 42: merged classes)
+          const nRe = EA.reassignCandidateByKind(next, pool, getUsedPoolIds(next), { ctx: seaCtxOfCand(next, mapDef, hqLevel, pool, gaugePhase, gaugeLeft, features) }); // (Wave 42: merged classes)
           if (nRe > 0 && tryMove(next, `同类装备重分配(${nRe}格)`)) improvedAny = true;
         }
       }
       // Wave 52 (geminireview §35-B): a whole AACI kit in one move (any ship type: battleship #4 / #6, generic #7 / #8, ship-specific
       // kits ...; aaciKitProposals) -- single-slot moves cannot cross the valley of a 2-3 piece kit. First move of the ship's
       // turn, only for the (<= 2) ships whose kit matters for the fleet and only on routes where anti-air matters.
+      // Wave 84: a kit move is tried completed first (settleReleased: the pieces it pushes off the ship go to the teammates that
+      // gain from them), then as it is. constraints.stage3KitSettle: false = the kit alone (pre-84).
+      const tryKitMove = (next, desc) => {
+        if (constraints.stage3KitSettle !== false) {
+          const st = settleReleased(curCand, next, pool, { ctx: seaCtxOfCand(next, mapDef, hqLevel, pool, gaugePhase, gaugeLeft, features) });
+          if (st && !candHasDuplicatePoolIds(st.cand)
+            && tryMove(st.cand, `${desc}+补位(${st.steps.map((x) => `${st.cand.slots[x.si].ship.name}格${x.k + 1}→${pool[x.pid].name}`).join(',')})`)) return true;
+        }
+        return tryMove(next, desc);
+      };
       function* aaciKitMovesForShip(si) {
         if (!aaciOnFor(curCand)) return;
         const multi = aaciMultiFor(curCand);
@@ -4600,7 +5142,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
           // (live 7-4: 吹雪改切DA took the 91式 the 伊勢改 kit wanted) -> that kit is skipped (tryMove would refuse it as well)
           if (candHasDuplicatePoolIds(next)) continue;
           const desc = `${curCand.slots[si].ship.name}对空CI#${p.kit.id}(${p.kit.changes.map((c) => `${c.pos === 'ex' ? '增设' : `格${c.pos + 1}`}→${nm(c.to)}`).join(',')})`;
-          const ok = tryMove(next, desc);
+          const ok = tryKitMove(next, desc);
           if (ok) improvedAny = true;
           // (diagnostics, constraints._trace: kit moves offered by the greedy pass; speculative replays may repeat entries)
           if (trace && !collectOpts) (trace.aaciKitMoves = trace.aaciKitMoves || []).push({ elite: eIdx, desc, accepted: ok });
@@ -4781,7 +5323,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
           for (let k = Math.max(0, startK); k < curCand.slots[si].equipIds.length; k++) {
             const triedK = new Set();
             const slotCats = seaCross
-              ? [{ tag: '水上机', pred: (e) => EA.SEAPLANE_TYPES.has(e.type2) && !isNightRecon(e), score: (e) => EA.seaplaneValue(s, k, e, seaCtxOfCand(curCand, mapDef, hqLevel, pool, gaugePhase, gaugeLeft)) }, ...cats.filter((c) => !['水侦', '水爆', '水战'].includes(c.tag))]
+              ? [{ tag: '水上机', pred: (e) => EA.SEAPLANE_TYPES.has(e.type2) && !isNightRecon(e), score: (e) => EA.seaplaneValue(s, k, e, seaCtxOfCand(curCand, mapDef, hqLevel, pool, gaugePhase, gaugeLeft, features)) }, ...cats.filter((c) => !['水侦', '水爆', '水战'].includes(c.tag))]
               : cats;
             for (const cat of slotCats) {
               const curPid = curCand.slots[si].equipIds[k];
@@ -4794,7 +5336,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
               // Wave 42 (§30.1 suggestion 2): a seaplane freed by the move moves on to the slot where it is worth most (exact
               // re-solve of the seaplane class, EA.reassignCandidateByKind), e.g. 伊勢 OS2U -> 瑞雲 hands the OS2U to 摩耶's recon slot
               let casc = 0;
-              if (curEq && EA.stage3MergeClass(curEq) === 'sea') casc = EA.reassignCandidateByKind(next, pool, getUsedPoolIds(next), { kinds: new Set(['sea']), ctx: seaCtxOfCand(next, mapDef, hqLevel, pool, gaugePhase, gaugeLeft), reserved: [bestPid] });
+              if (curEq && EA.stage3MergeClass(curEq) === 'sea') casc = EA.reassignCandidateByKind(next, pool, getUsedPoolIds(next), { kinds: new Set(['sea']), ctx: seaCtxOfCand(next, mapDef, hqLevel, pool, gaugePhase, gaugeLeft, features), reserved: [bestPid] });
               const ok = tryMove(next, `${s.name}格${k + 1}→${pool[bestPid].name}${casc > 0 ? '(+水上机顺延)' : ''}`);
               if (ok) improvedAny = true;
               yield;
@@ -4824,7 +5366,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
             if (!ok) continue;
             if (arrC.every((v, idx) => v === curCand.slots[si].equipIds[idx])) continue;
             slC.equipIds = arrC;
-            if (tryMove(next, `${s.name}切${cMode === 'TORP' ? '开幕雷鱼雷' : '适重炮夜战连击'}`)) improvedAny = true;
+            if (tryKitMove(next, `${s.name}切${cMode === 'TORP' ? '开幕雷鱼雷' : '适重炮夜战连击'}`)) improvedAny = true;
             yield;
           }
         } else if (s.stype === STYPE.SS || s.stype === STYPE.SSV) {
@@ -4832,7 +5374,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
           // two late torpedoes / amp tank first on installation maps), MC-judged like the CLT modes; SSV plane slots keep the
           // seaplane value of this candidate
           const nS = curCand.slots[si].equipIds.length;
-          const seaCtxS = s.stype === STYPE.SSV ? seaCtxOfCand(curCand, mapDef, hqLevel, pool, gaugePhase, gaugeLeft) : null;
+          const seaCtxS = s.stype === STYPE.SSV ? seaCtxOfCand(curCand, mapDef, hqLevel, pool, gaugePhase, gaugeLeft, features) : null;
           const MODE_ZH = { auto: '潜艇标准', torp: '全鱼雷', midget: '甲标开幕', ci2: '双后期雷CI', install: '内火艇' };
           const seenS = new Set([curCand.slots[si].equipIds.join(',')]); // (modes that build the same loadout are tried once)
           for (const mode of EA.SUB_MODES) {
@@ -4867,7 +5409,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
             if (seenS.has(arrS.join(','))) continue;
             seenS.add(arrS.join(','));
             next.slots[si].equipIds = arrS;
-            if (tryMove(next, `${s.name}切${MODE_ZH[mode]}${donorDesc}`)) improvedAny = true;
+            if (tryKitMove(next, `${s.name}切${MODE_ZH[mode]}${donorDesc}`)) improvedAny = true;
             yield;
           }
         } else if (s.stype === STYPE.DD || s.stype === STYPE.DE) {
@@ -4883,7 +5425,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
               const probe = cloneShipForSortie({ ...s, equips: nsl.equipIds.map((p) => (p != null ? pool[p] : null)), exEquip: candExItem(nsl, pool, features.exJoint) }, false);
               if (!canOASW(probe)) continue;
             }
-            if (tryMove(next, `${s.name}切${mode === 'DA_SONAR' ? '双炮单声呐' : mode}`)) improvedAny = true;
+            if (tryKitMove(next, `${s.name}切${mode === 'DA_SONAR' ? '双炮单声呐' : mode}`)) improvedAny = true;
             yield;
           }
         } else if (EA.AUX_FALLBACK_STYPES.has(s.stype)) {
@@ -5134,7 +5676,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
         const xswapPriority = (i, j, k, l, ea, eb) => {
           const A = curCand.slots[i].ship, Bs = curCand.slots[j].ship;
           if (ea.type2 !== eb.type2 && EA.SEAPLANE_TYPES.has(ea.type2)) {
-            const seaCtxC = seaCtxOfCand(curCand, mapDef, hqLevel, pool, gaugePhase, gaugeLeft);
+            const seaCtxC = seaCtxOfCand(curCand, mapDef, hqLevel, pool, gaugePhase, gaugeLeft, features);
             return EA.seaplaneValue(A, k, eb, seaCtxC) + EA.seaplaneValue(Bs, l, ea, seaCtxC) - EA.seaplaneValue(A, k, ea, seaCtxC) - EA.seaplaneValue(Bs, l, eb, seaCtxC);
           }
           const dFit = calcEquipFitScoreBonus(A, eb) + calcEquipFitScoreBonus(Bs, ea) - calcEquipFitScoreBonus(A, ea) - calcEquipFitScoreBonus(Bs, eb);
@@ -6559,7 +7101,21 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
     // (Wave 79: on a boss-sub, non-pure anti-sub map with the flipped pool order the branch keeps the main seed -- it is then the
     // other pool order's search, so the duel keeps the old order's plan when that one is significantly better)
     const mixedFlip = UNION.mixedPoolFlip && constraints.unionMixedFlip !== false && isASWBossMap && !features.isPureASWMap;
-    for (const br of UNION.branches) {
+    // Wave 84: the branch -- a second full search on another seed -- is no longer run by default. It was the cover for the
+    // search's own instability (the two searches ended 1~4pp apart and the duel kept the better one); with keyed combat streams,
+    // the air levels, the larger samples before the cuts and the neighbourhood polish the main search won every duel of the
+    // fixture's unstable maps, at half the sorties. That includes the flipped pool order of a boss-sub, non-pure anti-sub map
+    // (Wave 79; another configuration rather than another draw): with the polish on top a run there took 1.7~2x the sorties of
+    // the pre-84 default (live 7-4 8.0M vs 4.6M), past the time the user accepts, and without it the four live maps of that kind
+    // are level with or above the pre-84 default (7-4 +0.09, 5-5 +0.34, 7-1 -0.10, 7-2-1 +0.85pp) at its cost; with it 7-4 is
+    // +1.82. constraints.unionBranch: true = the second search on every map as before, 'mixed' = on those maps only.
+    // Wave 85: that +1.82 was not the other pool order's ships -- both searches fielded the same six ships in the same order
+    // with the same formations; the second one happened to reach a searchlight before an anti-air cut-in kit took the slots.
+    // The polish's night-auxiliary candidates (nightAuxMoves) give the single search more than the branch did, at +7% sorties
+    // instead of +100% (live, paired with the pre-84 default: 7-4 +2.73, 4-4 +2.09, 7-2-1 +1.04, 7-1 -0.02, 5-5 +0.34pp boss
+    // S), so the branch stays off on every map.
+    const branchOn = constraints.unionBranch === true || (constraints.unionBranch === 'mixed' && mixedFlip);
+    for (const br of (branchOn ? UNION.branches : [])) {
       if (hardDeadlineMs - nowMs() < 1.2 * mainMs + 5000) { branchesOut.push({ name: br.name, skipped: 'time' }); markTruncated('union_branch'); continue; }
       const brSeed = mixedFlip && UNION.mixedFlipSameSeed && constraints.unionMixedSameSeed !== false ? seed : (seed ^ br.seedXor) >>> 0;
       const tB0 = nowMs();
@@ -6588,22 +7144,22 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
     // (geminireview2 §54) --s-guard (bossA): a promotion is a step like Stage 3's -> the confirmation sample's boss S must be
     // non-inferior (sGuardBlocks); a blocked candidate is skipped for the next confirmed one (the race's rule)
     let unionGuardBlocked = 0;
-    const pickAccepted = (inc, conf, sd) => unionAccept(conf, UNION.zAccept, sGuardOn ? (x) => {
+    const pickAccepted = (inc, conf, sd, anyPassing = false) => unionAccept(conf, UNION.zAccept, sGuardOn ? (x) => {
       const b = sGuardBlocks(evaluate(inc, UNION.confirmTrials, sd, true), evaluate(x.cand, UNION.confirmTrials, sd, true), objective, constraints);
       if (b) { sGuardStats.blocked++; unionGuardBlocked++; }
       return b;
-    } : null);
+    } : null, anyPassing);
     const duel = (inc, list, sdS, sdC, screenTrials, keep) => {
       prefetch([inc, ...list.map((x) => x.cand)].map((cand) => ({ cand, trials: screenTrials, seed: sdS, collect: true })));
       const base = metricOf(inc, screenTrials, sdS);
-      const scr = list.map((x) => ({ ...x, z: pairedCompare(base, metricOf(x.cand, screenTrials, sdS), true).z }))
-        .filter((x) => x.z > 0).sort((a, b) => b.z - a.z).slice(0, keep);
-      if (!scr.length) return { screened: list.length, confirmed: [] };
+      const screen = list.map((x) => { const c = pairedCompare(base, metricOf(x.cand, screenTrials, sdS), true); return { ...x, z: c.z, d: c.meanDiff }; });
+      const scr = screen.filter((x) => x.z > 0).sort((a, b) => b.z - a.z).slice(0, keep);
+      if (!scr.length) return { screened: list.length, confirmed: [], screen };
       prefetch([inc, ...scr.map((x) => x.cand)].map((cand) => ({ cand, trials: UNION.confirmTrials, seed: sdC, collect: true })));
       const baseC = metricOf(inc, UNION.confirmTrials, sdC);
       const conf = scr.map((x) => { const c = pairedCompare(baseC, metricOf(x.cand, UNION.confirmTrials, sdC), true); return { ...x, zC: c.z, d: c.meanDiff }; })
         .sort((a, b) => b.d - a.d);
-      return { screened: list.length, confirmed: conf };
+      return { screened: list.length, confirmed: conf, screen };
     };
     let winner = top[0]._cand;
     let winnerSrc = 'default';
@@ -6612,9 +7168,37 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
       confirmed: dz.confirmed.map((x) => ({ src: x.src, label: x.cand.label, z: Number(x.zC.toFixed(2)), d: Number((100 * x.d).toFixed(2)) })) };
     const best = pickAccepted(winner, dz.confirmed, seedC);
     if (best) { winner = best.cand; winnerSrc = best.src; duelOut.promoted = { src: best.src, z: Number(best.zC.toFixed(2)), d: Number((100 * best.d).toFixed(2)) }; }
+    const duelWinner = best ? best.cand : null; // (Wave 87: the plan the duel promoted, before its polish)
     // final hull polish of the winner (same-bucket hulls at every position; fresh re-equip and transplanted items)
     const polishOut = [];
-    { // (Wave 81, geminireview2 §72: a fixed roster runs the polish too, without hull swaps -- §52 / §59 keep the roster; the
+    // (Wave 84: runPolish polishes `winner` in place -- log: its pass records, salt: 0 for the winner, another value for a second plan)
+    let polishSpent = 0; // (sorties the polish asked for: candidates x trials of every round -- a count, not the clock)
+    const polishCap = UNION.polishBudget * RACE.sortieBudget;
+    // (a neighbourhood move keeps the run's constraints: task rules, must-include / fixed ships, locked order, map limits)
+    const unionLegal = (c, ref) => {
+      const sh = c.slots.map((sl) => sl.ship);
+      return (!compiled || FC.fleetSatisfies(sh, compiled).ok) && holdsLocked(sh) && holdsFixed(sh)
+        && (!lockOrder || sh.map((x) => x.rosterId).join(',') === ref.slots.map((sl) => sl.ship.rosterId).join(','))
+        && (!fleetLimitPred || fleetLimitPred(sh)) && (!rulesGate || rulesGate(c));
+    };
+    // Wave 85 / 86: a candidate built outside Stage 3's operators (night auxiliaries, a ship's loadout decided again) passes the
+    // checks a Stage 3 move passes before it is tried -- legal slots, no item twice, the equipment rules, the run's constraints
+    // (extraGate, from base); extraKey: a loadout another candidate has in another slot order of a ship without plane slots is
+    // the same candidate.
+    const extraKey = (c) => {
+      const n = cloneCandidate(c);
+      const sg = (q) => (q == null ? '' : `${pool[q].id}.${pool[q].lv || 0}.${pool[q].alv || 0}`);
+      for (const sl of n.slots) if (!(sl.ship.slotPlanes || []).some((x) => x > 0)) sl.equipIds.sort((a, b) => (sg(a) < sg(b) ? -1 : sg(a) > sg(b) ? 1 : 0));
+      return raceKey(n);
+    };
+    const extraGate = (c, base) => {
+      refreshArLoadout(c, pool, mapDef, hqLevel, features, gaugePhase, gaugeLeft);
+      if (!legalizeCandidateSlots(c, pool) || candHasDuplicatePoolIds(c)) return false;
+      if (tpCtx) injectTpGear(c, pool, candTpStatic(base, pool), tpCtxFor(c));
+      if (rulesGate && !rulesGate(c)) return false;
+      return candValid(c) && unionLegal(c, base);
+    };
+    const runPolish = (polishLog, polishSalt, polishStop = null, onAccept = null) => { // (Wave 81, geminireview2 §72: a fixed roster runs the polish too, without hull swaps -- §52 / §59 keep the roster; the
       // equipment moves -- released / idle items, carrier re-solve -- were skipped with the swaps)
       // Wave 78 (geminireview2 §53): the items the last accepted polish step released (held by the old winner, by no ship now).
       // A Stage 3 swap is followed by its equipment moves, the final polish had none: 2-4 曙改 -> 胧 left the SG radar in the
@@ -6628,7 +7212,64 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
       // false = none).
       let released = [];
       const idleOn = constraints.unionIdleItems !== false;
+      let nbStat = 0;
+      let nbAux = 0, nbRedo = 0; // (Wave 85 / 86: night-auxiliary / ship-redo candidates of the pass)
+      // Wave 91: the candidates that depend on the seaplane value are made twice where the two values can differ (a boss fleet
+      // with submarines): first as before, then with the boss-battle charge (features.legacySubLoss off for that call only);
+      // the makers' own keys drop what both give.
+      // Wave 94: for that call the objective is not named either (features.subObjective of an objective not ranked by boss S),
+      // so the second view is the charged value under every objective.
+      const dualSub = !subLossOld && !!features.bossHasSubs;
+      const withBossCharge = (fn) => {
+        const so = features.subObjective;
+        features.legacySubLoss = false;
+        features._noAswGuard = true; // (Wave 95, §83)
+        if (so !== undefined) features.subObjective = null;
+        try { return fn(); } finally { features.legacySubLoss = true; delete features._noAswGuard; if (so !== undefined) features.subObjective = so; }
+      };
+      const subViews = (fn) => {
+        fn(false);
+        if (dualSub) withBossCharge(() => fn(true));
+      };
+      // what a polish candidate changes: slot / formation keys (moveDiff), or -- the same ships and loadouts in another order -- the
+      // positions whose ship changes ('o<i>'); null = anything else (not combinable)
+      const unionMoveKeys = (base, c) => {
+        const ks = moveDiff(base, c);
+        if (ks) return [...ks, ...c.slots.map((sl, i) => (sl.ship.rosterId !== base.slots[i].ship.rosterId ? `o${i}` : null)).filter(Boolean)];
+        const bIds = base.slots.map((sl) => sl.ship.rosterId), nIds = c.slots.map((sl) => sl.ship.rosterId);
+        if (bIds.length !== nIds.length || bIds.slice().sort((x, y) => x - y).join(',') !== nIds.slice().sort((x, y) => x - y).join(',')) return null;
+        for (const sl of c.slots) {
+          const o = base.slots.find((x) => x.ship.rosterId === sl.ship.rosterId);
+          if (o.equipIds.join(',') !== sl.equipIds.join(',') || (o.exEquipPoolId ?? null) !== (sl.exEquipPoolId ?? null)) return null;
+        }
+        if (c.defaultFormation !== base.defaultFormation || JSON.stringify(c.nodeFormations || {}) !== JSON.stringify(base.nodeFormations || {})) return null;
+        if ((base.lbas ? base.lbas.sig : '') !== (c.lbas ? c.lbas.sig : '')) return null;
+        return bIds.map((id, i) => (id !== nIds[i] ? `o${i}` : null)).filter(Boolean);
+      };
+      // slot / formation parts first (by slot index of the base order), then the position changes (each ship keeps its loadout)
+      const unionCombine = (base, parts) => {
+        let comb = cloneCandidate(base);
+        for (const p of parts) {
+          const sk = p.keys.filter((k) => k[0] !== 'o');
+          if (!sk.length) continue;
+          comb = applyMove(comb, p.cand, sk);
+          if (!comb) return null;
+        }
+        const ord = parts.filter((p) => p.keys.every((k) => k[0] === 'o'));
+        if (ord.length) {
+          const bySlot = new Map(comb.slots.map((sl) => [sl.ship.rosterId, sl]));
+          const ids = comb.slots.map((sl) => sl.ship.rosterId);
+          for (const p of ord) for (const k of p.keys) { const i = Number(k.slice(1)); ids[i] = p.cand.slots[i].ship.rosterId; }
+          if (new Set(ids).size !== ids.length || ids.some((id) => !bySlot.has(id))) return null;
+          comb.slots = ids.map((id) => bySlot.get(id));
+        }
+        return comb;
+      };
       for (let pass = 0; pass < UNION.polish.maxPasses + (released.length ? UNION.polish.releasedPasses : 0); pass++) {
+        if (polishSpent >= polishCap) { polishLog.push({ pass, stopped: 'budget' }); break; }
+        // (time: a pass -- some 0.45M sorties -- is not started when it cannot finish before the run's deadline; with no time
+        // passed since the start nothing is cut, as everywhere)
+        if (nowMs() > tStart && nowMs() + 450000 * estMsPerSortie() * 1.10 > hardDeadlineMs) { markTruncated('union_polish'); polishLog.push({ pass, stopped: 'time' }); break; }
         const vars = [];
         const hullPass = pass < UNION.polish.maxPasses;
         const keysIn = new Set(winner.slots.map((sl) => shipIdentityKey(sl.ship)));
@@ -6642,9 +7283,16 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
             fresh.slots[j].ship = h;
             equipSingleShipFromPool(fresh, j, pool, mapDef, hqLevel, features, gaugePhase, equipRules, gaugeLeft);
             const tps = transplantSwap(winner, j, h, pool, fresh);
-            for (const c of tps ? [tps, fresh] : [fresh]) {
+            let fresh2 = null; // (Wave 91: the same swap equipped with the boss-battle charge, when that is another loadout)
+            if (dualSub) {
+              fresh2 = cloneCandidate(winner);
+              fresh2.slots[j].ship = h;
+              withBossCharge(() => equipSingleShipFromPool(fresh2, j, pool, mapDef, hqLevel, features, gaugePhase, equipRules, gaugeLeft));
+              if (raceKey(fresh2) === raceKey(fresh)) fresh2 = null;
+            }
+            for (const c of [...(tps ? [tps] : []), fresh, ...(fresh2 ? [fresh2] : [])]) {
               if (tpCtx) injectTpGear(c, pool, candTpStatic(winner, pool), tpCtxFor(c));
-              c.moves = [...(winner.moves || []), `终选换船:${sl.ship.name}→${h.name}${c === tps ? '(沿用装备)' : ''}`];
+              c.moves = [...(winner.moves || []), `终选换船:${sl.ship.name}→${h.name}${c === tps ? '(沿用装备)' : c === fresh2 ? '(Boss混编估值)' : ''}`];
               if (rulesGate && !rulesGate(c)) continue;
               vars.push({ cand: c, src: 'polish' });
             }
@@ -6663,35 +7311,330 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
           vars.push({ cand: c, src: 'polish' });
         };
         for (const mv of releasedItemMoves(winner, released, pool, { exJoint: features.exJoint })) addMv(mv);
-        if (hullPass && idleOn) for (const mv of idleUpgradeMoves(winner, pool, { perSlot: UNION.polish.idlePerSlot, exJoint: features.exJoint, ctx: seaCtxOfCand(winner, mapDef, hqLevel, pool, gaugePhase, gaugeLeft) })) addMv(mv);
+        if (hullPass && idleOn) subViews(() => { for (const mv of idleUpgradeMoves(winner, pool, { perSlot: UNION.polish.idlePerSlot, exJoint: features.exJoint, ctx: seaCtxOfCand(winner, mapDef, hqLevel, pool, gaugePhase, gaugeLeft, features),
+          any: constraints.unionNeighbourhood !== false && constraints.unionIdleAny !== false })) addMv(mv); });
         // Wave 80 (geminireview2 §63-§66): the winner's whole-fleet carrier plane re-solves (its air power, the route's parity / AS lines)
         if (hullPass && constraints.unionCvAir !== false) cvAirFor(winner).forEach((v, i) => addMv({ ...v, si: 'cvair', k: i, pid: v.T }));
+        // Wave 84: every transposition of two plane slots of different carriers (different items, each allowed in the other's
+        // slot). Stage 3 swaps two slots of one ship and two items of one type across ships; which carrier holds a fighter and
+        // which an attack plane in which slot size was only moved by the fighter-count variants and the re-solve's proxy, so two
+        // runs kept different allocations 1~2pp apart (fixture 7-2-2: 翔鶴改's 24-plane fighter slot <-> 龍驤改's 5-plane 彗星,
+        // +1.6pp; all twelve re-solve variants there are -10pp or worse). constraints.unionPlaneSwap: false = none.
+        if (hullPass && constraints.unionPlaneSwap !== false && constraints.unionNeighbourhood !== false) {
+          const ps = [];
+          winner.slots.forEach((sl, si) => {
+            if (!isCarrier(sl.ship)) return;
+            sl.equipIds.forEach((pid, k) => { if (pid != null && ((sl.ship.slotPlanes || [])[k] || 0) > 0) ps.push({ si, k, pid }); });
+          });
+          for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) {
+            const x = ps[i], y = ps[j];
+            if (x.si === y.si || sameItem(pool[x.pid], pool[y.pid])) continue;
+            const sx = winner.slots[x.si].ship, sy = winner.slots[y.si].ship;
+            if (!canEquipInSlot(sx, pool[y.pid], x.k) || !canEquipInSlot(sy, pool[x.pid], y.k)) continue;
+            const c = cloneCandidate(winner);
+            c.slots[x.si].equipIds[x.k] = y.pid;
+            c.slots[y.si].equipIds[y.k] = x.pid;
+            addMv({ cand: c, desc: `舰载机互换:${sx.name}格${x.k + 1}⇄${sy.name}格${y.k + 1}(${pool[x.pid].name}↔${pool[y.pid].name})`, si: `ps${x.si}.${x.k}`, k: `${y.si}.${y.k}`, pid: 0 });
+          }
+        }
+        // Wave 84: every single move Stage 3 can make from the winner (its operators in collect mode, as a race pass gathers its
+        // neighbourhood): equipment, slot swaps, formations, flagship / order, night gear, ship swaps ... A real +1pp step needs
+        // some 4000~8000 paired trials to show (paired sd 0.3~0.55); Stage 3 screens on 400 and confirms on 1200, so each run finds
+        // a random part of the +0.5~1.5pp steps its plan has left and two runs end 1~4pp apart on the same roster (fixture 4-3: the
+        // plan of another search path had three such steps -- F 梯形 +1.2, a rocket launcher +1.2, a slot swap +0.5 -- each offered
+        // here too). The polish's large samples take them: wider, deeper halving rounds (nbRounds), every confirmed step that does
+        // not touch what another one changed is combined (as a race pass does) and the combination kept when it is no worse than
+        // the best single one. constraints.unionNeighbourhood: false = the pre-84 polish.
+        const nbOn = hullPass && constraints.unionNeighbourhood !== false;
+        if (nbOn) {
+          const pIdxN = elites.length;
+          elites.push({ cand: cloneCandidate(winner), res: null, score: 0 });
+          deadlineLatch.push(new Map());
+          let raw = [];
+          try {
+            const nbEval = evaluate(winner, RACE.nA, (seed ^ 0x51ed270b ^ polishSalt ^ Math.imul(pass + 1, 0x9e3779b1)) >>> 0, true);
+            subViews(() => { // (Wave 91: the second view's moves follow the first's; raceKey below drops the ones both give)
+              const req = { cand: winner, eval: nbEval, cap: UNION.polish.nbCap, moves: [] };
+              runElite(pIdxN, req);
+              raw = raw.concat(req.moves);
+            });
+          } finally {
+            elites.pop();
+            deadlineLatch.pop();
+          }
+          const seenK = new Set([raceKey(winner), ...vars.map((v) => raceKey(v.cand))]);
+          let nNb = 0;
+          for (const m of raw) {
+            const k = raceKey(m.cand);
+            if (seenK.has(k) || !candValid(m.cand) || !unionLegal(m.cand, winner)) continue;
+            seenK.add(k);
+            m.cand.moves = [...(winner.moves || []), m.desc];
+            vars.push({ cand: m.cand, src: 'polish', nb: true });
+            nNb++;
+          }
+          nbStat = nNb;
+          // Wave 85: the night-battle auxiliaries on every ship and slot (nightAuxMoves; Stage 3 tries one ship of a short type
+          // list per kind), judged like every other candidate: the halving rounds, then the confirmation sample against the
+          // winner. Each passes the checks a Stage 3 move passes before it is tried (legal slots, no item twice, the equipment
+          // rules, the run's constraints); a loadout another candidate already has in another slot order of a ship without
+          // plane slots is not tried twice. constraints.unionNightAux: false = none.
+          // Wave 86: a ship's loadout decided again (shipRedoMoves: battleships, cruisers, seaplane tenders -- the hulls Stage 3
+          // has no whole-ship move for, so a kit once taken stays), after the night auxiliaries, under the same checks.
+          // constraints.unionShipRedo: false = none.
+          nbAux = 0;
+          nbRedo = 0;
+          const auxOn = constraints.unionNightAux !== false, redoOn = constraints.unionShipRedo !== false;
+          if (auxOn || redoOn) {
+            const seenL = new Set([extraKey(winner), ...vars.map((v) => extraKey(v.cand))]);
+            const addExtra = (mv) => {
+              const c = mv.cand;
+              if (!extraGate(c, winner)) return false;
+              const k = extraKey(c);
+              if (seenL.has(k)) return false;
+              seenL.add(k);
+              c.moves = [...(winner.moves || []), mv.desc];
+              vars.push({ cand: c, src: 'polish', nb: true });
+              return true;
+            };
+            if (auxOn) for (const mv of nightAuxMoves(winner, pool)) if (addExtra(mv)) nbAux++;
+            if (redoOn) subViews(() => { for (const mv of shipRedoMoves(winner, pool, { mapDef, hqLevel, features, gaugePhase, gaugeLeft, aux: auxOn, fill: constraints.unionRedoFill !== false })) if (addExtra(mv)) nbRedo++; });
+          }
+        }
         if (!vars.length) break;
         // successive halving on fresh samples (pass-specific seeds), then the confirmation sample
         let alive = vars;
-        const pSeed = (seed ^ 0x7f4a7c15 ^ Math.imul(pass + 1, 0x9e3779b1)) >>> 0;
-        UNION.polish.rounds.forEach(({ trials, keep }, r) => {
+        const pSeed = (seed ^ 0x7f4a7c15 ^ polishSalt ^ Math.imul(pass + 1, 0x9e3779b1)) >>> 0;
+        let lastScored = [];
+        // (diagnostics, constraints._trace.unionPolish = []: the pass's candidates and the survivors of every halving round)
+        const lastMove = (c) => c.moves[c.moves.length - 1];
+        const trP = trace && Array.isArray(trace.unionPolish) ? { pass, vars: vars.map((v) => lastMove(v.cand)), rounds: [] } : null;
+        if (trP) trace.unionPolish.push(trP);
+        const rounds = nbOn ? UNION.polish.nbRounds : UNION.polish.rounds;
+        rounds.forEach(({ trials, keep }, r) => {
           const sd = (pSeed + r * 104729) >>> 0;
           prefetch([winner, ...alive.map((x) => x.cand)].map((cand) => ({ cand, trials, seed: sd, collect: true })));
+          polishSpent += (alive.length + 1) * trials;
           const base = metricOf(winner, trials, sd);
-          alive = alive.map((x) => ({ ...x, z: pairedCompare(base, metricOf(x.cand, trials, sd), true).z }))
-            .filter((x) => x.z > 0).sort((a, b) => b.z - a.z).slice(0, keep);
+          // (Wave 84: before the last round a candidate is dropped only when it looks worse by more than one standard error --
+          // z > -zKeep, the best `keep` go on: a real +1pp step of a 6% boss S plan has z <= 0 on 600 trials one time in eight;
+          // fixture 6-2 lost its second fighter slot, +1.1pp S / +4.5pp reach, that way. The last round and the pre-84 polish: z > 0)
+          const zMin = nbOn && r < rounds.length - 1 ? -UNION.polish.zKeep : 0;
+          lastScored = alive.map((x) => ({ ...x, z: pairedCompare(base, metricOf(x.cand, trials, sd), true).z }))
+            .filter((x) => x.z > zMin).sort((a, b) => b.z - a.z);
+          alive = lastScored.slice(0, keep);
+          if (trP) trP.rounds.push({ trials, positive: lastScored.length, kept: alive.map((x) => ({ m: lastMove(x.cand), z: Number(x.z.toFixed(2)) })) });
         });
-        if (!alive.length) { polishOut.push({ pass, variants: vars.length, accepted: null }); break; }
+        // Wave 84: the joint step. A real +0.7pp step shows z ~1.9 on the 30000-trial confirmation and fails z >= 2.5 alone, and a
+        // plan usually has several such steps left; together they pass easily. So the steps of the last halving round with
+        // z >= zMerge that do not touch each other's slots / formations / positions are combined into one candidate, which is
+        // confirmed as a whole on the fresh sample like any single step (its parts were chosen on the halving samples only).
+        let joint = null;
+        if (nbOn && constraints.unionJoint !== false) {
+          const parts = [];
+          const taken = new Set();
+          for (const x of lastScored) {
+            if (x.z < UNION.polish.zMerge) break;
+            const ks = unionMoveKeys(winner, x.cand);
+            if (!ks || !ks.length || ks.some((k) => taken.has(k)) || conflicts(taken, ks.filter((k) => k[0] !== 'o'))) continue;
+            const part = { cand: x.cand, keys: ks, desc: x.cand.moves[x.cand.moves.length - 1] };
+            const tryC = unionCombine(winner, [...parts, part]); // (two parts taking the same idle item, a broken rule ...: skipped)
+            if (!tryC || !candValid(tryC) || !unionLegal(tryC, winner)) continue;
+            ks.forEach((k) => taken.add(k));
+            parts.push(part);
+          }
+          if (parts.length >= 2) {
+            const c = unionCombine(winner, parts);
+            if (c && candValid(c) && unionLegal(c, winner) && !alive.some((a) => raceKey(a.cand) === raceKey(c))) {
+              c.moves = [...(winner.moves || []), ...parts.map((x) => x.desc)];
+              joint = { cand: c, src: 'polish', nb: true, parts: parts.length };
+            }
+          }
+        }
+        if (!alive.length) { polishLog.push({ pass, variants: vars.length, ...(nbOn ? { neighbours: nbStat, ...(nbAux ? { aux: nbAux } : {}), ...(nbRedo ? { redo: nbRedo } : {}) } : {}), accepted: null }); break; }
         const sdC = (pSeed ^ 0x3c6ef372) >>> 0;
-        prefetch([winner, ...alive.map((x) => x.cand)].map((cand) => ({ cand, trials: UNION.confirmTrials, seed: sdC, collect: true })));
+        prefetch([winner, ...alive.map((x) => x.cand), ...(joint ? [joint.cand] : [])].map((cand) => ({ cand, trials: UNION.confirmTrials, seed: sdC, collect: true })));
+        polishSpent += (alive.length + 1 + (joint ? 1 : 0)) * UNION.confirmTrials;
         const baseC = metricOf(winner, UNION.confirmTrials, sdC);
         const conf = alive.map((x) => { const c = pairedCompare(baseC, metricOf(x.cand, UNION.confirmTrials, sdC), true); return { ...x, zC: c.z, d: c.meanDiff }; })
           .sort((a, b) => b.d - a.d);
-        const b = pickAccepted(winner, conf, sdC);
-        if (!b) { polishOut.push({ pass, variants: vars.length, accepted: null, best: { move: conf[0].cand.moves[conf[0].cand.moves.length - 1], z: Number(conf[0].zC.toFixed(2)) } }); break; }
-        polishOut.push({ pass, variants: vars.length, accepted: { move: b.cand.moves[b.cand.moves.length - 1], z: Number(b.zC.toFixed(2)), d: Number((100 * b.d).toFixed(2)) } });
+        let b = pickAccepted(winner, conf, sdC, nbOn && constraints.unionAcceptPassing !== false);
+        let jointAcc = 0;
+        if (joint) {
+          const cj = pairedCompare(baseC, metricOf(joint.cand, UNION.confirmTrials, sdC), true);
+          const blocked = sGuardOn && sGuardBlocks(evaluate(winner, UNION.confirmTrials, sdC, true), evaluate(joint.cand, UNION.confirmTrials, sdC, true), objective, constraints);
+          const jointOk = cj.meanDiff > 0 && cj.z >= UNION.zAccept && (!b || cj.meanDiff >= b.d);
+          if (jointOk && blocked) { sGuardStats.blocked++; unionGuardBlocked++; } // (Wave 95, geminireview2 §80: counted like a single step)
+          if (jointOk && !blocked) { b = { ...joint, zC: cj.z, d: cj.meanDiff }; jointAcc = joint.parts; }
+        }
+        // (Wave 84) the other confirmed steps that change other parts of the plan join the accepted one
+        let combined = 0;
+        if (b && nbOn && !jointAcc) {
+          const keys0 = moveDiff(winner, b.cand);
+          if (keys0 && keys0.length) {
+            const taken = new Set(keys0);
+            let comb = b.cand;
+            const descs = [b.cand.moves[b.cand.moves.length - 1]];
+            for (const o of conf) {
+              if (o === b || !(o.d > 0 && o.zC >= UNION.zAccept)) continue;
+              if (sGuardOn && sGuardBlocks(evaluate(winner, UNION.confirmTrials, sdC, true), evaluate(o.cand, UNION.confirmTrials, sdC, true), objective, constraints)) continue;
+              const ks = moveDiff(winner, o.cand);
+              if (!ks || !ks.length || conflicts(taken, ks)) continue;
+              const nx = applyMove(comb, o.cand, ks);
+              if (!nx || !candValid(nx) || !unionLegal(nx, winner)) continue;
+              comb = nx;
+              ks.forEach((k) => taken.add(k));
+              descs.push(o.cand.moves[o.cand.moves.length - 1]);
+            }
+            if (descs.length > 1) {
+              comb.moves = [...(winner.moves || []), ...descs];
+              polishSpent += UNION.confirmTrials; // (Wave 95, §80: the combination's own confirmation sample was not counted)
+              const cc = pairedCompare(baseC, metricOf(comb, UNION.confirmTrials, sdC), true);
+              // Wave 95 (geminireview2 §80): the combination passes the S guard itself -- each step did on its own, two steps of
+              // -1.1pp boss S each are -2.2pp together (--s-guard: at most 2pp); blocked = the best single step stays
+              const combOk = cc.meanDiff >= b.d - 1e-12 && cc.z >= UNION.zAccept;
+              const blockedComb = combOk && sGuardOn && sGuardBlocks(evaluate(winner, UNION.confirmTrials, sdC, true), evaluate(comb, UNION.confirmTrials, sdC, true), objective, constraints);
+              if (blockedComb) { sGuardStats.blocked++; unionGuardBlocked++; }
+              if (combOk && !blockedComb) { b = { ...b, cand: comb, zC: cc.z, d: cc.meanDiff }; combined = descs.length; }
+            }
+          }
+        }
+        // (Wave 84) bossS: with no step raising boss S, the step that keeps it (one-sided 95% lower bound of the paired S difference
+        // >= -secMargin on the confirmation sample) and raises the boss A win rate with z >= zAccept -- the order every ranking
+        // uses (S, then A). live 7-2-2: an AACI kit on 日向改 is S -0.07pp, reach +5.35pp, and the firepower steps found after it
+        // add up to +3.9pp S. constraints.unionSecondary: false = off.
+        let secKind = null;
+        if (!b && nbOn && objective === 'bossS' && constraints.unionSecondary !== false) {
+          const wA = evaluate(winner, UNION.confirmTrials, sdC, true).trialMetrics.bossA;
+          let bestSec = null;
+          for (const o of conf) {
+            const cS = pairedCompare(baseC, metricOf(o.cand, UNION.confirmTrials, sdC), true);
+            if (cS.meanDiff - COST_TIE_NI_Z95 * cS.se < -UNION.polish.secMargin) continue;
+            const cA = pairedCompare(wA, evaluate(o.cand, UNION.confirmTrials, sdC, true).trialMetrics.bossA, true);
+            if (cA.meanDiff > 0 && cA.z >= UNION.zAccept && (!bestSec || cA.meanDiff > bestSec.dA)) bestSec = { ...o, dA: cA.meanDiff, zA: cA.z };
+          }
+          if (bestSec) { b = bestSec; secKind = 'bossA'; }
+        }
+        if (!b) { polishLog.push({ pass, variants: vars.length, ...(nbOn ? { neighbours: nbStat, ...(nbAux ? { aux: nbAux } : {}), ...(nbRedo ? { redo: nbRedo } : {}) } : {}), accepted: null, best: { move: conf[0].cand.moves[conf[0].cand.moves.length - 1], z: Number(conf[0].zC.toFixed(2)) } }); break; }
+        polishLog.push({ pass, variants: vars.length, ...(nbOn ? { neighbours: nbStat, ...(nbAux ? { aux: nbAux } : {}), ...(nbRedo ? { redo: nbRedo } : {}) } : {}), accepted: { move: b.cand.moves.slice((winner.moves || []).length).join(' + '), z: Number(b.zC.toFixed(2)), d: Number((100 * b.d).toFixed(2)), ...(combined ? { combined } : {}), ...(jointAcc ? { joint: jointAcc } : {}), ...(secKind ? { kind: secKind, dA: Number((100 * b.dA).toFixed(2)), zA: Number(b.zA.toFixed(2)) } : {}) } });
         if (constraints.unionReleasedItems !== false) {
           const usedB = getUsedPoolIds(b.cand);
           released = [...new Set([...released, ...usedW])].filter((p) => !usedB.has(p)); // (still idle + newly released)
         }
         winner = b.cand;
+        if (onAccept) onAccept(winner);
         winnerSrc = winnerSrc === 'default' ? 'polish' : `${winnerSrc}+polish`;
+        if (polishStop && polishStop(winner, sdC)) break; // (the second plan: no further pass once it is out of reach)
+      }
+    };
+    const polishRosters = new Set([rosterKey(winner.slots.map((sl) => sl.ship))]); // (Wave 95, §81: where the winner's polish starts ...)
+    runPolish(polishOut, 0, null, (c) => polishRosters.add(rosterKey(c.slots.map((sl) => sl.ship)))); // (... and every roster it accepts)
+    // Wave 84: the runner-up roster gets the same polish. The polish is the search's sharpest tool (the whole neighbourhood on large
+    // samples, joint steps, the S-kept / A-raised step) and only the winner had it, so a roster a step or two short of its best
+    // lost to one that was merely further along: live 7-2-2, one seed ended on 3 CA + BC + 2 CV (S 75.6), the other on CA + 3 CV +
+    // 2 BBV (S 76.9) -- which the first run held as its #3 at S 73.4, an anti-air cut-in kit away (+3.1pp). The duel's screen
+    // (4000 paired trials) names the best challenger of another roster within second.margin of the winner; it is polished like the
+    // winner and replaces it only through the confirmation gate (30000 paired trials, z >= zAccept; --s-guard as everywhere).
+    // Its cost is kept to what can still matter: the 4000-trial screen is off by a point either way, so the gap is measured
+    // again on the confirmation sample before the polish starts (further than second.margin behind: no polish), and after every
+    // accepted pass on that pass's confirmation sample -- more than second.reach behind the winner ends it (a pass gains
+    // 0.4~1pp; most challengers stop after one). constraints.unionSecondPolish: false = the winner only.
+    let polishUsed = polishOut;
+    let secondOut = null;
+    let displaced = null; // (the polished winner a polished runner-up replaced: listed right behind it)
+    if (constraints.unionSecondPolish !== false && constraints.unionNeighbourhood !== false) {
+      const rk = (c) => rosterKey(c.slots.map((sl) => sl.ship));
+      const w1 = winner, w1Src = winnerSrc, rk1 = rk(winner);
+      // Wave 95 (geminireview2 §81): not the roster the winner's polish started from, nor one it passed through. Only the
+      // polished roster was left out: after an accepted hull swap the plan the polish started from (the duel's winner, or
+      // another loadout of the incumbent's roster) came back as the "runner-up roster" and its polish was run a second time
+      // in place of a really different roster's. constraints.unionSecondSkipPath: false = the polished roster alone.
+      const skipRk = constraints.unionSecondSkipPath !== false ? new Set([...polishRosters, rk1]) : new Set([rk1]);
+      // (Wave 87: + the duel's incumbent when the duel promoted a plan of another roster -- secondRosterPool;
+      // constraints.unionSecondIncumbent: false = the challengers only)
+      const pool2 = constraints.unionSecondIncumbent !== false ? secondRosterPool(dz.screen, top[0]._cand, duelWinner, rk) : (dz.screen || []);
+      const ch0 = secondRosterPick(pool2, skipRk, rk, UNION.second.margin);
+      if (ch0) {
+        let ch = ch0;
+        const sd2 = (seedC ^ UNION.second.salt) >>> 0;
+        const gapOf = (cand, sd) => {
+          prefetch([w1, cand].map((c) => ({ cand: c, trials: UNION.confirmTrials, seed: sd, collect: true })));
+          return pairedCompare(metricOf(w1, UNION.confirmTrials, sd), metricOf(cand, UNION.confirmTrials, sd), true);
+        };
+        let g0 = gapOf(ch.cand, sd2);
+        secondOut = { src: ch.src, label: ch.cand.label, screenD: Number((100 * ch.d).toFixed(2)), gap: Number((100 * g0.meanDiff).toFixed(2)), polish: [], promoted: false };
+        // Wave 86 (opt-in, constraints.unionSecondAux: true): a runner-up stopped at the margin is measured again with its night
+        // auxiliary placed. Stage 3 tries a night auxiliary on one ship of a short type list (Wave 85), so a plan that never
+        // reached the polish may lack the one worth 1~2.5pp to it, while the winner has had it since its first pass: the margin
+        // then compares a polished plan with one that is a searchlight short (the 17 runs of the Wave 85 benchmark: six runner-up
+        // rosters were 0.2~2.7pp behind on the duel's screen and 3.5~6.3pp behind the polished winner -- never polished). When
+        // the gap is past second.margin by at most second.auxSpan, the runner-up's night-auxiliary candidates (nightAuxMoves, the
+        // polish's checks) go through two halving rounds against it (auxRounds: z > -zKeep, then z >= zMerge); the survivor's gap
+        // is measured on the same confirmation sample -- independent of the rounds that picked it -- and it stands for the roster
+        // when it is closer. The margin, the polish and the final gate are as before; a run whose runner-up passes the margin as
+        // it is, or has none, is not touched, the winner never is.
+        // Off by default: on the ten runs of the Wave 86 benchmark it came up five times and let three runner-up rosters into
+        // the polish (live 7-2-1, 5-6-1 at both seeds) -- polished, none came out ahead of the winner (-0.87pp, -0.24pp, stopped
+        // more than second.reach behind), at 1.11~1.38x the sorties of those runs. No roster had been turned away wrongly there.
+        if (g0.meanDiff < -UNION.second.margin && g0.meanDiff >= -(UNION.second.margin + UNION.second.auxSpan)
+          && constraints.unionSecondAux === true && constraints.unionNightAux !== false && polishSpent < polishCap) {
+          const rounds = UNION.second.auxRounds;
+          const seenL = new Set([extraKey(ch.cand)]);
+          let alive = [];
+          for (const mv of nightAuxMoves(ch.cand, pool)) {
+            const c = mv.cand;
+            if (!extraGate(c, ch.cand)) continue;
+            const k = extraKey(c);
+            if (seenL.has(k)) continue;
+            seenL.add(k);
+            c.moves = [...(ch.cand.moves || []), mv.desc];
+            alive.push({ cand: c });
+          }
+          const auxOut = { tried: alive.length };
+          secondOut.aux = auxOut;
+          const need = rounds.reduce((n, r, i) => n + ((i ? rounds[i - 1].keep : alive.length) + 1) * r.trials, UNION.confirmTrials);
+          if (alive.length && nowMs() > tStart && nowMs() + need * estMsPerSortie() * 1.10 > hardDeadlineMs) { markTruncated('union_polish'); auxOut.stopped = 'time'; alive = []; }
+          rounds.forEach(({ trials, keep }, r) => {
+            if (!alive.length) return;
+            const sd = (seed ^ 0x6a09e667 ^ Math.imul(r + 1, 0x9e3779b1)) >>> 0;
+            prefetch([ch.cand, ...alive.map((x) => x.cand)].map((cand) => ({ cand, trials, seed: sd, collect: true })));
+            polishSpent += (alive.length + 1) * trials;
+            const base = metricOf(ch.cand, trials, sd);
+            const last = r === rounds.length - 1;
+            alive = alive.map((x) => ({ ...x, z: pairedCompare(base, metricOf(x.cand, trials, sd), true).z }))
+              .filter((x) => (last ? x.z >= UNION.polish.zMerge : x.z > -UNION.polish.zKeep)).sort((p, q) => q.z - p.z).slice(0, keep);
+          });
+          if (alive.length) {
+            polishSpent += UNION.confirmTrials;
+            const g1 = gapOf(alive[0].cand, sd2);
+            auxOut.move = alive[0].cand.moves[alive[0].cand.moves.length - 1];
+            auxOut.gap = Number((100 * g1.meanDiff).toFixed(2));
+            if (g1.meanDiff > g0.meanDiff) { ch = { ...ch, cand: alive[0].cand }; g0 = g1; auxOut.taken = true; }
+          }
+        }
+        if (g0.meanDiff >= -UNION.second.margin) {
+          const log2 = secondOut.polish;
+          let outOfReach = false;
+          winner = ch.cand;
+          winnerSrc = ch.src;
+          runPolish(log2, UNION.second.salt, (cand, sd) => { outOfReach = gapOf(cand, sd).meanDiff < -UNION.second.reach; return outOfReach; });
+          const w2 = winner, w2Src = winnerSrc;
+          if (outOfReach) secondOut.stopped = 'reach';
+          else {
+            const cmp = gapOf(w2, sd2);
+            const blocked = sGuardOn && sGuardBlocks(evaluate(w1, UNION.confirmTrials, sd2, true), evaluate(w2, UNION.confirmTrials, sd2, true), objective, constraints);
+            secondOut.z = Number(cmp.z.toFixed(2));
+            secondOut.d = Number((100 * cmp.meanDiff).toFixed(2));
+            // (Wave 87: w2 === top[0]._cand = the duel's incumbent with no polish step accepted -- it lost the duel to the
+            // promoted plan with z >= zAccept, so a gap in its favour here is noise; it also is no new #1 to list)
+            secondOut.promoted = cmp.meanDiff > 0 && cmp.z >= UNION.zAccept && !blocked && w2 !== top[0]._cand;
+            if (blocked && cmp.meanDiff > 0 && cmp.z >= UNION.zAccept && w2 !== top[0]._cand) { sGuardStats.blocked++; unionGuardBlocked++; } // (Wave 95, §80)
+          }
+          if (secondOut.promoted) {
+            polishUsed = log2;
+            winnerSrc = w2Src === ch.src ? `${ch.src}+second` : `${w2Src}+second`;
+            if (w1 !== top[0]._cand) displaced = { cand: w1, src: w1Src };
+          } else { winner = w1; winnerSrc = w1Src; }
+        } else secondOut.stopped = 'margin';
       }
     }
     // the winner becomes #1 (report-seed numbers like every TOP entry); the old #1 stays right behind it
@@ -6699,14 +7642,19 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
       const wSig = sigOf(winner);
       const deep = evaluate(winner, effFinalTrials, reportSeed, true);
       const entry = buildTopEntry({ cand: winner, deep, seed: reportSeed });
-      entry.unionPromoted = { src: winnerSrc, ...(duelOut.promoted ? { duel: duelOut.promoted } : {}), ...(polishOut.some((x) => x.accepted) ? { polish: polishOut.filter((x) => x.accepted).map((x) => x.accepted) } : {}) };
+      entry.unionPromoted = { src: winnerSrc, ...(duelOut.promoted ? { duel: duelOut.promoted } : {}), ...(polishUsed.some((x) => x.accepted) ? { polish: polishUsed.filter((x) => x.accepted).map((x) => x.accepted) } : {}), ...(secondOut && secondOut.promoted ? { second: { src: secondOut.src, z: secondOut.z, d: secondOut.d } } : {}) };
       const at = top.findIndex((t) => sigOf(t._cand) === wSig);
       if (at >= 0) top.splice(at, 1);
       top.unshift(entry);
+      if (displaced && !top.some((t) => sigOf(t._cand) === sigOf(displaced.cand))) {
+        const e2 = buildTopEntry({ cand: displaced.cand, deep: evaluate(displaced.cand, effFinalTrials, reportSeed, true), seed: reportSeed });
+        e2.unionPromoted = { src: displaced.src };
+        top.splice(1, 0, e2);
+      }
       if (top.length > TOP_MAX) top.length = TOP_MAX; // (geminireview2 §50: a new plan pushes out the last entry)
       fillVsTop1();
     }
-    unionStats = { branches: branchesOut, duel: duelOut, polish: polishOut, promoted: top[0].unionPromoted ? winnerSrc : null, ...(unionDropped ? { dropped: unionDropped } : {}),
+    unionStats = { branches: branchesOut, duel: duelOut, polish: polishOut, ...(secondOut ? { second: secondOut } : {}), promoted: top[0].unionPromoted ? winnerSrc : null, ...(unionDropped ? { dropped: unionDropped } : {}),
       ...(unionGuardBlocked ? { sGuardBlocked: unionGuardBlocked } : {}),
       sorties: totalSimSorties - sU0, ms: Math.round(nowMs() - tU0) };
     // (geminireview2 §49: a branch that failed is no longer silent -- a note on #1; the result stands on the other challengers)
@@ -7015,6 +7963,8 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
       stage4PoolSize: s4Cands.length,
       ...(stage4Polish ? { stage4Polish } : {}), // (Wave 70)
       ...(zeroSRank ? { zeroSRank: true } : {}), // (Wave 79: Stage 4 ranked by boss A, no plan reaching ZERO_S_RANK_PCT boss S)
+      ...(Object.keys(raceCutStats).length ? { stageRaceCut: raceCutStats } : {}), // (Wave 84: contenders re-run on a larger sample before the Stage 1 / 2A / 2B cuts)
+      ...(s1AirSims ? { stage1AirLevels: { sims: s1AirSims, chosen: topSkeletons.filter((x) => x.sk.airLevel).length } } : {}), // (Wave 84: extra Stage 1 short sims at air levels below AS; kept skeletons whose best level is one of them)
       stage4FlagSweep: flagSweepAdded,
       stage4FlagSweepDemoted: flagSweepDemoted,
       exslotSiblings: exslotSiblings.length,
@@ -7648,6 +8598,9 @@ function applyDDMode(cand, slotIdx, pool, mode, exJoint = false) {
 //     replaces the elite's start by its best paired-significant improvement; Stage 3 refines it.
 const FLEET_ASSIGN = Object.freeze({ maxDeviate: 2, maxCombos: 40, topK: 2, screenTrials: 160, confirmTrials: 400, zReplace: 1.0 });
 const FA_GUN_T2 = [ETYPE.SMALL_GUN, ETYPE.MEDIUM_GUN, ETYPE.LARGE_GUN];
+// Wave 84: profile name at an air level below air superiority ('空优全火力' -> '均势全火力'; other names get a suffix)
+const AIR_LEVEL_ZH = { parity: '均势', denial: '劣势', none: '无舰战' };
+const airLevelName = (name, lv) => (!lv ? name : /^空优/.test(name) ? name.replace(/^空优/, AIR_LEVEL_ZH[lv]) : `${name}·${AIR_LEVEL_ZH[lv]}`);
 const isAttackPlaneEq = (e) => !!e && (e.type2 === ETYPE.TORP_BOMBER || e.type2 === ETYPE.DIVE_BOMBER) && !isNoapEq(e) && !isNightPlaneEq(e);
 const isDayFighterEq = (e) => !!e && e.type2 === ETYPE.FIGHTER && !isNightPlaneEq(e);
 // carrier: one fighter less (delta -1: the weakest fighter -> the best free attack plane) or more (+1: the weakest attack plane
@@ -7733,7 +8686,7 @@ function fleetGunAssignment(cand, pool, exJoint = false) {
 // LBAS-held planes, nor ASW-class bombers on maps with submarines (opts.subs) or anti-installation dive bombers on installation
 // maps (opts.install). A carrier holding an attack plane keeps one. targets: [{ T, tag }] (fleet air power, calcSlotAirPower
 // sums). Returns [{ cand, desc, T, L, ap }] (per L, in target order), distinct from the parent and from each other.
-const CV_AIR = Object.freeze({ attritions: [0, 3, 6], tbMult: 1.15, strikeConst: 10, shellW: 1.5, leaderMult: 1.02, profMult: 0.05, freeFtr: 8, freeAtk: 14, freeFB: 4, iters: 24, lamMax: 1e4 });
+const CV_AIR = Object.freeze({ attritions: [0, 3, 6], slotBonus: 1000, tbMult: 1.15, strikeConst: 10, shellW: 1.5, leaderMult: 1.02, profMult: 0.05, freeFtr: 8, freeAtk: 14, freeFB: 4, iters: 24, lamMax: 1e4 });
 function cvAirMovable(e, opts = {}) {
   if (!e || !(isDayFighterEq(e) || isAttackPlaneEq(e))) return false;
   const cls = EA.stage3SlotClass(e);
@@ -7804,7 +8757,12 @@ function carrierAirVariants(cand, pool, opts = {}) {
   const items = [...rows.map((r) => r.cur).filter((p) => p != null),
     ...topFree(freeF, (e) => calcSlotAirPower(e, 18, false), CV_AIR.freeFtr), ...topA, ...topFB];
   const m = items.length + rows.length; // (+ one empty column per row)
-  const Ls = opts.attrition != null ? [opts.attrition] : (opts.attritions || CV_AIR.attritions);
+  // Wave 84: + one solve per target with the fewest fighter slots ('slots': slotBonus per slot holding a striking attack plane,
+  // far above any attack value, so the number of attack slots comes first and the attack value orders the rest). The attack
+  // value alone trades planes for planes and keeps two fighters in the small slots where one in the largest slot holds the
+  // line and frees a slot: fixture 6-2 赤城改 [20,20,32,10], parity line 69 -- [彗星, 零戦52, TBF, 零戦52] (air power 107) vs
+  // [TBF, 彗星, 零戦52, 彗星] (76), boss S +0.9pp for the second, which no L offered. opts.fewSlots: false = the L solves only.
+  const Ls = opts.attrition != null ? [opts.attrition] : [...(opts.attritions || CV_AIR.attritions), ...(opts.fewSlots === false || opts.attritions ? [] : ['slots'])];
   const pruneOn = opts.repairPrune !== false; // (false: the pre-83 search step by step -- no cuts, every bisection solved; for the tests)
   const ap = rows.map((r) => items.map((pid) => calcSlotAirPower(pool[pid], r.n, false)));
   const curMovAP = rows.reduce((a, r) => a + (r.cur != null ? calcSlotAirPower(pool[r.cur], r.n, false) : 0), 0);
@@ -7813,7 +8771,8 @@ function carrierAirVariants(cand, pool, opts = {}) {
   const seen = new Set([rows.map((r) => r.cur).join(',')]);
   const out = [];
   for (const L of Ls) {
-    const atk = rows.map((r) => items.map((pid) => (canEquipInSlot(r.ship, pool[pid], r.k) ? cvAttackValue(r.ship, r.k, pool[pid], L) : NaN)));
+    const atk = rows.map((r) => items.map((pid) => (canEquipInSlot(r.ship, pool[pid], r.k)
+      ? (L === 'slots' ? cvAttackValue(r.ship, r.k, pool[pid], 0) + (cvStrikes(pool[pid]) ? CV_AIR.slotBonus : 0) : cvAttackValue(r.ship, r.k, pool[pid], L)) : NaN)));
     // forced: rows that must take a striking attack plane (a carrier that had one keeps one, below)
     const solve = (lam, forced) => {
       if (opts.stats) opts.stats.solves = (opts.stats.solves || 0) + 1;
@@ -7981,7 +8940,7 @@ function carrierAirVariants(cand, pool, opts = {}) {
       const c = cloneCandidate(cand);
       rows.forEach((r, i) => { c.slots[r.si].equipIds[r.k] = best.assign[i]; });
       const changes = rows.map((r, i) => [r.si, r.k, best.assign[i]]).filter(([si, k, pid]) => cand.slots[si].equipIds[k] !== pid);
-      out.push({ cand: c, changes, desc: `舰载机整队重排(${t.tag}制空≥${Math.round(t.T)}${L ? `/小格损${L}` : ''})`, T: t.T, L, ap: Math.round(fixedAP + best.ap) });
+      out.push({ cand: c, changes, desc: `舰载机整队重排(${t.tag}制空≥${Math.round(t.T)}${L === 'slots' ? '/少占格' : L ? `/小格损${L}` : ''})`, T: t.T, L, ap: Math.round(fixedAP + best.ap) });
     }
   }
   return out;
@@ -8134,14 +9093,16 @@ function canonicalCompKey(ships) {
 
 // Wave 39 (geminireview §28 RC3): docking time of a full-HP ship after chuuha (hp = 50 %) / taiha (hp = 25 %) damage
 // (sortie.calcRepairSeconds) and its repair cost under the time rule (t > T minutes: one bucket B, else t x r)
+// (Wave 96: under the natural-repair curve t >= T: one bucket, else the bucket fraction CM.naturalBucketFraction(t) x B)
 function repairProfile(s, tr) {
   const maxHp = s.maxHp || 15;
   const mins = (hp) => calcRepairSeconds({ ...s, maxHp, hp }) / 60;
   const tC = mins(Math.floor(maxHp * 0.5));
   const tT = mins(Math.floor(maxHp * 0.25));
   const T = tr.thresholdMinutes;
-  const cost = (t) => (t > T ? tr.bucketCost : t * tr.perMinute);
-  return { tC, tT, proxy: cost(tC) + cost(tT), chuuhaFree: tC <= T, taihaFree: tT <= T };
+  const free = (t) => (tr.curve ? t < T : t <= T);
+  const cost = (t) => (!free(t) ? tr.bucketCost : tr.curve ? CM.naturalBucketFraction(t, tr) * tr.bucketCost : t * tr.perMinute);
+  return { tC, tT, proxy: cost(tC) + cost(tT), chuuhaFree: free(tC), taihaFree: free(tT) };
 }
 // picker(ships, cur, excludeKeys, n = 2): up to n ships of `ships` (bucket order), not excluded, strictly cheaper to repair
 // than `cur` (chuuha + taiha cost): the best-scored taiha-free one (never a bucket), then the best-scored chuuha-free one
@@ -8277,7 +9238,7 @@ module.exports = {
   DEFAULT_MAX_RAW_SKELETONS, skeletonWaterFill, skeletonSpreadOrder, candHasDuplicatePoolIds, // Wave 66
   slotSwapBlock, // Wave 68
   resolveRunSpeed, SAFETY_REF_MS, SAFETY_MAX_MS, // Wave 71 / 72
-  aaciKitProposals, applyAaciKitToCand, AACI_KIT_MIN_GAIN, // Wave 52
+  aaciKitProposals, applyAaciKitToCand, AACI_KIT_MIN_GAIN, settleReleased, // Wave 52 (settleReleased: Wave 84)
   describeTruncation, // Wave 36
   templateBaselineCutText,
   TRUNCATION_STAGE_ZH,
@@ -8294,6 +9255,10 @@ module.exports = {
   UNION, // Wave 75
   releasedItemMoves, TOP_MAX, unionAccept, // Wave 78 (geminireview2 §53 / §50 / §54)
   idleUpgradeMoves, zeroTieGuardKeys, zeroTieRegresses, // Wave 79 (geminireview2 §60 / §57)
+  nightAuxMoves, NIGHT_AUX_KINDS, NIGHT_AUX_PER_SHIP, // Wave 85
+  shipRedoMoves, hasShipModes, SHIP_REDO_MIN_DIFF, // Wave 86
+  secondRosterPool, secondRosterPick, // Wave 87 / 95
+  seaCtxOfCand, // Wave 91 (calibration tooling: the seaplane value context of a candidate)
   carrierAirVariants, carrierAirTargets, carrierFighterUpgrade, candAirPower, _cvAttackValue: cvAttackValue, // Wave 80 (geminireview2 §63-§66)
   oaswRepairCandidate, repairProfile, makeCheapRepairPicker, // Wave 39
   refreshArLoadout, // Wave 42 (review 3)

@@ -45,6 +45,54 @@ function createLbasRng(baseSeed, trialIndex) {
 }
 // Wave 59 (geminireview §39): dedicated per-trial stream of the player's battle detection roll (one draw per battle in which the
 // fleet launches planes), so envRng / combatRng sequences stay unchanged and a run only differs where detection fails.
+// Wave 84: combat stream of one battle, keyed by the trial and the node (and the visit count of a node entered twice). One
+// combat stream per trial is consumed in order by every battle, and the number of draws depends on the fleet's state, so any
+// change in an early battle shifts every later draw of the trial -- the boss battle included -- and two plans compared on the same
+// seed decorrelate (a formation change at a mid-route node: paired correlation of the boss S win 0.34). With a stream per battle
+// the later battles keep their draws. runMonteCarlo options.nodeStreams (opt-in: results differ draw by draw, not in distribution).
+function createNodeCombatRng(baseSeed, trialIndex, nodeId, visit = 1) {
+  let h = 0x811c9dc5;
+  const id = String(nodeId);
+  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 0x01000193);
+  const s = (Math.imul(baseSeed ^ 0x3c6ef372, 0x9e3779b1) + Math.imul(trialIndex + 1, 0x85ebca77) + Math.imul((h ^ Math.imul(visit, 0x632be5ab)) >>> 0, 0xc2b2ae3d)) >>> 0;
+  return mulberry32(s);
+}
+// Wave 84: keyed combat streams of one battle. Inside a battle the draws still come in one sequence, and how many an action takes
+// depends on the state (a plane slot shot empty rolls no strike, a sunk ship takes no turn, a cut-in kit adds its trigger roll),
+// so the first difference between two plans shifts every later draw of the battle: the boss battle of two plans that differ by
+// one item is two nearly independent samples and the paired difference is as noisy as an unpaired one. Here every acting unit of
+// a phase -- a ship (by roster id; an enemy by position), a plane slot -- draws from its own stream, chosen by combat.js with
+// rng.use(phase, ship, slot): what one ship does no longer moves the dice of the others, an order swap keeps each ship's dice,
+// and the same roll decides the same question in both plans. A stream is created on first use and continues where it stopped
+// when its key comes up again. Distribution: every draw is still an independent uniform (Mulberry32 seeded through fmix32 of the
+// battle root and the key). runMonteCarlo options.nodeStreams: 'keyed' (opt-in).
+function fmix32(h) {
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+function createKeyedCombatRng(baseSeed, trialIndex, nodeId, visit = 1) {
+  let h = 0x811c9dc5;
+  const id = String(nodeId);
+  for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 0x01000193);
+  const root = fmix32((Math.imul(baseSeed ^ 0x1b873593, 0x9e3779b1) + Math.imul(trialIndex + 1, 0x85ebca77) + Math.imul((h ^ Math.imul(visit, 0x632be5ab)) >>> 0, 0xc2b2ae3d)) >>> 0);
+  const streams = new Map();
+  let cur = mulberry32(fmix32(root ^ 0x2f6b0d1b));
+  const rng = () => cur();
+  rng.use = (phase, ship, slot) => {
+    const k = (phase * 16 + slot) * 16777216 + ship;
+    let st = streams.get(k);
+    if (st === undefined) {
+      st = mulberry32(fmix32(fmix32(root ^ Math.imul(ship + 1, 0x9e3779b1)) ^ Math.imul(phase * 16 + slot + 1, 0x85ebca77)));
+      streams.set(k, st);
+    }
+    cur = st;
+  };
+  return rng;
+}
 const DETECT_SEED_SALT = 0x5d0e7ec7;
 function createDetectRng(baseSeed, trialIndex) {
   const s = (Math.imul(baseSeed ^ DETECT_SEED_SALT, 0x2c1b3c6d) + Math.imul(trialIndex + 1, 0x297a2d39)) >>> 0;
@@ -161,7 +209,7 @@ module.exports = {
   withRng,
   createTrialRngs,
   createLbasRng,
-  createDetectRng, DETECT_SEED_SALT, // Wave 59
+  createDetectRng, createNodeCombatRng, createKeyedCombatRng, DETECT_SEED_SALT, // Wave 59
   pairedCompare,
   buildVsTop1,
   binomialCI95Pct,

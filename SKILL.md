@@ -57,7 +57,7 @@ description: Use the local KanColle sortie simulator & optimizer (`poi-plugin-br
 - **能动分歧选路**：`--route-choice A=D,C=F`（适用于 4-5 / 5-3 / 5-5 / 7-4；全局寻优在未固定时也会自动搜索最优分歧）。
 - **舰娘与任务约束**：`--include 名`、`--exclude 名`、`--flag CL,DD`、`--require-flag-ship 名`、`--min-lv 10`、`--min-ships` / `--max-ships`、`--require-stype "DD>=4,CV/CVL<=1"`、`--require-group "阳炎|不知火>=2"`、`--healthy`、`--include-exp`、`--include-dock`。舰名按改造链身份匹配，歧义时会提示填写全名。`--include`、`--require-flag-ship`、`--require-group`（仅 `>=` / `=N>0` 条件）点名的舰豁免 `--min-lv`（如大鲸 Lv1 当旗舰不必再加 `--min-lv 1`，结果会注明「…因 --require-flag-ship 点名已放行」）。
 - **装备规则与增设**：`--ban-equip DC,#226,装备名`、`--require-equip "LIGHT>=2,ASONAR>=2"`、`--keep-ex-slot`（默认已开的补强增设与主格联合分配，未开增设不会被使用）。
-- **成本与桶规则**：`--fuel-w/--ammo-w/--steel-w/--baux-w`（默认 1/1/1/3）、`--auto-resource-weights`、`--bucket-cost 300`、`--bucket-minutes 60`（默认按修理时间 > 60 分计 1 桶，`--bucket-rule legacy` 切回中/大破计桶）、`--pareto`（同时寻找省资备选）、`--compare-sparkle`（同种子对比刷闪收益）。
+- **成本与桶规则**：`--fuel-w/--ammo-w/--steel-w/--baux-w`（默认 1/1/1/3）、`--auto-resource-weights`、`--bucket-cost 300`、`--bucket-minutes 60` / `--bucket-curve 0.05,0.3,0.8`（默认按修理时间：≥ 60 分计 1 桶，不到 60 分折合几分之一桶：10 分 0.05 桶、30 分 0.3 桶、50 分 0.8 桶，其间直线插值；三个数是阈值 1/6、1/2、5/6 处的折合桶数；`--bucket-curve linear` 或给了 `--repair-min-cost` 时按分钟直线计价；`--bucket-rule legacy` 切回中/大破计桶）、`--pareto`（同时寻找省资备选）、`--compare-sparkle`（同种子对比刷闪收益）。
 - **基地航空队（6-4 / 6-5 / 7-4）**：默认关闭；支持 `--lbas port`、`--lbas auto`（仅 `opt`）、`--lbas "<机体,...> @ 节点"`、`--lbas-targets`、`--lbas-raid auto|on|off`、`--lbas-defense`、`--lbas-release`、`--lbas-virtual`。
 - **可复现与速度**：`--seed 42`（sim / opt）；以下仅 `opt`：`--budget 0.2..60`（默认 6.5）、`--trials N`（复验场次；`sim` 的场次是第 3 个位置参数，如 `sim 2-5 1 3000`）、`--workers N`、`--max-wall 秒`（不给时全局寻优做到收敛、只设安全上限；给了就按这个真实秒数截止；0 = 不限时）。
 
@@ -96,7 +96,7 @@ description: Use the local KanColle sortie simulator & optimizer (`poi-plugin-br
 }
 ```
 
-- **字段约束**（`/api/plan` 会校验，不合法返回 400）：`map` 为海域 id 或基础海域（如 `5-6`），多图用逗号分隔；`fleetIndex` 为 1~4；装备格为 `{ "masterId": 正整数, "name": … }` 或 `null`（空格）；`formations.nodes` 的值为阵形编号 1~6。追加时双方都有 `id` 则按 `id` 判断是否同一方案，否则按「标题 + 海域」。
+- **字段约束**（`/api/plan` 会校验，不合法返回 400）：`map` 为海域 id 或基础海域（如 `5-6`），多图用逗号分隔；`fleetIndex` 为 1~4；装备格为 `{ "masterId": 正整数, "name": … }` 或 `null`（空格；可选下限字段 `minLv` / `minAlv`，兼容旧 `lv` / `alv`，推送与校验均按 `≥` 下限匹配，不会因出击涨熟练或升星误报）；`formations.nodes` 的值为阵形编号 1~6。追加时双方都有 `id` 则按 `id` 判断是否同一方案，否则按「标题 + 海域」。
 - **单套通用阵容打多张图**：可在单套方案内提供 `mapRules`（按海域分别配置 `formations` / `routeChoices` / `nightNodes` / `bossNight`），例如 `"mapRules": { "2-1": { "formations": { "default": 1, "nodes": { "C": 4, "D": 3 } }, "nightNodes": { "H": true } }, "2-2": { "formations": { "default": 1 }, "nightNodes": { "K": true } } }`。
 - **游戏内效果**：
   - **编成 → 舰船选择**：跨舰种分页直接筛出当前激活方案的 1–6 号舰并按顺位排列。

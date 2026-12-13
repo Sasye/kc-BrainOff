@@ -283,6 +283,14 @@ function parseCostBody(body, port, nums = {}) {
     if (!r.ok) return bad(r.error);
     bucketMinutes = r.value;
   }
+  // Wave 96b: bucketCurve (time rule): natural repair in bucket fractions given at T/6, T/2, 5T/6 ([a, b, c] or "a,b,c";
+  // 'linear' = the straight line)
+  let bucketCurve;
+  if (isSet(body.bucketCurve)) {
+    const r = CM.parseBucketCurve(body.bucketCurve);
+    if (r.error) return bad(r.error);
+    bucketCurve = r.value;
+  }
   let bucketMinMinutes;
   if (isSet(body.bucketMinMinutes)) {
     const r = parseStrictNumber(body.bucketMinMinutes, 'bucketMinMinutes', 0, CM.BUCKET_MIN_MINUTES_MAX);
@@ -301,6 +309,7 @@ function parseCostBody(body, port, nums = {}) {
       autoResourceWeights: autoRes.value,
       ...(bucketRule ? { bucketRule } : {}),
       ...(bucketMinutes != null ? { bucketMinutes } : {}),
+      ...(bucketCurve != null ? { bucketCurve } : {}),
       ...(bucketMinMinutes != null ? { bucketMinMinutes } : {}),
       ...(cvRes.value ? { bucketCvChuuha: true } : {}),
       bucketCost,
@@ -314,7 +323,8 @@ function parseCostBody(body, port, nums = {}) {
   let costWeights;
   if (co.rule === 'time') {
     repairMinuteCost = rmcExplicit; // undefined -> the engine uses bucketCost / T
-    costWeights = { bucketCost, repairMinuteCost: co.timeRule.perMinuteOut, ...rwEcho, bucketRule: 'time', bucketMinutes: co.bucketMinutes, repairMinuteCostAuto: co.timeRule.perMinuteAuto };
+    costWeights = { bucketCost, repairMinuteCost: co.timeRule.perMinuteOut, ...rwEcho, bucketRule: 'time', bucketMinutes: co.bucketMinutes, repairMinuteCostAuto: co.timeRule.perMinuteAuto,
+      ...(co.timeRule.curve ? { bucketCurve: co.timeRule.curvePoints.slice() } : {}) }; // (Wave 96b)
   } else {
     // legacy: value and echo exactly as before Wave 37 (like result.avgCost.costWeights, no bucketRule key = legacy rule)
     repairMinuteCost = rmcExplicit != null ? rmcExplicit : DEFAULT_REPAIR_MINUTE_COST;

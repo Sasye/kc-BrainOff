@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const { ETYPE, STYPE, FORMATIONS } = require('./constants');
-const { withRng, createTrialRngs, createLbasRng, createDetectRng, DETECT_SEED_SALT, mulberry32, binomialCI95Pct, binomialCI95BoundsPct } = require('./rng');
+const { withRng, createTrialRngs, createLbasRng, createDetectRng, createNodeCombatRng, createKeyedCombatRng, DETECT_SEED_SALT, mulberry32, binomialCI95Pct, binomialCI95BoundsPct } = require('./rng');
 const {
   cloneShipForSortie,
   calcFleetAirPower,
@@ -30,7 +30,7 @@ const isLbasBattleType = (t) => t === 'battle' || t === 'boss' || t === 'air_rai
 // Wave 27 (Phase B): resource weights / bucket threshold (default = undefined -> original expressions, bit-identical)
 // Wave 37: bucket rule 'time' (default) / 'legacy' (= the Wave 27 rule, bit-identical); see costModel.js
 const { normalizeResourceWeights, validateBucketMinMinutes, classifyRepair, fillResourceWeights, bucketRuleError, resolveTimeRule,
-  DEFAULT_BUCKET_COST, DEFAULT_REPAIR_MINUTE_COST, DEFAULT_BUCKET_MINUTES } = require('./costModel');
+  naturalBucketFraction, DEFAULT_BUCKET_COST, DEFAULT_REPAIR_MINUTE_COST, DEFAULT_BUCKET_MINUTES } = require('./costModel');
 // DEFAULT_BUCKET_COST = 300 (opportunity cost per bucket); DEFAULT_REPAIR_MINUTE_COST = 1.5 (legacy rule: per unbucketed light-damage
 // repair minute; the time rule prices natural repair at bucketCost / bucketMinutes unless repairMinuteCost is set)
 
@@ -1118,6 +1118,9 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
   const nodeFormations = options.nodeFormations || {};
   const envRng = options.envRng || null;
   const combatRng = options.combatRng || null;
+  // Wave 84: options.nodeCombatRng(nodeId, visit) -> the combat stream of that battle (rng.createNodeCombatRng; absent: combatRng)
+  const nodeCombatRng = typeof options.nodeCombatRng === 'function' ? options.nodeCombatRng : null;
+  const nodeVisitCount = nodeCombatRng ? new Map() : null;
   // Wave 59 (geminireview §39): battle detection roll of the fleet (combat.js rollDetectionFail) on its own stream: runMonteCarlo's
   // per-trial detectRng; seeded direct callers without one get a fixed stream (their env / combat sequences stay unchanged);
   // unseeded runs draw from Math.random. options.battleDetection === false: no roll (pre-Wave-59 battles).
@@ -1378,7 +1381,13 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
       // Wave 62 (audit62 S6): fuel / ammo each ship holds when this battle starts (refunded if it sinks in it)
       const preBattleSupply = allyFleet.map((s) => (s.hp > 0 ? [s.fuelPct, s.ammoPct] : null));
 
-      const res = withRng(combatRng, () => simulateBattle(allyFleet, enemyFleet, {
+      let battleRng = combatRng;
+      if (nodeCombatRng) {
+        const nv = (nodeVisitCount.get(nextNode) || 0) + 1;
+        nodeVisitCount.set(nextNode, nv);
+        battleRng = nodeCombatRng(nextNode, nv);
+      }
+      const res = withRng(battleRng, () => simulateBattle(allyFleet, enemyFleet, {
         allyFormation: allyForm,
         enemyFormation: enemyForm,
         isAirRaid: node.type === 'air_raid',
@@ -1477,6 +1486,10 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
   const legacyRule = options.bucketRule === 'legacy';
   const timeT = legacyRule ? 0 : (options.bucketMinutes != null && options.bucketMinutes !== '' ? Number(options.bucketMinutes) : DEFAULT_BUCKET_MINUTES);
   let bucketsShouhai = 0, naturalShips = 0, bucketedSec = 0;
+  // Wave 96(b): the natural-repair curve (default) -- a natural repair costs naturalBucketFraction(t) buckets, t >= T uses a bucket
+  const timeCost = legacyRule ? null : (options._timeRule || resolveTimeRule(options)); // (Wave 97: runMonteCarlo passes it)
+  const curve = !!(timeCost && timeCost.curve);
+  let naturalBuckets = 0;
   // Wave 27: bucket threshold rule (legacy rule, only when bucketMinMinutes > 0; runMonteCarlo normalises the options)
   const bucketRule = legacyRule && options.bucketMinMinutes > 0 ? { minMinutes: Number(options.bucketMinMinutes), cvChuuha: !!options.bucketCvChuuha } : null;
   let bucketsTaiha = 0, bucketsChuuha = 0, naturalChuuha = 0, naturalChuuhaSec = 0;
@@ -1533,7 +1546,8 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
         repairSec += sec;
         if (!legacyRule) {
           // Wave 37 time rule: t > T minutes -> bucket (any damage state), else natural repair priced per minute
-          if (sec > timeT * 60) {
+          // (Wave 96: under the natural-repair curve t >= T -> bucket, else a fraction of a bucket)
+          if (curve ? sec >= timeT * 60 : sec > timeT * 60) {
             bucketedSec += sec;
             if (isTaiha(s)) bucketsTaiha++;
             else if (isChuuhaOrWorse(s)) bucketsChuuha++;
@@ -1541,6 +1555,7 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
           } else {
             unbucketedRepairSec += sec;
             naturalShips++;
+            if (curve) naturalBuckets += naturalBucketFraction(sec / 60, timeCost);
             if (isChuuhaOrWorse(s)) { naturalChuuha++; naturalChuuhaSec += sec; } // chuuha or taiha repaired naturally
           }
         } else if (bucketRule) {
@@ -1584,11 +1599,12 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
   // Composite sortie cost (P1-9): prices buckets (default 300/bucket) & unbucketed dock time (default 1.5/min)
   // Wave 37: time rule -> B / r from resolveTimeRule ('' = unset like everywhere else; natural repair minute = explicit
   // repairMinuteCost, else bucketCost / T, T = 0: no natural repair). Legacy: the pre-Wave-37 expressions ('' -> Number('') = 0).
-  const timeCost = legacyRule ? null : resolveTimeRule(options);
   const bucketWeight = timeCost ? timeCost.bucketCost : (options.bucketCost != null ? Number(options.bucketCost) : DEFAULT_BUCKET_COST);
   const repairMinWeight = timeCost ? timeCost.perMinute
     : (options.repairMinuteCost != null ? Number(options.repairMinuteCost) : DEFAULT_REPAIR_MINUTE_COST);
-  const compositeCost = resourceCost + bucketsUsed * bucketWeight + (unbucketedRepairSec / 60) * repairMinWeight;
+  // (Wave 96: the natural-repair curve prices natural repair in buckets; the straight line keeps its per-minute expression)
+  const compositeCost = curve ? resourceCost + (bucketsUsed + naturalBuckets) * bucketWeight
+    : resourceCost + bucketsUsed * bucketWeight + (unbucketedRepairSec / 60) * repairMinWeight;
 
   return {
     visited,
@@ -1622,6 +1638,7 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
     naturalChuuhaMinutes: naturalChuuhaSec / 60,
     // Wave 37 (time rule only): small-damage buckets, ships repaired naturally, docking time avoided by buckets
     ...(!legacyRule ? { bucketsShouhai, naturalShips, bucketedMinutes: bucketedSec / 60 } : {}),
+    ...(curve ? { naturalBuckets } : {}), // Wave 96: bucket fractions of the natural repairs (natural-repair curve)
     damconUsed,
     nodeAirStates,
     empiricalCompNodes,
@@ -1818,6 +1835,7 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
   let sumCompCostSq = 0, sumCompCostS = 0;
   let totalBucketsTaiha = 0, totalBucketsChuuha = 0, totalNaturalChuuha = 0, totalNaturalChuuhaMin = 0, totalUnbucketedMin = 0;
   let totalBucketsShouhai = 0, totalNaturalShips = 0, totalBucketedMin = 0; // Wave 37 (time rule)
+  let totalNaturalBuckets = 0; // Wave 96 (natural-repair curve)
   const retreatByNode = {};
   const taihaByShip = new Array(shipDefs.length).fill(0);
   const sunkByShip = new Array(shipDefs.length).fill(0);
@@ -1858,6 +1876,9 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
   let baseSimOpts = useEmpiricalRun ? { ...options, empiricalCompWeights: runCompTbl || NO_COMP_TABLE, compModel: runModel } : options;
   if (rcRun) baseSimOpts = { ...baseSimOpts, routeChoices: rcRun, _routeChoicesResolved: true };
   if (options.lbas != null) baseSimOpts = { ...baseSimOpts, _lbasPrep: lbasPrepRun };
+  // Wave 97 (geminireview2 §84-3): the time rule resolved once per run (resolveTimeRule is pure: the same object every trial
+  // would rebuild from these options)
+  if (timeRuleRun) baseSimOpts = { ...baseSimOpts, _timeRule: timeRuleRun };
 
   const trialMetrics = collectTrials
     ? {
@@ -1885,6 +1906,7 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
       const { envRng, combatRng } = createTrialRngs(baseSeed, t);
       simOpts = { ...baseSimOpts, envRng, combatRng };
       if (baseSimOpts.battleDetection !== false) simOpts.detectRng = createDetectRng(baseSeed, t); // (Wave 59)
+      if (options.nodeStreams) simOpts.nodeCombatRng = options.nodeStreams === 'keyed' ? (nodeId, visit) => createKeyedCombatRng(baseSeed, t, nodeId, visit) : (nodeId, visit) => createNodeCombatRng(baseSeed, t, nodeId, visit); // (Wave 84)
       // Phase L: dedicated LBAS stream (+ raid sub-stream) per trial, only when LBAS is prepared (addendum P3)
       if (lbasPrepRun) {
         simOpts.lbasRng = createLbasRng(baseSeed, t);
@@ -1916,6 +1938,7 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
         totalBucketsShouhai += r.bucketsShouhai;
         totalNaturalShips += r.naturalShips;
         totalBucketedMin += r.bucketedMinutes;
+        totalNaturalBuckets += r.naturalBuckets || 0;
       }
     }
     if (r.resourceGain) {
@@ -2308,21 +2331,29 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
         ...(bucketRuleRun ? { bucketMinMinutes: bucketRuleRun.thresholdMinutes, bucketCvChuuha: bucketRuleRun.cvChuuha } : {}),
         // Wave 37: time rule (default) -> rule, threshold and whether repairMinuteCost is the automatic bucketCost / T
         ...(timeRuleRun ? { bucketRule: 'time', bucketMinutes: timeRuleRun.thresholdMinutes, repairMinuteCostAuto: timeRuleRun.perMinuteAuto } : {}),
+        ...(timeRuleRun && timeRuleRun.curve ? { bucketCurve: timeRuleRun.curvePoints.slice() } : {}), // Wave 96b (repairMinuteCost null)
       },
       ...(timeRuleRun ? {
         // Wave 37 time rule: buckets = ships whose docking time > T (by damage state); natural = t <= T, priced per minute
+        // Wave 96: under the natural-repair curve buckets = t >= T, natural repair priced in bucket fractions (naturalBuckets,
+        // naturalCost = naturalBuckets x bucket price; bucketsEquiv = buckets + naturalBuckets; Wave 96b: curvePoints)
         bucketBreakdown: {
           rule: 'time',
           thresholdMinutes: timeRuleRun.thresholdMinutes,
           perMinute: timeRuleRun.perMinuteOut,
           perMinuteAuto: timeRuleRun.perMinuteAuto,
+          ...(timeRuleRun.curve ? {
+            curvePoints: timeRuleRun.curvePoints.slice(),
+            naturalBuckets: Number((totalNaturalBuckets / trials).toFixed(3)),
+            bucketsEquiv: Number(((totalBuckets + totalNaturalBuckets) / trials).toFixed(2)),
+          } : {}),
           buckets: Number((totalBuckets / trials).toFixed(2)),
           taiha: Number((totalBucketsTaiha / trials).toFixed(2)),
           chuuha: Number((totalBucketsChuuha / trials).toFixed(2)),
           shouhai: Number((totalBucketsShouhai / trials).toFixed(2)),
           naturalShips: Number((totalNaturalShips / trials).toFixed(2)),
           naturalMinutes: Math.round(totalUnbucketedMin / trials),
-          naturalCost: Math.round((totalUnbucketedMin / trials) * timeRuleRun.perMinute),
+          naturalCost: timeRuleRun.curve ? Math.round((totalNaturalBuckets / trials) * timeRuleRun.bucketCost) : Math.round((totalUnbucketedMin / trials) * timeRuleRun.perMinute),
           bucketedMinutes: Math.round(totalBucketedMin / trials),
           naturalChuuha: Number((totalNaturalChuuha / trials).toFixed(2)),
           naturalChuuhaMinutes: Math.round(totalNaturalChuuhaMin / trials),

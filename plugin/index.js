@@ -962,18 +962,19 @@ function buildEquipSpecObj(slotSpec, $equips) {
   const objSpec = typeof slotSpec === 'object' ? slotSpec : { name: String(slotSpec) }
   const mst = $equips[mstId] || {}
   const displayName = tr(mst.api_name) || objSpec.name || (mstId > 0 ? `#${mstId}` : '?')
+  const reqLv = Math.max(0, Number(objSpec.minLv) || 0, Number(objSpec.lv) || 0)
+  const reqAlv = Math.max(0, Number(objSpec.minAlv) || 0, Number(objSpec.alv) || 0)
   let label = displayName
-  if (objSpec.lv > 0) label += ` ★${objSpec.lv}`
-  else if (objSpec.minLv > 0) label += ` ★≥${objSpec.minLv}`
-  if (objSpec.alv > 0) label += ` 熟练${objSpec.alv}`
+  if (reqLv >= 10) label += ` ★${reqLv}`
+  else if (reqLv > 0) label += ` ★≥${reqLv}`
+  if (reqAlv >= 7) label += ` 熟练${reqAlv}`
+  else if (reqAlv > 0) label += ` 熟练≥${reqAlv}`
   const memId = Number(objSpec.memId || 0)
   const specObj = {
     masterId: mstId,
     memId: memId || undefined,
-    lv: objSpec.lv != null ? Number(objSpec.lv) : undefined,
-    minLv: objSpec.minLv != null ? Number(objSpec.minLv) : undefined,
-    alv: objSpec.alv != null ? Number(objSpec.alv) : undefined,
-    minAlv: objSpec.minAlv != null ? Number(objSpec.minAlv) : undefined,
+    minLv: reqLv > 0 ? reqLv : undefined,
+    minAlv: reqAlv > 0 ? reqAlv : undefined,
   }
   return { mstId, memId, displayName, label, specObj }
 }
@@ -981,11 +982,11 @@ function buildEquipSpecObj(slotSpec, $equips) {
 function isStricterEquipSpec(wanted, existing) {
   if (!wanted || !existing) return false
   if (Number(wanted.memId || 0) > 0 && !(Number(existing.memId || 0) > 0)) return true
-  const wLv = Number(wanted.lv || wanted.minLv || 0)
-  const eLv = Number(existing.lv || existing.minLv || 0)
+  const wLv = Math.max(0, Number(wanted.minLv) || 0, Number(wanted.lv) || 0)
+  const eLv = Math.max(0, Number(existing.minLv) || 0, Number(existing.lv) || 0)
   if (wLv > 0 && wLv > eLv) return true
-  const wAlv = Number(wanted.alv || wanted.minAlv || 0)
-  const eAlv = Number(existing.alv || existing.minAlv || 0)
+  const wAlv = Math.max(0, Number(wanted.minAlv) || 0, Number(wanted.alv) || 0)
+  const eAlv = Math.max(0, Number(existing.minAlv) || 0, Number(existing.alv) || 0)
   if (wAlv > 0 && wAlv > eAlv) return true
   return false
 }
@@ -1159,9 +1160,7 @@ function resolvePlanAgainstStore(planInput, state) {
       memId: memId || undefined,
       name: displayName,
       label,
-      lv: specObj.lv,
       minLv: specObj.minLv,
-      alv: specObj.alv,
       minAlv: specObj.minAlv,
       status,
       mismatchDetail: mismatchDetail || undefined,
