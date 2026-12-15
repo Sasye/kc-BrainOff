@@ -147,6 +147,21 @@
   .lbas-info, .lbas-preview, .lbas-bases { font-size: 12px; }
   .lbas-bases > div { margin-bottom: 4px; }
   .lbas-result { margin: 10px 0; padding-top: 8px; border-top: 1px solid rgba(37, 52, 86, 0.7); font-size: 12px; }
+  /* Wave 104: 支援舰队 panel (sim form; maps with supportAllowed in /api/maps); .sup-row data-src = off | 1..4 | custom */
+  .sup-panel { margin-top: 12px; border-top: 1px dashed var(--border); padding-top: 10px; }
+  .sup-head { font-size: 13px; font-weight: 700; margin-bottom: 8px; }
+  .sup-row { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .sup-row[data-src="off"] .sup-on-only { display: none !important; }
+  .sup-row:not([data-src="custom"]) .sup-custom-only { display: none !important; }
+  .sup-row select { font-size: 12px; padding: 5px 8px; }
+  .sup-picks { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 4px; }
+  .sup-picks select { width: 100%; min-width: 0; }
+  .sup-info, .sup-hint { font-size: 12px; }
+  .sup-hint { color: var(--muted); margin-top: 8px; }
+  .sup-result { margin: 10px 0; padding-top: 8px; border-top: 1px solid rgba(37, 52, 86, 0.7); font-size: 12px; }
+  .sup-result .sup-fleet { margin-bottom: 8px; }
+  .sup-result .ship-table { margin-top: 4px; width: auto; min-width: 360px; }
+  .sup-result .ship-table th, .sup-result .ship-table td { padding: 3px 12px 3px 6px; }
 </style>
 </head>
 <body>
@@ -184,7 +199,7 @@
         </div>
         <div class="field">
           <label>目标海域</label>
-          <select id="optMap" onchange="updateBattleNodesHint(); renderRouteChoiceSelectors('opt'); renderLbasPanel('opt'); updateGaugeLeftInput('opt')"></select>
+          <select id="optMap" onchange="updateBattleNodesHint(); renderRouteChoiceSelectors('opt'); renderLbasPanel('opt'); renderSupportPanel('opt'); updateGaugeLeftInput('opt')"></select>
         </div>
         <div class="field" id="optRouteChoicesWrap" style="display:none;" title="能動分岐（玩家选路点）：默认 = 全局寻优在可优化的分岐点上自行搜索，模板模式按海域默认路线；指定后固定该选择">
           <label>能動分岐（选路）</label>
@@ -362,12 +377,20 @@
         <label class="check" title="仅全局模式且目标为 Boss A胜：每一步微调被接受时，配对 S 胜差的单侧 95% 下界须 ≥ -2pp（模板模式忽略；其他目标报错）"><input type="checkbox" id="optSGuard" /> S胜非劣约束(仅全局·A胜)</label>
         <div class="field" style="min-width:100px" title="「推送到 POI」/「+ 追加方案」时方案对应的舰队（POI 一键筛选按该舰队比对编成）">
           <label>推送到舰队</label>
-          <select id="optPushFleet">
+          <select id="optPushFleet" onchange="refreshSupportPushUi('opt')">
             <option value="1" selected>第1舰队</option>
             <option value="2">第2舰队</option>
             <option value="3">第3舰队</option>
             <option value="4">第4舰队</option>
           </select>
+        </div>
+        <div class="field" id="optPushSupWrap" style="min-width:250px;display:none;" title="方案带支援舰队时，本队与支援作为同一组方案一起推送；自动 = 来自第N舰队的支援回到第N舰队，其余选本队以外、优先不在远征的空闲舰队；本队、道中、决战须在不同舰队">
+          <label>支援推送到（道中 / 决战）</label>
+          <div style="display:flex;gap:4px;align-items:center;">
+            <select id="optPushNodeFleet" onchange="refreshSupportPushUi('opt')"><option value="auto" selected>自动</option><option value="2">第2舰队</option><option value="3">第3舰队</option><option value="4">第4舰队</option></select>
+            <select id="optPushBossFleet" onchange="refreshSupportPushUi('opt')"><option value="auto" selected>自动</option><option value="2">第2舰队</option><option value="3">第3舰队</option><option value="4">第4舰队</option></select>
+          </div>
+          <div id="optPushSupInfo" style="font-size:11.5px;"></div>
         </div>
         <div id="optAutoRWPreview" style="width:100%;font-size:11.5px;color:var(--muted, #94a3b8);display:none;"></div>
         <div class="field" style="min-width:110px">
@@ -423,6 +446,7 @@
         <span id="optStatus" class="status-msg"></span>
       </div>
       <div id="optLbasWrap" class="lbas-panel hidden" data-mode="off"></div>
+      <div id="optSupportWrap" class="sup-panel hidden"></div>
     </div>
     <div id="optResults"></div>
   </section>
@@ -571,17 +595,22 @@
         <button class="btn-sec" onclick="optimizeCustomFleet()" title="把当前自定义配队作为固定阵容，切到寻优页，只寻优配装/格位/站位/阵型">固定此阵容去寻优</button>
         <label class="check" style="font-size:12px;"><input type="checkbox" id="customLockOrder" /> 锁定站位</label>
         <label class="check" style="font-size:12px;" title="推送方案对应的舰队（POI 一键筛选按该舰队比对编成）">推送到
-          <select id="simPushFleet" style="margin-left:4px;">
+          <select id="simPushFleet" style="margin-left:4px;" onchange="refreshSupportPushUi('sim')">
             <option value="1" selected>第1舰队</option>
             <option value="2">第2舰队</option>
             <option value="3">第3舰队</option>
             <option value="4">第4舰队</option>
           </select></label>
+        <span id="simPushSupWrap" style="display:none;font-size:12px;" title="开了支援时，本队与支援作为同一组方案一起推送；自动 = 第N舰队的支援回到第N舰队，自定义的支援选本队以外、优先不在远征的空闲舰队">支援推到 道中
+          <select id="simPushNodeFleet" onchange="refreshSupportPushUi('sim')"><option value="auto" selected>自动</option><option value="2">第2舰队</option><option value="3">第3舰队</option><option value="4">第4舰队</option></select> 决战
+          <select id="simPushBossFleet" onchange="refreshSupportPushUi('sim')"><option value="auto" selected>自动</option><option value="2">第2舰队</option><option value="3">第3舰队</option><option value="4">第4舰队</option></select>
+          <span id="simPushSupInfo"></span></span>
         <button class="btn-sec" onclick="pushCustomToPoi(this, false)" title="将当前自定义阵容与装备写入 poi/brainoff/plan.json，替换当前方案">推送到 POI</button>
         <button class="btn-sec" onclick="pushCustomToPoi(this, true)" title="将当前自定义阵容追加到 POI 方案集，可多套切换">+ 追加方案</button>
       </div>
       <div id="customPreview" style="margin-top:10px; font-size:13px; color:var(--accent);"></div>
       <div id="simLbasWrap" class="lbas-panel hidden" data-mode="off"></div>
+      <div id="simSupportWrap" class="sup-panel hidden"></div>
     </div>
 
     <div class="grid-3" id="fleetSlots"></div>
@@ -713,6 +742,7 @@ function optimizeCustomFleet() {
   document.getElementById('optLockOrder').checked = document.getElementById('customLockOrder').checked;
   const simMap = document.getElementById('simMap').value;
   if (simMap) document.getElementById('optMap').value = simMap;
+  renderSupportPanel('opt'); // Wave 104 M3 (the map changed without its onchange)
   switchTab('opt');
   runOptimize();
 }
@@ -850,6 +880,8 @@ async function loadAllData() {
 
   if (!CUSTOM_FLEET.length) importPortFleet(0);
   else renderCustomFleet();
+  renderSupportPanel('sim'); // Wave 104: support fleets (after the main fleet: its ships are flagged in the pickers)
+  renderSupportPanel('opt'); // Wave 104 M3: support fleets in the optimizer (automatic / port fleet / custom)
   renderIntel();
 }
 
@@ -874,6 +906,7 @@ function onSimMapChange() {
   CUSTOM_NODE_FORMATIONS = {};
   renderRouteChoiceSelectors('sim');
   renderLbasPanel('sim');
+  renderSupportPanel('sim'); // Wave 104
   updateGaugeLeftInput('sim');
   updateCustomPreview();
 }
@@ -1048,6 +1081,7 @@ function updateCustomPreview() {
     : '';
   document.getElementById('customPreview').innerHTML =
     `已选 ${ships.length} 舰 | 航速: ${minSpd >= 10 ? '高速' : '低速'} | ${m ? `${esc(m.name)} 空优线 ${esc(m.targetAirAS)} / 空确线 ${esc(m.targetAirASPlus)}${m.losReq ? ` / 33式索敌(Cn${esc(m.losCn)}) ≥ ${esc(m.losReq)}` : ''}` : ''}${nfBadge}`;
+  syncSupportPanel('sim'); // Wave 104: main-fleet ships flagged / blocked in the support pickers (also re-renders on a programmatic map change)
 }
 
 async function autoEquipCurrent(aimASPlus, ddAACI) {
@@ -1378,7 +1412,7 @@ function renderResultBlock(res, titleHtml, extraHtml = '', plan = null) {
         <div class="kpi"><div class="k">场均桶耗 / 综合成本</div><div class="v">${cost.buckets} 🪣</div><div class="sub">油${cost.fuel ?? '-'} 弹${cost.ammo ?? '-'} 钢${cost.steel ?? '-'} 铝${cost.bauxite} · 每S综合 ${cost.costPerBossS ?? '-'}${costCiText}${gainText} (${bucketRuleText(cw)}${esc(cwRw)})${bbText}</div></div>
       </div>
       ${res.routeChoices && Object.keys(res.routeChoices).length ? `<div style="margin-top:6px;font-size:12px;">🧭 能動分岐(选路): <b>${esc(routeChoicesText(res.routeChoices))}</b></div>` : ''}${transportHtml(res)}${targetKpiHtml(res)}${nodeStatsHtml(res)}
-      ${compNoticeHtml}${compDataHtml}${sunkWarn}${unsupHtml}${res.formationNotice ? `<div style="margin-top:6px;font-size:12px;color:var(--amber);">⚠️ 阵形提示: ${esc(res.formationNotice)}</div>` : ''}${specialAttackHtml(res, plan)}${lbasResultHtml(res.lbas)}
+      ${compNoticeHtml}${compDataHtml}${sunkWarn}${unsupHtml}${res.formationNotice ? `<div style="margin-top:6px;font-size:12px;color:var(--amber);">⚠️ 阵形提示: ${esc(res.formationNotice)}</div>` : ''}${specialAttackHtml(res, plan)}${lbasResultHtml(res.lbas)}${supportResultHtml(res.support, res.avgCost)}
       <div class="grid-2">
         <div>
           <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">各舰大破率 (劝退元凶定位)</div>
@@ -1445,6 +1479,11 @@ async function runCustomSim() {
     if (simRc) payload.routeChoices = simRc;
     const simLbas = lbasPayload('sim'); // Phase L
     if (simLbas) payload.lbas = simLbas;
+    // Wave 104: support fleets (only maps with supportAllowed, only when 道中 / 决战 is on)
+    const supErr = supportPayloadError('sim');
+    if (supErr) throw new Error(supErr);
+    const simSupport = supportPayload('sim');
+    if (simSupport) payload.support = simSupport;
     const res = await fetch('/api/sim', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1457,7 +1496,7 @@ async function runCustomSim() {
     const qSimInfo = (data.queueWaitMs >= 200) ? ` · 排队 ${(data.queueWaitMs / 1000).toFixed(2)}s / 总耗时 ${((data.totalElapsedMs ?? data.elapsedMs) / 1000).toFixed(2)}s` : '';
     const cmSim = (data.costModel && data.costModel.auto ? ` · 权重 ${rwText(data.costModel.resourceWeights)}(自动)` : '') + costRuleStatus(data);
     st.textContent = `完成 (${data.elapsedMs}ms${qSimInfo})${cmSim}${data.gaugeLeft != null ? ` · phase=${data.gaugePhase}${gaugeLeftText(data)}` : ''}`;
-    document.getElementById('simResult').innerHTML = mapWarnHtml(data.mapWarnings) + lbasRequestHtml(data) + renderResultBlock(
+    document.getElementById('simResult').innerHTML = mapWarnHtml(data.mapWarnings) + lbasRequestHtml(data) + supportRequestHtml(data) + renderResultBlock(
       data.result,
       `<span class="rank-tag">${esc(data.result.mapId)} 自定义模拟结果</span>${glCardTag(data.result)}`,
       effFormHtml(data.result) // Wave 42
@@ -1510,6 +1549,8 @@ async function runOptimize() {
     if (rgV.length) phaseA.requireGroups = rgV;
     const rfV = splitList(document.getElementById('optRequireFlagShip').value);
     if (rfV.length) phaseA.requireFlagShip = rfV;
+    const supErr = supportPayloadError('opt'); // Wave 104 M3
+    if (supErr) { st.textContent = supErr; return; }
     st.textContent = mode === 'global' ? '全局寻优中（全舰种路由普查 + 局部邻域微调 + 独立精测；做到收敛后再做一遍独立搜索并精确终选，通常 1～6 分钟，较慢的电脑会更久）...' : '正在搜索预设模板与配装...';
     const res = await fetch('/api/optimize', {
       method: 'POST',
@@ -1554,6 +1595,7 @@ async function runOptimize() {
         ...(document.getElementById('optSGuard').checked ? { sGuard: true } : {}), // Wave 62 (global + bossA only)
         ...phaseCPayload(),
         ...(lbasPayload('opt') ? { lbas: lbasPayload('opt') } : {}),
+        ...(supportPayload('opt') ? { support: supportPayload('opt') } : {}), // Wave 104 M3
       }),
     });
     const data = await res.json();
@@ -1569,6 +1611,7 @@ async function runOptimize() {
     LAST_OPT_PARETO = data.paretoAlt || null;
     LAST_OPT_MAP = data.mapId || document.getElementById('optMap').value || '';
     LAST_OPT_NIGHT_ON_BOSS = typeof data.nightOnBoss === 'boolean' ? data.nightOnBoss : null;
+    refreshSupportPushUi('opt'); // Wave 104 M3: the support slot selectors follow the TOP
     const statInfo = data.stats ? ` · 普查 ${data.stats.rawSkeletons}${data.skeletonSpace ? `/${data.skeletonSpace.ways.toLocaleString()}` : ''}${data.stats.truncatedSkeletons ? '(已截断，分层抽样)' : ''} 骨架 / 评估 ${data.stats.evaluatedConfigs} 方案 / ${data.stats.totalSimSorties.toLocaleString()} 场` : '';
     const condInfo = data.condUsed === 'snapshot' ? '快照士气' : `士气=${data.condUsed ?? 49}`;
     const weightInfo = (data.compWeightMode === 'empirical' ? '经验编成权重' : (data.compPrior === 'rates' ? 'Wiki/KCNav出现率' : 'Wiki等权'))
@@ -1594,7 +1637,7 @@ async function runOptimize() {
       ? `<div class="panel" style="border-color:rgba(248,113,113,0.65);background:rgba(248,113,113,0.10);color:#fca5a5;padding:10px 14px;font-size:13px;">⚠️ <b>严重截断提示：</b>受总墙钟配额限制（含排队 ${((data.queueWaitMs || 0) / 1000).toFixed(1)}s），最终独立复验被压缩至 <b>${data.stats?.effectiveFinalTrials ?? '?'}</b> 场（截断阶段: ${esc(truncStageText)}），TOP 方案间排序差异不可靠。建议错峰并发或在机器空闲时重新运行。</div>`
       : (data.truncatedByWallClock && data.truncationMild
         // Wave 36: only an optional search was cut (main search + final re-check complete) -> mild note
-        ? `<div class="panel" style="border-color:rgba(148,163,184,0.45);background:rgba(148,163,184,0.08);padding:10px 14px;font-size:13px;">ℹ️ 提示：可选附加步骤因时间预算未完整执行（${esc(truncStageText)}），${truncStageText.includes('收尾精修') ? '#1 少做了最后一轮邻域复查，其余搜索与最终复验完整' : '不影响 TOP 方案与最终复验'}；可在机器空闲时重试以补全。</div>`
+        ? `<div class="panel" style="border-color:rgba(148,163,184,0.45);background:rgba(148,163,184,0.08);padding:10px 14px;font-size:13px;">ℹ️ 提示：可选附加步骤因时间预算未完整执行（${esc(truncStageText)}），${esc(data.truncationMildEffect || '其余搜索与最终复验完整')}；可在机器空闲时重试以补全。</div>`
         : (data.truncatedByWallClock
           ? `<div class="panel" style="border-color:rgba(251,191,36,0.55);background:rgba(251,191,36,0.08);color:var(--amber);padding:10px 14px;font-size:13px;">⚠️ 提示：本次全局寻优触及时间预算上限并提前收敛（实际复验 ${data.stats?.effectiveFinalTrials ?? '?'} 场，截断阶段: ${esc(truncStageText)}），结果依赖机器负载；如需完整精搜可增大搜索强度、错峰并发或在机器空闲时重试（命令行可用 --max-wall 0 取消墙钟上限）。</div>`
           : ''));
@@ -1680,7 +1723,7 @@ async function runOptimize() {
               </tr>
             `).join('')}
           </tbody>
-        </table>${item.auxNote ? `<div style="margin-top:6px;font-size:12px;color:var(--muted);">🔧 ${esc(item.auxNote)}</div>` : ''}
+        </table>${item.auxNote ? `<div style="margin-top:6px;font-size:12px;color:var(--muted);">🔧 ${esc(item.auxNote)}</div>` : ''}${optItemSupportHtml(item)}
         <div style="margin-top:10px;display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
           <button class="btn-sec" onclick="pushOptToPoi(${idx}, this, false)" title="写入 poi/brainoff/plan.json，替换当前方案并开启游戏内筛选与阵型提示">推送到 POI</button>
           <button class="btn-sec" onclick="pushOptToPoi(${idx}, this, true)" title="追加到 POI 多套方案集，可在插件顶部下拉切换">+ 追加方案</button>
@@ -1692,7 +1735,7 @@ async function runOptimize() {
         shipTable,
         item.specialAttack || null
       );
-    }).join('') + costTieHtml(data) + paretoHtml(data) + (data.finalTrialsReduced ? `<div class="panel" style="border-color:rgba(251,191,36,0.55);background:rgba(251,191,36,0.08);color:var(--amber);padding:8px 14px;font-size:12.5px;">⚠️ ${esc(data.finalTrialsReduced.notice || '最终复验场次因剩余时间不足被压缩')}</div>` : '') + ((data.sparkleCompareSkipped || data.templateStats?.sparkleCompareSkipped) ? `<div class="panel" style="color:var(--amber);padding:8px 14px;font-size:12.5px;">⚠️ 刷闪对照已跳过：${esc(data.sparkleCompareSkipped || data.templateStats.sparkleCompareSkipped)}</div>` : '');
+    }).join('') + costTieHtml(data) + paretoHtml(data) + (data.finalTrialsReduced ? `<div class="panel" style="border-color:rgba(251,191,36,0.55);background:rgba(251,191,36,0.08);color:var(--amber);padding:8px 14px;font-size:12.5px;">⚠️ ${esc(data.finalTrialsReduced.notice || '最终复验场次因剩余时间不足被压缩')}</div>` : '') + ((data.supportCompareSkipped || data.templateStats?.supportCompareSkipped) ? `<div class="panel" style="color:var(--amber);padding:8px 14px;font-size:12.5px;">⚠️ 有无支援对比已跳过：${esc(data.supportCompareSkipped || data.templateStats.supportCompareSkipped)}</div>` : '') + ((data.sparkleCompareSkipped || data.templateStats?.sparkleCompareSkipped) ? `<div class="panel" style="color:var(--amber);padding:8px 14px;font-size:12.5px;">⚠️ 刷闪对照已跳过：${esc(data.sparkleCompareSkipped || data.templateStats.sparkleCompareSkipped)}</div>` : '');
   } catch (e) {
     st.textContent = '错误: ' + e.message;
   } finally {
@@ -1823,7 +1866,8 @@ async function pushPlanPayloadToPoi(payload, btn) {
     if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
     if (btn) {
       const cnt = Array.isArray(d.plans) ? d.plans.length : 1;
-      btn.textContent = payload.append ? `✓ 已追加 (共${cnt}套)` : '✓ 已推送到 POI';
+      const nSup = Array.isArray(payload.plans) ? payload.plans.filter((p) => p.role === 'support').length : 0; // (Wave 104 M3)
+      btn.textContent = (payload.append ? `✓ 已追加 (共${cnt}套)` : '✓ 已推送到 POI') + (nSup ? ` · 含 ${nSup} 支支援` : '');
       btn.style.borderColor = 'var(--green)';
       btn.style.color = 'var(--green)';
       setTimeout(() => {
@@ -1862,12 +1906,11 @@ function pushOptItemToPoi(item, mapId, btn, append) {
   const bossNight = typeof item.nightOnBoss === 'boolean' ? item.nightOnBoss
     : (typeof LAST_OPT_NIGHT_ON_BOSS === 'boolean' ? LAST_OPT_NIGHT_ON_BOSS : true);
   if (mapObj && mapObj.bossNode) nightNodes[mapObj.bossNode] = bossNight;
-  pushPlanPayloadToPoi({
+  const mainPlan = {
     id: planFleetId(mapId, item.ships), // Wave 62: append keeps different fleets apart, updates the same fleet
     map: mapId,
     title,
     fleetIndex: pushFleetOf('opt'),
-    append: Boolean(append),
     formations,
     routeChoices,
     nightNodes: Object.keys(nightNodes).length ? nightNodes : undefined,
@@ -1879,7 +1922,10 @@ function pushOptItemToPoi(item, mapId, btn, append) {
       slots: s.equipItems || [],
       exSlot: s.exEquipItem || null,
     })),
-  }, btn);
+  };
+  // Wave 104 M3: the entry's support fleets go along as plans of one group (their fleets from the slot selectors)
+  const sups = optItemSupportsForPush(item);
+  pushWithSupports('opt', mainPlan, sups, btn, append);
 }
 
 function pushOptToPoi(idx, btn, append) {
@@ -1922,19 +1968,19 @@ function pushCustomToPoi(btn, append) {
   const digest = planShipDigest(ships.map((s) => s.name));
   const notes = [planFormationsNote(formations || { default: fm })];
   if (routeChoices && Object.keys(routeChoices).length) notes.push(`分歧 ${Object.entries(routeChoices).map(([a, b]) => `${a}→${b}`).join(',')}`);
-  pushPlanPayloadToPoi({
+  const mainPlan = {
     id: planFleetId(mapId, ships),
     map: mapId,
     title: `${mapId || '自定义'} 手动配队${digest ? ' · ' + digest : ''}`,
     fleetIndex: pushFleetOf('sim'),
-    append: Boolean(append),
     formations,
     routeChoices,
     nightNodes,
     bossNight: nightOnBoss,
     note: notes.join(' | '),
     ships,
-  }, btn);
+  };
+  pushWithSupports('sim', mainPlan, simSupportsForPush(), btn, append); // Wave 104 M3
 }
 // Wave 62: the formations a custom simulation requests (same as the runCustomSim payload: formation, nodeFormations kept from
 // the optimizer, bossFormation at the boss node -- /api/sim applies bossFormation last)
@@ -2335,6 +2381,486 @@ function lbasResultHtml(lb) {
     ${ja || nodes ? `<div class="pill-list">${ja}${nodes}</div>` : ''}
     ${raid}${cost}${ret}${warns}
   </div>`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Wave 104: 支援舰队 (前卫支援 = 道中支援 / 艦隊決戦支援 = 决战支援) panel for the sim form (shown only for maps that declare
+// supportAllowed in /api/maps, i.e. world 5), body.support for /api/sim, the request echo (supportRequest) and the result
+// block (result.support + avgCost.supportCost). The choice lives in SUPPORT_UI[prefix] (kept across map changes); default =
+// both off, and nothing is sent unless 道中 / 决战 is on. The main fleet (sim: the custom fleet) is flagged / blocked in the
+// pickers because the server rejects a ship in two fleets (400 INVALID_SUPPORT).
+// ---------------------------------------------------------------------------------------------------------------------
+const SUP_KINDS = ['node', 'boss'];
+const SUP_KIND_LABEL = { node: '道中支援', boss: '决战支援' };
+const SUP_KIND_SUB = { node: '前卫支援 · 非 Boss 战斗点；开幕夜战点只来炮击 / 雷击支援，航空战点只来航空支援', boss: '舰队决战支援 · 仅 Boss 点' };
+const SUP_COND_LABEL = { none: '不闪（士气 49）', flag: '旗舰闪', all: '全闪', snapshot: '按快照士气' };
+const SUP_DEFAULT_COND = { node: 'all', boss: 'flag' };
+const SUP_TYPE_LABEL = { shelling: '炮击支援', aerial: '航空支援', asw: '对潜支援', torpedo: '雷击支援' };
+const SUPPORT_UI = {}; // prefix -> { node: { src: 'off' | '1'..'4' | 'custom', ships: [rosterId x 6, 0 = empty], cond }, boss: {...} }
+const supOther = (kind) => (kind === 'node' ? 'boss' : 'node');
+const supNum = (x, d = 1) => (x == null || x === '' || !Number.isFinite(Number(x)) ? '—' : String(Math.round(Number(x) * 10 ** d) / 10 ** d));
+const supPct = (x) => (supNum(x, 1) === '—' ? '—' : supNum(x, 1) + '%'); // value already in % (0..100)
+const supPct01 = (x) => (x == null || x === '' || !Number.isFinite(Number(x)) ? '—' : supNum(Number(x) * 100, 1) + '%'); // 0..1
+
+function supportState(prefix) {
+  if (!SUPPORT_UI[prefix]) {
+    SUPPORT_UI[prefix] = Object.fromEntries(SUP_KINDS.map((k) => [k, { src: 'off', ships: [0, 0, 0, 0, 0, 0], cond: SUP_DEFAULT_COND[k] }]));
+  }
+  return SUPPORT_UI[prefix];
+}
+// the form's map when it allows support, else null
+function supportMap(prefix) {
+  const m = MAPS_BY_ID[(document.getElementById(prefix + 'Map') || {}).value];
+  return m && m.supportAllowed === true ? m : null;
+}
+// rosterIds of the form's main fleet (sim: the custom fleet)
+function supportMainIds(prefix) {
+  return new Set(prefix === 'sim' ? CUSTOM_FLEET.filter((x) => x.rosterId > 0).map((x) => x.rosterId) : []);
+}
+const supShipMap = () => new Map(((PORT && PORT.ships) || []).map((s) => [s.rosterId, s]));
+const supFleetIds = (n) => { const f = ((PORT && PORT.fleets) || [])[n - 1]; return f && Array.isArray(f.shipRosterIds) ? f.shipRosterIds.filter(Boolean) : []; };
+// rosterIds a support row would dispatch (port fleet = the snapshot's members)
+function supportRowIds(prefix, kind) {
+  const k = supportState(prefix)[kind];
+  if (k.src === 'off') return [];
+  if (k.src === 'custom') return k.ships.filter((x) => x > 0);
+  return supFleetIds(Number(k.src));
+}
+
+// 关闭 / 第2~4舰队 (the 1st fleet cannot go on an expedition: Wave 105 §88-5.2; members in brief, DD count, [本队] / [远征中] / [入渠中]) / 自定义舰娘
+function supportFleetOptionsHtml(prefix) {
+  const byId = supShipMap();
+  const main = supportMainIds(prefix);
+  const fleets = (PORT && PORT.fleets) || [];
+  let html = '<option value="off">关闭</option>';
+  // Wave 104 M3: the optimizer builds the support from the ships / items each candidate main fleet leaves free
+  if (prefix === 'opt') html += '<option value="auto">自动编成（用本队剩下的舰船与装备）</option>';
+  for (let i = 1; i < 4; i++) {
+    const ids = supFleetIds(i + 1);
+    const ships = ids.map((id) => byId.get(id)).filter(Boolean);
+    let label = `第${i + 1}舰队`;
+    let dis = false;
+    if (!fleets[i]) { label += '（港区快照中没有）'; dis = true; } else if (!ships.length) { label += '（空）'; dis = true; } else {
+      const dd = ships.filter((s) => Number(s.stype) === 2).length;
+      label += `: ${ships.slice(0, 3).map((s) => s.name).join('/')}${ships.length > 3 ? '/…' : ''}（${ships.length}艘·驱逐${dd}）`;
+      const ov = ids.filter((id) => main.has(id)).length;
+      if (ov) { label += ov === ids.length ? ' [本队]' : ' [与本队重叠]'; dis = true; }
+      if (ships.some((s) => s.inExpedition)) label += ' [远征中]';
+      if (ships.some((s) => s.inDock)) label += ' [入渠中]';
+    }
+    html += `<option value="${i + 1}"${dis ? ' disabled' : ''}>${esc(label)}</option>`;
+  }
+  return html + '<option value="custom">自定义舰娘</option>';
+}
+
+// custom picker: every port ship (same order as the main fleet picker); main-fleet ships disabled, the other support row's marked
+function supportShipOptionsHtml(prefix, kind) {
+  const main = supportMainIds(prefix);
+  const other = new Set(supportRowIds(prefix, supOther(kind)));
+  const otherLabel = SUP_KIND_LABEL[supOther(kind)];
+  return '<option value="0">-- 空位 --</option>' + ((PORT && PORT.ships) || []).map((s) => {
+    const inMain = main.has(s.rosterId);
+    const tags = `${inMain ? ' [本队]' : ''}${other.has(s.rosterId) ? ` [${otherLabel}]` : ''}${s.inExpedition ? ' [远征中]' : ''}${s.inDock ? ' [入渠中]' : ''}`;
+    return `<option value="${esc(s.rosterId)}"${inMain ? ' disabled' : ''}>${esc(s.name)} (${esc(s.typeName)} Lv${esc(s.lv)}${s.cond != null ? ' 士气' + esc(s.cond) : ''})${esc(tags)}</option>`;
+  }).join('');
+}
+
+function renderSupportPanel(prefix) {
+  const wrap = document.getElementById(prefix + 'SupportWrap');
+  if (!wrap) return;
+  const m = supportMap(prefix);
+  if (!m || !PORT) { wrap.innerHTML = ''; wrap.classList.add('hidden'); wrap.dataset.map = ''; return; }
+  const st = supportState(prefix);
+  const p = prefix;
+  const condOpts = (kind) => Object.entries(SUP_COND_LABEL).map(([v, l]) => `<option value="${v}">${esc(l)}${v === SUP_DEFAULT_COND[kind] ? '（默认）' : ''}</option>`).join('');
+  const row = (kind) => `
+    <div class="sup-row" id="${p}SupRow_${kind}" data-src="off">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;"><b>${esc(SUP_KIND_LABEL[kind])}</b><span style="font-size:11.5px;color:var(--muted);">${esc(SUP_KIND_SUB[kind])}</span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
+        <div class="field" style="flex:1;min-width:200px;"><label>舰队</label><select id="${p}SupSrc_${kind}" onchange="onSupportChange('${p}', '${kind}')"></select></div>
+        <div class="field sup-on-only" style="min-width:130px;"><label>刷闪</label><select id="${p}SupCond_${kind}" onchange="onSupportChange('${p}', '${kind}')">${condOpts(kind)}</select></div>
+      </div>
+      <div class="sup-picks sup-custom-only">${[0, 1, 2, 3, 4, 5].map((j) => `<select id="${p}SupShip_${kind}_${j}" title="${j === 0 ? '旗舰' : '僚舰 ' + (j + 1)}" onchange="onSupportChange('${p}', '${kind}')"></select>`).join('')}</div>
+      <div id="${p}SupInfo_${kind}" class="sup-info"></div>
+    </div>`;
+  // Wave 104 M3: the optimizer form adds the automatic fleets, a type preference and the with / without support comparison
+  const optExtra = p === 'opt' ? `
+    <div class="sup-extra" id="optSupExtra" style="display:none;margin-top:8px;gap:12px;flex-wrap:wrap;align-items:flex-end;">
+      <div class="field" style="min-width:160px;"><label>自动编成类型</label><select id="optSupType" onchange="updateSupportMarks('opt')"><option value="auto">自动（炮击优先，编不成再航空）</option><option value="shelling">炮击支援</option><option value="aerial">航空支援</option><option value="asw">对潜支援</option></select></div>
+      <label class="check" title="寻优结束后，#1 本队不变，用同一批随机数比较 无支援 / 仅道中 / 仅决战 / 双支援（成本目标另比轻量 2 战舰 + 2 驱逐），按本次目标给出推荐（只推荐，不改 #1）"><input type="checkbox" id="optSupCompare" checked /> 有无支援对比</label>
+    </div>` : '';
+  wrap.innerHTML = `
+    <div class="sup-head">🛟 支援舰队 · ${esc(m.id)} <span style="font-size:11.5px;color:var(--muted);font-weight:400;">${p === 'opt' ? '默认关闭；开启后每个候选都按带支援的模拟评分，结果卡片列出支援编成与对比' : '默认关闭；开启后结果含支援到场率 / 伤害 / 击沉 / 消耗（支援消耗计入综合成本）'}</span></div>
+    <div class="grid-2">${SUP_KINDS.map(row).join('')}</div>${optExtra}
+    <div class="sup-hint">需至少 2 艘驱逐（海防舰不算）；道中支援在非 Boss 战斗点判定到场（开幕夜战点只来炮击 / 雷击支援，航空战点只来航空支援，空袭点不来），决战支援只在 Boss 点；每次出击固定扣满油 50% 与满弹 80%（正规空母 + 轻母 + 水母 ≥ 3 时 40%），不论是否到场（wiki）。</div>`;
+  wrap.classList.remove('hidden');
+  wrap.dataset.map = m.id;
+  for (const kind of SUP_KINDS) {
+    const condEl = document.getElementById(`${p}SupCond_${kind}`);
+    if (condEl) condEl.value = st[kind].cond;
+  }
+  updateSupportMarks(prefix);
+}
+
+// re-render on a map change the form did not announce (e.g. loadOptIntoCustom), else refresh the flags (main fleet changed)
+function syncSupportPanel(prefix) {
+  const wrap = document.getElementById(prefix + 'SupportWrap');
+  if (!wrap || !PORT) return;
+  const m = supportMap(prefix);
+  if ((m ? m.id : '') !== (wrap.dataset.map || '')) renderSupportPanel(prefix);
+  else if (m) updateSupportMarks(prefix);
+}
+
+// rebuild the source / ship options (flags depend on the main fleet and the other row) from SUPPORT_UI + the row summaries
+function updateSupportMarks(prefix) {
+  const st = supportState(prefix);
+  const p = prefix;
+  for (const kind of SUP_KINDS) {
+    const k = st[kind];
+    const row = document.getElementById(`${p}SupRow_${kind}`);
+    const srcEl = document.getElementById(`${p}SupSrc_${kind}`);
+    if (!row || !srcEl) continue;
+    srcEl.innerHTML = supportFleetOptionsHtml(p);
+    srcEl.value = k.src; // (a flagged / disabled fleet stays selected: the row summary says why the server will refuse it)
+    if (srcEl.value !== k.src) { k.src = 'off'; srcEl.value = 'off'; }
+    row.dataset.src = k.src;
+    if (k.src === 'custom') {
+      const opts = supportShipOptionsHtml(p, kind);
+      for (let j = 0; j < 6; j++) {
+        const sel = document.getElementById(`${p}SupShip_${kind}_${j}`);
+        if (!sel) continue;
+        sel.innerHTML = opts;
+        sel.value = String(k.ships[j] || 0);
+        if (sel.value !== String(k.ships[j] || 0)) { k.ships[j] = 0; sel.value = '0'; } // ship gone from a refreshed snapshot
+      }
+    }
+    const info = document.getElementById(`${p}SupInfo_${kind}`);
+    if (info) info.innerHTML = supportRowInfoHtml(p, kind);
+  }
+  const extra = document.getElementById(`${p}SupExtra`); // (Wave 104 M3: opt only, while a row is automatic)
+  if (extra) extra.style.display = SUP_KINDS.some((k) => st[k].src === 'auto') ? 'flex' : 'none';
+  refreshSupportPushUi(p);
+}
+
+// one row's summary: members (port fleet), ship / DD count, and what the server would refuse (red) or warn about (amber)
+function supportRowInfoHtml(prefix, kind) {
+  const k = supportState(prefix)[kind];
+  if (k.src === 'off') return '';
+  if (k.src === 'auto') return `<div style="color:var(--muted);">寻优时为每个候选本队用剩下的舰船与装备编成（不与本队或另一支支援共用舰船 / 装备；同款装备先给支援低 ★ 的那件；远征 / 入渠中的舰与本队同口径排除）· ${esc(SUP_COND_LABEL[k.cond] || k.cond)}</div>`;
+  const byId = supShipMap();
+  const main = supportMainIds(prefix);
+  const other = new Set(supportRowIds(prefix, supOther(kind)));
+  const ships = supportRowIds(prefix, kind).map((id) => byId.get(id)).filter(Boolean);
+  const names = (arr) => arr.map((s) => s.name).join('、');
+  const parts = [];
+  if (k.src !== 'custom') {
+    if (!ships.length) return `<div style="color:var(--red);">⛔ 第${esc(k.src)}舰队为空或不在港区快照中</div>`;
+    parts.push(`<div>${ships.map((s) => `<span class="eq-chip">${esc(s.name)} Lv${esc(s.lv)}${s.cond != null ? ' · 士气' + esc(s.cond) : ''}</span>`).join('')}</div>`);
+  }
+  const dd = ships.filter((s) => Number(s.stype) === 2).length;
+  parts.push(`<div style="color:var(--muted);">${esc(ships.length)} 艘 · 驱逐 ${esc(dd)} · ${esc(SUP_COND_LABEL[k.cond] || k.cond)}</div>`);
+  const errs = [];
+  const warns = [];
+  if (k.src === 'custom' && ships.length < 2) errs.push('自定义编成需 2~6 艘舰娘');
+  else if (dd < 2) warns.push('驱逐不足 2 艘，派不出支援（模拟会被拒绝）');
+  const inMain = ships.filter((s) => main.has(s.rosterId));
+  if (inMain.length) errs.push(`与本队共有 ${names(inMain)}（同一艘舰只能在一支舰队里）`);
+  const inOther = ships.filter((s) => other.has(s.rosterId));
+  if (inOther.length) errs.push(`与${SUP_KIND_LABEL[supOther(kind)]}共有 ${names(inOther)}`);
+  if (k.src === 'custom') {
+    const seen = new Set();
+    const dup = ships.filter((s) => (seen.has(s.rosterId) ? true : (seen.add(s.rosterId), false)));
+    if (dup.length) errs.push(`重复选择 ${names(dup)}`);
+  }
+  const exp = ships.filter((s) => s.inExpedition);
+  const dock = ships.filter((s) => s.inDock);
+  if (exp.length) warns.push(`${names(exp)} 正在远征：实际派不出，按现状模拟`);
+  if (dock.length) warns.push(`${names(dock)} 正在入渠：实际派不出，按现状模拟`);
+  return parts.join('') + errs.map((e) => `<div style="color:var(--red);">⛔ ${esc(e)}</div>`).join('') + warns.map((w) => `<div style="color:var(--amber);">⚠️ ${esc(w)}</div>`).join('');
+}
+
+function onSupportChange(prefix, kind) {
+  const k = supportState(prefix)[kind];
+  const p = prefix;
+  const prevSrc = k.src;
+  const srcEl = document.getElementById(`${p}SupSrc_${kind}`);
+  if (srcEl) k.src = srcEl.value || 'off';
+  const condEl = document.getElementById(`${p}SupCond_${kind}`);
+  if (condEl && condEl.value) k.cond = condEl.value;
+  if (prevSrc === 'custom' && k.src === 'custom') { // (the ship selects are filled only while the row is 自定义)
+    for (let j = 0; j < 6; j++) {
+      const sel = document.getElementById(`${p}SupShip_${kind}_${j}`);
+      if (sel) k.ships[j] = Number(sel.value) || 0;
+    }
+  }
+  // 第N舰队 -> 自定义 starts from that fleet's members (only while every slot is still empty), like LBAS 手动
+  if (k.src === 'custom' && /^[2-4]$/.test(prevSrc) && !k.ships.some(Boolean)) {
+    const ids = supFleetIds(Number(prevSrc));
+    k.ships = [0, 1, 2, 3, 4, 5].map((j) => ids[j] || 0);
+  }
+  updateSupportMarks(prefix);
+}
+
+// client-side check before /api/sim (the server checks the rest: 2 DD, conflicts, inventory -> 400 INVALID_SUPPORT)
+function supportPayloadError(prefix) {
+  if (!supportMap(prefix)) return null;
+  const st = supportState(prefix);
+  for (const kind of SUP_KINDS) {
+    if (st[kind].src !== 'custom') continue;
+    const n = st[kind].ships.filter((x) => x > 0).length;
+    if (n < 2) return `${SUP_KIND_LABEL[kind]}：自定义编成需 2~6 艘舰娘（当前 ${n} 艘）；不派支援请选「关闭」`;
+  }
+  return null;
+}
+
+// body.support for /api/sim (undefined = support off or the map has no support)
+function supportPayload(prefix) {
+  if (!supportMap(prefix)) return undefined;
+  const wrap = document.getElementById(prefix + 'SupportWrap');
+  if (!wrap || wrap.classList.contains('hidden')) return undefined;
+  const st = supportState(prefix);
+  const out = {};
+  for (const kind of SUP_KINDS) {
+    const k = st[kind];
+    if (k.src === 'off') continue;
+    // 自定义: rosterIds only, so the ships keep their port equipment
+    out[kind] = k.src === 'auto' ? 'auto' : (k.src === 'custom' ? { ships: k.ships.filter((x) => x > 0).map((rosterId) => ({ rosterId })) } : { fleet: Number(k.src) });
+    out[kind + 'Cond'] = k.cond;
+  }
+  if (!(out.node || out.boss)) return undefined;
+  // Wave 104 M3 (constraints.support of /api/optimize): type preference and the comparison, only with an automatic row
+  if (prefix === 'opt' && SUP_KINDS.some((k) => st[k].src === 'auto')) {
+    const t = (document.getElementById('optSupType') || {}).value || 'auto';
+    if (t !== 'auto') out.type = t;
+    if ((document.getElementById('optSupCompare') || {}).checked) out.compare = true;
+  }
+  return out;
+}
+
+// Request echo (/api/sim supportRequest): resolved fleets as info lines, expedition / dock members etc. in amber
+function supportRequestHtml(data) {
+  const sr = data && data.supportRequest;
+  if (!sr) return '';
+  const parts = [];
+  const lines = Array.isArray(sr.lines) ? sr.lines : [];
+  if (lines.length) {
+    for (const l of lines) {
+      const s = String(l);
+      parts.push(/^\s/.test(s) ? `<div style="padding-left:1.6em;color:var(--muted);">${esc(s.trim())}</div>` : `<div>${esc(s)}</div>`);
+    }
+  } else {
+    for (const f of sr.fleets || []) {
+      parts.push(`<div>🛟 ${esc(SUP_KIND_LABEL[f.kind] || f.kind || '支援')}: ${esc(f.label ?? '—')}（${esc(f.typeLabel || SUP_TYPE_LABEL[f.type] || f.type || '—')}，${esc(SUP_COND_LABEL[f.cond] || f.cond || '—')}，理论到场率 ${esc(supPct01(f.arrivalRate))}）: ${(f.ships || []).map((s) => `${esc(s.name)} Lv${esc(s.lv)}`).join('、') || '—'}</div>`);
+    }
+  }
+  parts.push(...(sr.warnings || []).map((w) => `<div style="color:var(--amber);">⚠️ ${esc(w)}</div>`));
+  return parts.length ? `<div class="panel" style="border-color:rgba(56,189,248,0.45);padding:8px 14px;font-size:12.5px;">${parts.join('')}</div>` : '';
+}
+
+// result.support + avgCost.supportCost -> card section
+function supportResultHtml(sup, avgCost) {
+  const fleets = sup && Array.isArray(sup.fleets) ? sup.fleets : [];
+  const sc = avgCost && avgCost.supportCost;
+  if (!fleets.length && !sc) return '';
+  // per-fleet share of the composite cost = the total share split by each fleet's weighted resource value (same weights as the run)
+  const rw = (avgCost && avgCost.costWeights && avgCost.costWeights.resourceWeights) || {};
+  const val = (c) => (Number(c && c.fuel) || 0) * (rw.fuel ?? 1) + (Number(c && c.ammo) || 0) * (rw.ammo ?? 1) + (Number(c && c.bauxite) || 0) * (rw.bauxite ?? 3);
+  const totalVal = fleets.reduce((a, f) => a + val(f.cost), 0);
+  const shareOf = (f) => (sc && sc.shareOfComposite != null && totalVal > 0 ? (sc.shareOfComposite * val(f.cost)) / totalVal : null);
+  const blocks = fleets.map((f) => {
+    const cost = f.cost || {};
+    const full = f.fullCost || {};
+    const ships = (f.ships || []).map((s) => `<span class="eq-chip">${esc(s.name ?? '—')} Lv${esc(s.lv ?? '—')}${s.cond != null ? ` · 士气${esc(s.cond)}${Number(s.cond) >= 50 ? '✨' : ''}` : ''}</span>`).join('');
+    const noTry = Number(f.attemptsPerSortie) === 0 ? '（本次模拟没有可判定的节点）' : '';
+    const flag = f.kind === 'boss' || f.flagKillPct != null ? ` · 击沉 Boss 旗舰 <b>${esc(supPct(f.flagKillPct))}</b>（占出击）` : '';
+    const lost = Number(f.planesLostPerSortie) > 0 ? ` · 被击坠 ${esc(supNum(f.planesLostPerSortie, 2))} 机` : '';
+    const nodes = Object.entries(f.byNode || {});
+    const table = nodes.length
+      ? `<table class="ship-table"><thead><tr><th>节点</th><th>判定（占出击）</th><th>到场（占出击）</th><th>伤害/场</th><th>击沉/场</th></tr></thead><tbody>${nodes.map(([n, x]) => `<tr><td><b>${esc(n)}</b></td><td>${esc(supPct(x && x.attemptsPct))}</td><td>${esc(supPct(x && x.arrivedPct))}</td><td>${esc(supNum(x && x.damage, 1))}</td><td>${esc(supNum(x && x.kills, 2))}</td></tr>`).join('')}</tbody></table>`
+      : '';
+    return `<div class="sup-fleet">
+      <div>🛟 <b>${esc(f.kindLabel || SUP_KIND_LABEL[f.kind] || f.kind || '支援')}</b>（${esc(f.label ?? '—')}）· ${esc(f.typeLabel || SUP_TYPE_LABEL[f.type] || f.type || '—')} · 刷闪 ${esc(f.condLabel || SUP_COND_LABEL[f.cond] || f.cond || '—')}</div>
+      ${ships ? `<div>${ships}</div>` : ''}
+      <div>到场率: 理论 <b>${esc(supPct01(f.arrivalRate))}</b> / 实测 <b>${esc(supPct(f.measuredArrivalPct))}</b>（每场判定 ${esc(supNum(f.attemptsPerSortie, 2))} 次 · 到场 ${esc(supNum(f.arrivalsPerSortie, 2))} 次 · 至少到场一次的出击 ${esc(supPct(f.sortieArrivedPct))}）${noTry}</div>
+      <div>每场: 支援伤害 <b>${esc(supNum(f.damagePerSortie, 1))}</b> · 击沉 <b>${esc(supNum(f.killsPerSortie, 2))}</b> 艘${flag}${f.hitRatePct != null ? ` · 命中率 ${esc(supNum(f.hitRatePct, 1))}%` : ''}${lost}</div>
+      <div>⛽ 消耗/场: 油 ${esc(supNum(cost.fuel))} · 弹 ${esc(supNum(cost.ammo))} · 铝 ${esc(supNum(cost.bauxite))} · 占综合成本 ${esc(supPct01(shareOf(f)))}（单次派出: 油 ${esc(full.fuel ?? '—')} / 弹 ${esc(full.ammo ?? '—')}；每次出击固定扣除，不论是否到场）</div>
+      ${(f.notes || []).map((n) => `<div style="color:var(--muted);">ℹ️ ${esc(n)}</div>`).join('')}
+      ${table}
+    </div>`;
+  }).join('');
+  const total = sc
+    ? `<div>🛟 支援消耗合计/场: 油 ${esc(supNum(sc.fuel))} · 弹 ${esc(supNum(sc.ammo))} · 铝 ${esc(supNum(sc.bauxite))} · 资源值 <b>${esc(supNum(sc.resourceValue))}</b> · 占综合成本 <b>${esc(supPct01(sc.shareOfComposite))}</b> <span style="color:var(--muted);">（已计入资源成本 / 综合成本与每S综合等所有成本比率；上方「油 / 弹 / 铝」仅为本队自身消耗）</span></div>`
+    : '';
+  return `<div class="sup-result">
+    <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">支援舰队</div>
+    ${blocks}${total}
+  </div>`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Wave 104 M3: support fleets in the optimizer results and in the POI push (main + supports as one plan group; the same
+// rules as src/planBridge.js buildSupportBundle / pickSupportFleetSlots -- the server checks the group again)
+// ---------------------------------------------------------------------------------------------------------------------
+// optimizer TOP entry: the support fleets with their gear (item.support = supportPlanner.describe), the simulated support
+// numbers (item.result.support) and, on #1, the with / without support comparison (item.supportCompare)
+function optItemSupportHtml(item) {
+  const sp = item && item.support;
+  if (!sp || !Array.isArray(sp.fleets)) return '';
+  if (!sp.fleets.length) return '<div class="sup-result">🛟 港区剩余的舰船组不出支援舰队（缺 2 艘驱逐，或缺战舰 / 空母）</div>';
+  const chip = (t, warn) => `<span class="eq-chip"${warn ? ' style="border-color:var(--amber);color:var(--amber);"' : ''}>${esc(t)}</span>`;
+  const tables = sp.fleets.map((fl) => `<div class="sup-fleet">
+      <div>🛟 <b>${esc(fl.kindLabel || SUP_KIND_LABEL[fl.kind] || fl.kind)}</b>（${esc(fl.label || '')}${fl.fleet != null ? ` · 第${esc(fl.fleet)}舰队` : ''}）· ${esc(fl.typeLabel || SUP_TYPE_LABEL[fl.type] || fl.type || '—')} · 刷闪 ${esc(fl.condLabel || SUP_COND_LABEL[fl.cond] || fl.cond || '—')}</div>
+      <table class="ship-table"><thead><tr><th>舰娘</th><th>装备</th></tr></thead><tbody>${(fl.ships || []).map((x) => `<tr><td><b>${esc(x.name)}</b> <span style="color:var(--muted)">Lv${esc(x.lv)}</span>${x.inExpedition ? ' ' + chip('远征中', true) : ''}${x.inDock ? ' ' + chip('入渠中', true) : ''}</td><td>${(x.equips || []).map((e) => chip(e)).join('')}</td></tr>`).join('')}</tbody></table>
+    </div>`).join('');
+  // the simulated numbers per fleet, without the ship chips (the table above lists the ships)
+  const res = item.result || {};
+  const simSup = res.support && Array.isArray(res.support.fleets) ? { ...res.support, fleets: res.support.fleets.map((x) => ({ ...x, ships: [] })) } : null;
+  return `<div class="sup-result"><div style="font-size:12px;color:var(--muted);margin-bottom:4px;">支援舰队编成</div>${tables}</div>${supportResultHtml(simSup, res.avgCost)}${supportCompareHtml(item.supportCompare)}`;
+}
+const SUP_CMP_METRIC = { bossS: ['S 胜率', 'pp'], bossA: ['A 胜以上', 'pp'], bossFlagKill: ['Boss 旗舰击沉', 'pp'], nodeWins: ['目标点胜利', ' 次/百场'], kills: ['目标击沉', ' 艘/百场'], tpScore: ['运输得分', ''] };
+function supportCompareHtml(cmp) {
+  if (!cmp || !Array.isArray(cmp.rows) || !cmp.rows.length) return '';
+  const [mName, mUnit] = SUP_CMP_METRIC[cmp.metric] || [cmp.metric || '目标', ''];
+  const rec = cmp.recommended || {};
+  const isRec = (r) => r.mode === rec.mode && (r.tier || 'full') === (rec.tier || 'full') && (r.order || '') === (rec.order || '');
+  const tp = cmp.rows.some((r) => r.tpScore != null);
+  const rows = cmp.rows.map((r) => `<tr${isRec(r) ? ' style="background:rgba(52,211,153,0.10);"' : ''}><td>${isRec(r) ? '★ ' : ''}${esc(r.label)}</td><td>${esc(supPct(r.bossReach))}</td><td>${esc(supPct(r.bossS))}</td>${tp ? `<td>${esc(r.tpScore ?? '—')}</td>` : ''}<td>${r.vsNone ? `${r.vsNone.deltaPct >= 0 ? '+' : ''}${esc(r.vsNone.deltaPct)}${esc(mUnit)}（z=${esc(r.vsNone.z)}）` : '—'}</td><td>${esc(r.compositeCost ?? '—')}</td><td>${esc(r.costPerBossS ?? '—')}</td></tr>`).join('');
+  return `<div class="sup-result"><div style="font-size:12px;color:var(--muted);margin-bottom:4px;">🛟 有无支援对比（本方案本队不变，同种子 ${esc(cmp.trials)} 场；只比较支援组合，本队不重新寻优）</div>
+    <table class="ship-table"><thead><tr><th>支援</th><th>Boss 到达</th><th>S 胜</th>${tp ? '<th>运输得分</th>' : ''}<th>${esc(mName)}比无支援</th><th>综合成本/场</th><th>每S综合</th></tr></thead><tbody>${rows}</tbody></table>
+    <div style="margin-top:4px;">→ 按本次目标推荐: <b>${esc(rec.label || '—')}</b></div></div>`;
+}
+
+// same FNV-1a as planFleetId / src/planBridge.js fleetHash (the group id and the support plan ids carry it)
+function planShipsHash(ships) {
+  const key = (ships || []).map((x) => (Number(x && x.rosterId) > 0 ? String(Number(x.rosterId)) : `n:${String((x && x.name) || '')}`)).join(',');
+  let h = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+// the supports an optimizer entry pushes: { node?, boss? } (ships with gear; fromFleet = the port fleet of a fixed support)
+function optItemSupportsForPush(item) {
+  const out = {};
+  for (const fl of (item && item.support && item.support.fleets) || []) {
+    out[fl.kind] = {
+      ships: (fl.ships || []).map((x) => ({ rosterId: x.rosterId, name: x.name, slots: x.equipItems || [], exSlot: x.exEquipItem || null })),
+      typeLabel: fl.typeLabel, cond: fl.cond, arrivalRate: fl.arrivalRate, fromFleet: fl.fixed && fl.fleet != null ? Number(fl.fleet) : null,
+    };
+  }
+  return out;
+}
+// the sim form's support rows (port fleet N goes back to N; custom ships with their port gear)
+function simSupportsForPush() {
+  if (!supportPayload('sim')) return {};
+  const st = supportState('sim');
+  const byId = supShipMap();
+  const gear = (e) => (e ? { id: e.id, name: e.name, lv: e.lv || 0, alv: e.alv || 0 } : null);
+  const out = {};
+  for (const kind of SUP_KINDS) {
+    const k = st[kind];
+    if (k.src === 'off') continue;
+    const ships = supportRowIds('sim', kind).map((id) => byId.get(id)).filter(Boolean);
+    if (!ships.length) continue;
+    out[kind] = {
+      ships: ships.map((x) => ({ rosterId: x.rosterId, name: x.name, slots: (x.equips || []).map(gear), exSlot: gear(x.exEquip) })),
+      cond: k.cond, fromFleet: /^[2-4]$/.test(k.src) ? Number(k.src) : null,
+    };
+  }
+  return out;
+}
+// fleet numbers of the supports: the selectors' explicit choices, then a port-fleet support back to its fleet, then a free
+// fleet 2..4 (most of its ships already there, else not on an expedition, else the lowest); throws on a collision
+function pickSupportSlotsClient(prefix, mainFleet, sups) {
+  const fleets = (PORT && PORT.fleets) || [];
+  const nFleets = fleets.length ? Math.min(4, fleets.length) : 4;
+  const byId = supShipMap();
+  const used = new Map([[mainFleet, `本队（第${mainFleet}舰队）`]]);
+  const out = {};
+  const notes = [];
+  const kinds = SUP_KINDS.filter((k) => sups[k]);
+  const reqOf = (k) => { const v = (document.getElementById(`${prefix}Push${k === 'node' ? 'Node' : 'Boss'}Fleet`) || {}).value; return /^[2-4]$/.test(v || '') ? Number(v) : null; };
+  const take = (k, n, why) => {
+    const label = SUP_KIND_LABEL[k];
+    if (n > nFleets) throw new Error(`${label}${why}第${n}舰队，但港区快照只有 ${nFleets} 支舰队`);
+    if (used.has(n)) throw new Error(`${label}${why}第${n}舰队，与${used.get(n)}冲突：本队、道中支援、决战支援须在不同舰队`);
+    used.set(n, `${label}（第${n}舰队）`);
+    out[k] = n;
+  };
+  for (const k of kinds) { const r = reqOf(k); if (r != null) take(k, r, '指定推送到'); }
+  for (const k of kinds) { if (out[k] == null && sups[k].fromFleet >= 2 && sups[k].fromFleet <= 4) take(k, sups[k].fromFleet, '来自'); } // (§88-5.2: never the 1st fleet)
+  for (const k of kinds) {
+    if (out[k] != null) continue;
+    const want = new Set(sups[k].ships.map((x) => x.rosterId));
+    const cands = [];
+    for (let n = 2; n <= nFleets; n++) {
+      if (used.has(n)) continue;
+      const ids = supFleetIds(n);
+      cands.push({ n, overlap: ids.filter((id) => want.has(id)).length, exp: ids.some((id) => byId.get(id) && byId.get(id).inExpedition) });
+    }
+    if (!cands.length) throw new Error(`${SUP_KIND_LABEL[k]}没有空闲的舰队位（${[...used.values()].join('、')} 已占用）`);
+    cands.sort((a, b) => b.overlap - a.overlap || Number(a.exp) - Number(b.exp) || a.n - b.n);
+    take(k, cands[0].n, '推送到');
+    if (cands[0].exp) notes.push(`${SUP_KIND_LABEL[k]}推送到第${cands[0].n}舰队：该舰队正在远征，回港后再按方案换上支援编成`);
+  }
+  return { ...out, notes };
+}
+function planPushFail(btn, msg) {
+  if (!btn) return;
+  const origText = btn.textContent;
+  btn.textContent = '✗ ' + msg;
+  btn.style.borderColor = 'var(--red)';
+  btn.style.color = 'var(--red)';
+  setTimeout(() => { btn.textContent = origText; btn.style.borderColor = ''; btn.style.color = ''; }, 4000);
+}
+// main plan alone, or main + supports as one group { plans, activeIndex: 0 } (the main plan stays the active one)
+function pushWithSupports(prefix, mainPlan, sups, btn, append) {
+  const kinds = SUP_KINDS.filter((k) => sups && sups[k] && sups[k].ships.length);
+  if (!kinds.length) return pushPlanPayloadToPoi({ ...mainPlan, append: Boolean(append) }, btn);
+  let slots;
+  try {
+    slots = pickSupportSlotsClient(prefix, mainPlan.fleetIndex, sups);
+  } catch (e) {
+    return planPushFail(btn, e.message);
+  }
+  const hash = planShipsHash(mainPlan.ships);
+  const mapKey = mainPlan.map || 'custom';
+  const group = `sortie-${mapKey}-${hash}`;
+  const plans = [{ ...mainPlan, group, role: 'main' }];
+  for (const k of kinds) {
+    const fl = sups[k];
+    const digest = planShipDigest(fl.ships.map((x) => x.name));
+    const note = [fl.typeLabel || '', fl.cond ? `${SUP_COND_LABEL[fl.cond] || fl.cond}${fl.arrivalRate != null ? `（理论到场率 ${Math.round(fl.arrivalRate * 100)}%）` : ''}` : '', `配套本队：${mainPlan.title}`, '从远征页派出（道中支援 = 前卫支援、决战支援 = 舰队决战支援）'].filter(Boolean).join(' | ');
+    plans.push({
+      id: `support-${k}-${mapKey}-${hash}`, group, role: 'support', supportKind: k, map: mainPlan.map, fleetIndex: slots[k],
+      title: `${mainPlan.map || '自定义'} ${SUP_KIND_LABEL[k]}（第${slots[k]}舰队）${digest ? ' · ' + digest : ''}`, note,
+      ships: fl.ships.map((x) => ({ rosterId: x.rosterId, name: x.name, slots: x.slots || [], exSlot: x.exSlot || null })),
+    });
+  }
+  pushPlanPayloadToPoi({ plans, activeIndex: 0, append: Boolean(append) }, btn);
+}
+// the support slot selectors: shown while the pushed plan has supports, with where 自动 puts them (or the collision)
+function refreshSupportPushUi(prefix) {
+  const wrap = document.getElementById(prefix + 'PushSupWrap');
+  if (!wrap) return;
+  const sups = prefix === 'opt' ? optItemSupportsForPush(LAST_OPT_TOP && LAST_OPT_TOP[0]) : simSupportsForPush();
+  const kinds = SUP_KINDS.filter((k) => sups[k] && sups[k].ships.length);
+  wrap.style.display = kinds.length ? '' : 'none';
+  const info = document.getElementById(prefix + 'PushSupInfo');
+  if (!kinds.length || !info) return;
+  try {
+    const r = pickSupportSlotsClient(prefix, pushFleetOf(prefix), sups);
+    // Wave 105 (§88-6.3, as the CLI): the comparison may recommend another combination than the one #1 carries -- the push sends #1's own
+    const top1 = prefix === 'opt' && LAST_OPT_TOP ? LAST_OPT_TOP[0] : null;
+    const rec = top1 && top1.supportCompare && top1.supportCompare.recommended;
+    const own = kinds.length >= 2 ? 'both' : kinds[0];
+    const recNote = rec && (rec.mode !== own || (rec.tier || 'full') !== 'full' || !!rec.order)
+      ? `<div style="color:var(--muted);">ℹ️ 有无支援对比推荐「${esc(rec.label || rec.mode)}」；推送的是 #1 寻优时带的支援（${kinds.map((k) => esc(SUP_KIND_LABEL[k])).join(' + ')}），不会按推荐自动切换——按推荐只出部分支援时可在 POI 方案列表删去多余的支援方案。</div>` : '';
+    info.innerHTML = `<span style="color:var(--muted);">${kinds.map((k) => `${esc(SUP_KIND_LABEL[k])} → 第${esc(r[k])}舰队`).join('；')}${prefix === 'opt' ? '（按 #1）' : ''}</span>${r.notes.map((n) => `<div style="color:var(--amber);">⚠️ ${esc(n)}</div>`).join('')}${recNote}`;
+  } catch (e) {
+    info.innerHTML = `<span style="color:var(--red);">⛔ ${esc(e.message)}</span>`;
+  }
 }
 
 loadAllData();

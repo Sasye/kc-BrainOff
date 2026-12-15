@@ -204,6 +204,7 @@ module.exports = {
   defs: [{
     id: '5-5',
     name: '5-5 萨蒙海域北方 (EO)',
+    supportAllowed: true, // Wave 104: 南方海域 support expeditions (前衛支援 33 / 艦隊決戦支援 34)
     targetAirAS: 392, // boss pre-clear P4/P5 (enemy air 261): AS 392 / AS+ 783 (ww). Post-clear max P7 356 / 711; route max K P3 341 / 681.
     targetAirASPlus: 783,
     losCn: 2,

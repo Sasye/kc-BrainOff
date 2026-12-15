@@ -351,6 +351,183 @@ function buildPlanFromSimShips(mapId, ships, opts = {}) {
   return out;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Wave 104 M3 (geminireview3 §87 §5.2): support fleets in plan.json. The main fleet and its supports are separate plans of
+// one group (plans[] + fleetIndex, the existing multi-plan file): main { group, role: 'main' }, each support { group,
+// role: 'support', supportKind: 'node' | 'boss', fleetIndex 2..4 }. Older plugins read them as ordinary plans; the plugin
+// leaves role 'support' plans out of the sortie checks (they are expedition fleets) and shows their readiness beside the
+// main plan. No fleet number is fixed: a support from fleet:N goes back to N, the others to a free fleet (pickSupportFleetSlots).
+// ---------------------------------------------------------------------------------------------------------------------
+const SUPPORT_KIND_LABEL = { node: '道中支援', boss: '决战支援' };
+const SUPPORT_COND_NOTE = { none: '不刷闪', flag: '旗舰刷闪', all: '全员刷闪', snapshot: '按快照士气' };
+
+function planError(msg, code = 'INVALID_PLAN') {
+  const e = new Error(msg);
+  e.statusCode = 400;
+  e.code = code;
+  return e;
+}
+
+function supportGroupId(mapId, mainShips) {
+  return `sortie-${String(mapId || 'custom')}-${fleetHash(mainShips)}`;
+}
+function supportPlanId(mapId, kind, mainShips) {
+  return `support-${kind}-${String(mapId || 'custom')}-${fleetHash(mainShips)}`;
+}
+
+// a fleet slot value: 1..4 / '2' / 'auto' / null -> { n } | { auto: true } | null (throws on anything else)
+function parseFleetSlot(raw, where, min = 2) {
+  if (raw == null || raw === '') return null;
+  if (typeof raw === 'string' && raw.trim().toLowerCase() === 'auto') return { auto: true };
+  const n = typeof raw === 'string' && /^\s*\d+\s*$/.test(raw) ? Number(raw) : raw;
+  if (!(typeof n === 'number' && Number.isInteger(n) && n >= min && n <= 4)) {
+    throw planError(`${where} 无效（需为 ${min}~4 的舰队编号或 auto，收到: ${JSON.stringify(raw)}）`, 'SUPPORT_SLOT_INVALID');
+  }
+  return { n };
+}
+
+// Fleet numbers of the support plans.
+//   mainFleet: the main plan's fleet (1..4)
+//   kinds: { node?: { request: number | 'auto' | null, from: N | null (the support is port fleet N), ships: [rosterId] }, boss?: ... }
+// Explicit requests first, then a fleet:N support goes back to N, then the others take a fleet 2..4 that nobody uses: the one
+// already holding most of its ships, else one not on an expedition, else the lowest number (a fleet on an expedition is
+// still taken, with a note). Two fleets on one number, or no number left -> 400 SUPPORT_SLOT_CONFLICT.
+function pickSupportFleetSlots(port, mainFleet, kinds) {
+  const fleets = port && Array.isArray(port.fleets) ? port.fleets : [];
+  const nFleets = fleets.length ? Math.min(4, fleets.length) : 4;
+  const shipById = new Map(((port && port.ships) || []).map((s) => [s.rosterId, s]));
+  const idsOf = (n) => {
+    const f = fleets[n - 1];
+    return f && Array.isArray(f.shipRosterIds) ? f.shipRosterIds.filter(Boolean) : [];
+  };
+  const main = Number(mainFleet) || 1;
+  const used = new Map([[main, `本队（第${main}舰队）`]]);
+  const out = {};
+  const notes = [];
+  const order = ['node', 'boss'].filter((k) => kinds && kinds[k]);
+  const take = (k, n, why) => {
+    const label = SUPPORT_KIND_LABEL[k];
+    if (n > nFleets) throw planError(`${label}${why}第${n}舰队，但港区快照只有 ${nFleets} 支舰队`, 'SUPPORT_SLOT_CONFLICT');
+    if (used.has(n)) throw planError(`${label}${why}第${n}舰队，与${used.get(n)}冲突：本队、道中支援、决战支援须在不同舰队`, 'SUPPORT_SLOT_CONFLICT');
+    used.set(n, `${label}（第${n}舰队）`);
+    out[k] = n;
+  };
+  for (const k of order) {
+    const r = kinds[k].request;
+    if (Number.isInteger(r)) take(k, r, '指定推送到');
+  }
+  for (const k of order) {
+    if (out[k] != null) continue;
+    const from = Number(kinds[k].from);
+    if (Number.isInteger(from) && from >= 2 && from <= 4) take(k, from, '来自'); // (§88-5.2: never back to the 1st fleet)
+  }
+  for (const k of order) {
+    if (out[k] != null) continue;
+    const want = new Set(kinds[k].ships || []);
+    const cands = [];
+    for (let n = 2; n <= nFleets; n++) {
+      if (used.has(n)) continue;
+      const ids = idsOf(n);
+      cands.push({ n, overlap: ids.filter((id) => want.has(id)).length, exp: ids.some((id) => shipById.get(id) && shipById.get(id).inExpedition) });
+    }
+    if (!cands.length) {
+      throw planError(`${SUPPORT_KIND_LABEL[k]}没有空闲的舰队位（${[...used.values()].join('、')} 已占用；港区快照共 ${nFleets} 支舰队）`, 'SUPPORT_SLOT_CONFLICT');
+    }
+    cands.sort((a, b) => b.overlap - a.overlap || Number(a.exp) - Number(b.exp) || a.n - b.n);
+    take(k, cands[0].n, '推送到');
+    if (cands[0].exp) notes.push(`${SUPPORT_KIND_LABEL[k]}推送到第${cands[0].n}舰队：该舰队正在远征，回港后再按方案换上支援编成`);
+  }
+  return { ...out, notes };
+}
+
+// one support plan. fleet: supportPlanner.describe() fleet (ships with equipItems) or a resolved sim fleet (ships with equip
+// objects); opts: { fleetIndex, mainShips, mainTitle }
+function buildSupportPlan(mapId, kind, fleet, opts = {}) {
+  if (!SUPPORT_KIND_LABEL[kind]) throw planError(`supportKind 无效: ${JSON.stringify(kind)}`);
+  const ships = (fleet && Array.isArray(fleet.ships) ? fleet.ships : []).filter(Boolean);
+  if (!ships.length) throw planError(`${SUPPORT_KIND_LABEL[kind]}没有舰船，无法生成方案`);
+  const fleetIndex = Number(opts.fleetIndex);
+  if (!(Number.isInteger(fleetIndex) && fleetIndex >= 2 && fleetIndex <= 4)) throw planError(`${SUPPORT_KIND_LABEL[kind]}的舰队编号无效: ${opts.fleetIndex}（支援只能在第 2~4 舰队）`, 'SUPPORT_SLOT_INVALID');
+  const slotsOf = (s) => {
+    const raw = Array.isArray(s.equipItems) ? s.equipItems : (Array.isArray(s.equips) ? s.equips : (Array.isArray(s.slots) ? s.slots : []));
+    return raw.map((e) => (e && typeof e === 'object' ? toPlanSlot(e) : null));
+  };
+  const exOf = (s) => {
+    const raw = s.exEquipItem !== undefined ? s.exEquipItem : (s.exEquip !== undefined ? s.exEquip : s.exSlot);
+    return raw && typeof raw === 'object' ? toPlanSlot(raw) : null;
+  };
+  const label = SUPPORT_KIND_LABEL[kind];
+  const digest = shipNameDigest(ships);
+  const noteParts = [
+    fleet.typeLabel || fleet.type || '',
+    fleet.cond ? `${SUPPORT_COND_NOTE[fleet.cond] || fleet.cond}${fleet.arrivalRate != null ? `（理论到场率 ${Math.round(fleet.arrivalRate * 100)}%）` : ''}` : '',
+    opts.mainTitle ? `配套本队：${opts.mainTitle}` : '',
+    '从远征页派出（道中支援 = 前卫支援、决战支援 = 舰队决战支援）',
+  ].filter(Boolean);
+  return {
+    version: 1,
+    id: supportPlanId(mapId, kind, opts.mainShips || []),
+    group: supportGroupId(mapId, opts.mainShips || []),
+    role: 'support',
+    supportKind: kind,
+    title: `${mapId || '自定义'} ${label}（第${fleetIndex}舰队）${digest ? ` · ${digest}` : ''}`,
+    map: String(mapId || ''),
+    fleetIndex,
+    note: noteParts.join(' | '),
+    updatedAt: new Date().toISOString(),
+    ships: ships.map((s) => ({
+      rosterId: Number(s.rosterId || 0),
+      name: String(s.name || `#${s.rosterId || 0}`),
+      slots: slotsOf(s),
+      exSlot: exOf(s),
+    })),
+  };
+}
+
+// main plan + its supports -> { plans, activeIndex: 0, notes }. supports: { node?: fleet, boss?: fleet } (fleet: as
+// buildSupportPlan, plus fromFleet: N when the support is port fleet N); slots: { node?: n | 'auto', boss?: ... }
+function buildSupportBundle(mainPlan, supports, port, slots = {}) {
+  const kinds = {};
+  for (const k of ['node', 'boss']) {
+    const f = supports && supports[k];
+    if (!f) continue;
+    const req = parseFleetSlot(slots[k], k === 'node' ? '道中支援舰队位' : '决战支援舰队位');
+    kinds[k] = { request: req && req.n != null ? req.n : null, from: f.fromFleet != null ? Number(f.fromFleet) : null, ships: (f.ships || []).map((s) => Number(s.rosterId)).filter(Boolean) };
+  }
+  if (!Object.keys(kinds).length) return { plans: [mainPlan], activeIndex: 0, notes: [] };
+  const picked = pickSupportFleetSlots(port, mainPlan.fleetIndex, kinds);
+  const mainShips = mainPlan.ships;
+  const main = { ...mainPlan, group: supportGroupId(mainPlan.map, mainShips), role: 'main' };
+  const plans = [main];
+  for (const k of ['node', 'boss']) {
+    if (!kinds[k]) continue;
+    plans.push(buildSupportPlan(mainPlan.map, k, supports[k], { fleetIndex: picked[k], mainShips, mainTitle: mainPlan.title }));
+  }
+  return { plans, activeIndex: 0, notes: picked.notes };
+}
+
+// a group's fleets must differ (main / en-route / boss), one main and one support of each kind per group
+function checkPlanGroups(plans) {
+  const groups = new Map();
+  for (const p of plans) {
+    if (!p || !p.group) continue;
+    if (!groups.has(p.group)) groups.set(p.group, []);
+    groups.get(p.group).push(p);
+  }
+  for (const [g, list] of groups) {
+    const byFleet = new Map();
+    for (const p of list) {
+      const who = p.role === 'support' ? SUPPORT_KIND_LABEL[p.supportKind] : '本队';
+      if (byFleet.has(p.fleetIndex)) throw planError(`方案组 ${g}：${byFleet.get(p.fleetIndex)}与${who}都在第${p.fleetIndex}舰队；本队、道中支援、决战支援须在不同舰队`, 'SUPPORT_SLOT_CONFLICT');
+      byFleet.set(p.fleetIndex, who);
+    }
+    if (list.filter((p) => p.role === 'main').length > 1) throw planError(`方案组 ${g} 有多套本队方案`);
+    for (const k of ['node', 'boss']) {
+      if (list.filter((p) => p.role === 'support' && p.supportKind === k).length > 1) throw planError(`方案组 ${g} 有多套${SUPPORT_KIND_LABEL[k]}方案`);
+    }
+  }
+}
+
 // Wave 62 (/api/plan input): a slot spec is null / undefined (empty slot) or an object whose masterId (or id) is a positive
 // integer; anything else used to be turned into an empty slot silently.
 function strictPlanSlot(spec, where) {
@@ -410,6 +587,23 @@ function normalizePlanInput(raw, port = null) {
     ships,
   };
   if (raw.id) out.id = String(raw.id).trim();
+  // Wave 104 M3: the main / support plans of one group (support fleets)
+  if (raw.group != null && raw.group !== '') {
+    const g = String(raw.group).trim();
+    if (!g || g.length > 160) throw planError('group 无效（需为 1~160 字的字符串）');
+    out.group = g;
+  }
+  if (raw.role != null && raw.role !== '') {
+    if (raw.role !== 'main' && raw.role !== 'support') throw planError(`role 无效（main / support，收到: ${JSON.stringify(raw.role)}）`);
+    if (!out.group) throw planError('role 需与 group 一起给出（同一组的本队与支援方案）');
+    out.role = raw.role;
+    if (raw.role === 'support') {
+      if (raw.supportKind !== 'node' && raw.supportKind !== 'boss') throw planError(`支援方案的 supportKind 无效（node / boss，收到: ${JSON.stringify(raw.supportKind)}）`);
+      // (Wave 105 §88-5.2: the 1st fleet cannot go on an expedition)
+      if (!(out.fleetIndex >= 2 && out.fleetIndex <= 4)) throw planError(`支援方案须在第 2~4 舰队（第 1 舰队不能派远征），收到 fleetIndex ${out.fleetIndex}`, 'SUPPORT_SLOT_INVALID');
+      out.supportKind = raw.supportKind;
+    }
+  }
   const formations = normalizeFormations(raw.formations);
   const routeChoices = normalizeRouteChoices(raw.routeChoices);
   const nightNodes = normalizeNightNodes(raw.nightNodes);
@@ -431,6 +625,7 @@ function normalizePlanBundle(raw, port = null) {
   if (Array.isArray(raw.plans)) {
     if (!raw.plans.length) throw new Error('plans 必须为非空数组');
     const plans = raw.plans.map((p) => normalizePlanInput(p, port));
+    checkPlanGroups(plans); // (Wave 104 M3)
     const idx = Number.isInteger(raw.activeIndex)
       ? Math.max(0, Math.min(plans.length - 1, raw.activeIndex))
       : 0;
@@ -545,7 +740,13 @@ function writePoiPlan(input, customPath = null, opts = {}) {
   } else {
     // a corrupt file throws here (planCorruptError, 409): appending never drops an unreadable file silently
     const existing = readPoiPlan(target).plans || [];
-    finalPlans = existing.slice();
+    // Wave 104 M3: a group pushed again replaces its old members (a support dropped this time does not linger)
+    // (and a main plan pushed again without its group -- the same fleet now without supports -- takes its old supports along)
+    const inGroups = new Set(incoming.plans.map((p) => p && p.group).filter(Boolean));
+    for (const e of existing) {
+      if (e && e.group && e.role === 'main' && incoming.plans.some((p) => matchSamePlanKey(e, p) && p.group !== e.group)) inGroups.add(e.group);
+    }
+    finalPlans = existing.filter((e) => !(e && e.group && inGroups.has(e.group) && !incoming.plans.some((p) => matchSamePlanKey(e, p))));
     let lastPos = finalPlans.length ? finalPlans.length - 1 : 0;
     for (const p of incoming.plans) {
       const dupIdx = finalPlans.findIndex((e) => matchSamePlanKey(e, p));
@@ -558,7 +759,14 @@ function writePoiPlan(input, customPath = null, opts = {}) {
       }
     }
     finalIdx = lastPos;
+    // Wave 104 M3: a pushed group activates its main plan (not the last support)
+    const mainIn = incoming.plans.find((p) => p && p.group && p.role === 'main');
+    if (mainIn) {
+      const at = finalPlans.findIndex((e) => matchSamePlanKey(e, mainIn));
+      if (at >= 0) finalIdx = at;
+    }
   }
+  checkPlanGroups(finalPlans);
 
   const payload = serializePlanBundle(finalPlans, finalIdx);
   writeRawJsonAtomic(target, payload);
@@ -637,6 +845,15 @@ module.exports = {
   formatFormationNote,
   buildPlanFromOptItem,
   buildPlanFromSimShips,
+  // Wave 104 M3: support fleets
+  SUPPORT_KIND_LABEL,
+  supportGroupId,
+  supportPlanId,
+  parseFleetSlot,
+  pickSupportFleetSlots,
+  buildSupportPlan,
+  buildSupportBundle,
+  checkPlanGroups,
   normalizePlanInput,
   normalizePlanBundle,
   serializePlanBundle,

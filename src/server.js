@@ -8,10 +8,10 @@ const { FORMATIONS } = require('./engine/constants');
 const { cloneShipForSortie, calcFleetAirPower, calcFleetLoS33 } = require('./engine/combat');
 const { speedLabel, DEFAULT_BUCKET_COST, DEFAULT_REPAIR_MINUTE_COST, describeCompModel, resolveCompModel, resolveGaugeLeft, resolveTpLeft } = require('./engine/sortie');
 const EC = require('./data/empiricalComps');
-const { loadPort, canEquipMaster, canEquipExSlotMaster, shipIdentityKey, matchesShipQuery, slotRestrictionWarnings } = require('./data/portLoader');
+const { loadPort, canEquipMaster, canEquipExSlotMaster, shipIdentityKey, matchesShipQuery, slotRestrictionWarnings, checkEquipInventory } = require('./data/portLoader');
 const { MAPS, ENEMIES } = require('./data/maps');
 const { autoEquipFleet, detectMapCombatTraits } = require('./optimizer/optimizer');
-const { describeTruncation, templateBaselineCutText, SAFETY_MAX_MS: GO_SAFETY_MAX_MS, UNION: GO_UNION } = require('./optimizer/globalOptimizer'); // Wave 36: truncation texts for the UI (Wave 72: safety cap; Wave 75: union branches)
+const { describeTruncation, searchIncompleteOf, optionalCutText, templateBaselineCutText, SAFETY_MAX_MS: GO_SAFETY_MAX_MS, UNION: GO_UNION } = require('./optimizer/globalOptimizer'); // Wave 36: truncation texts for the UI (Wave 72: safety cap; Wave 75: union branches)
 // Wave 26: shared stype codes + fixed roster / exclusion / task-constraint validation (same messages as the CLI)
 const FC = require('./optimizer/fleetConstraints');
 const CM = require('./engine/costModel');
@@ -61,6 +61,8 @@ const RK = require('./data/routeKit'); // Phase D (E1): routeChoices validation
 // Phase L (LBAS, wave L5; design §6.2): body.lbas parsing / plane resolution / joint inventory check (src/lbasIo.js);
 // effectiveMapWarnings drops the "LBAS not configured" caveat when a request configures LBAS
 const LIO = require('./lbasIo');
+const SIO = require('./supportIo'); // Wave 104: support expedition fleets
+const SPP = require('./optimizer/supportPlanner'); // Wave 104 M2: constraints.support of /api/optimize
 const { effectiveMapWarnings } = require('./data/maps');
 const PB = require('./planBridge');
 
@@ -693,46 +695,7 @@ function validateAndBuildFleet(port, fleetPayload, opts = {}) {
   return { ok: true, ships };
 }
 
-function checkEquipInventory(ships, whPool) {
-  const ownedById = new Map();
-  for (const w of whPool) {
-    if (!w || !w.id) continue;
-    if (!ownedById.has(w.id)) ownedById.set(w.id, []);
-    ownedById.get(w.id).push({ lv: w.lv || 0, alv: w.alv || 0 });
-  }
-  const requestedById = new Map();
-  for (const s of ships) {
-    const allEq = s.exEquip ? [...(s.equips || []), s.exEquip] : (s.equips || []);
-    for (const e of allEq) {
-      if (!e || !e.id) continue;
-      if (!requestedById.has(e.id)) requestedById.set(e.id, { name: e.name, reqs: [] });
-      requestedById.get(e.id).reqs.push({ lv: e.lv || 0, alv: e.alv || 0 });
-    }
-  }
-  for (const [id, info] of requestedById.entries()) {
-    const avail = ownedById.get(id) || [];
-    const need = info.reqs;
-    if (need.length > avail.length) {
-      return { ok: false, id, error: `装备 ${info.name} (id=${id}) 请求数量 (${need.length}) 超过港区持有上限 (${avail.length})` };
-    }
-    const matchOf = new Array(avail.length).fill(-1);
-    const tryAssign = (ri, seen) => {
-      for (let ai = 0; ai < avail.length; ai++) {
-        if (seen[ai] || avail[ai].lv < need[ri].lv || avail[ai].alv < need[ri].alv) continue;
-        seen[ai] = true;
-        if (matchOf[ai] < 0 || tryAssign(matchOf[ai], seen)) { matchOf[ai] = ri; return true; }
-      }
-      return false;
-    };
-    for (let ri = 0; ri < need.length; ri++) {
-      if (!tryAssign(ri, new Array(avail.length).fill(false))) {
-        const r = need[ri];
-        return { ok: false, id, error: `装备 ${info.name} (id=${id}) 缺少足够的 ★${r.lv}+${r.alv ? ` 熟练${r.alv}+` : ''} 库存` };
-      }
-    }
-  }
-  return { ok: true };
-}
+// (Wave 108, geminireview3 §91-3: moved to portLoader.checkEquipInventory -- the CLI sim checks the support fleets with it too)
 
 function createWorkerRunner() {
   let activeCount = 0;
@@ -1000,7 +963,8 @@ function createAppServer() {
       try {
         normalized = PB.normalizePlanBundle(body, port);
       } catch (err) {
-        return sendJson(res, 400, { error: err && err.message ? err.message : String(err) });
+        // (Wave 104 M3: + code, e.g. SUPPORT_SLOT_CONFLICT for a group whose fleets collide)
+        return sendJson(res, 400, { error: err && err.message ? err.message : String(err), ...(err && err.code ? { code: err.code } : {}) });
       }
       try {
         const written = PB.writePoiPlan(normalized, null, { append: appendRes.value });
@@ -1227,6 +1191,7 @@ function createAppServer() {
           ...(m.losTarget ? { losTarget: m.losTarget } : {}),
           // Phase L (design §6.2): only for maps that declare them (legacy maps keep the old payload)
           ...LIO.mapLbasField(m),
+          ...(m.supportAllowed === true ? { supportAllowed: true } : {}), // Wave 104: support expeditions allowed (world 5)
           ...(Array.isArray(m.fleetLimits) && m.fleetLimits.length ? { fleetLimits: m.fleetLimits.map((l) => ({ key: l.key, ...(l.max != null ? { max: l.max } : {}), ...(l.min != null ? { min: l.min } : {}), label: l.label || l.key })) } : {}),
           nodes,
         };
@@ -1426,6 +1391,25 @@ function createAppServer() {
         if (!inv.ok) return sendJson(res, 400, { error: inv.error, code: 'INVALID_LBAS' });
         lbasEcho = { mode: lr.mode, release: lbasBody.req.release, lines: lr.lines, warnings: lr.warnings };
       }
+      // Wave 104: body.support { node?, boss?, cond?, nodeCond?, bossCond? } (world 5 only; 400 INVALID_SUPPORT on bad input,
+      // maps without support, < 2 DD, a ship in two fleets, or main + support items exceeding the port's inventory)
+      let simSupport = null;
+      let supportEcho = null;
+      if (body.support !== undefined && body.support !== null) {
+        let sres;
+        try {
+          const sreq = SIO.requestFromBody(body.support);
+          sres = sreq ? SIO.resolveRequest(sreq, { port, mapDef, mainShips: fleetRes.ships }) : null;
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { error: err.message, code: err.code || 'INVALID_SUPPORT' });
+        }
+        if (sres && sres.support) {
+          const inv = SIO.checkJointInventory(fleetRes.ships, sres, port, checkEquipInventory);
+          if (!inv.ok) return sendJson(res, 400, { error: `本队 + 支援舰队: ${inv.error}`, code: 'INVALID_SUPPORT' });
+          simSupport = sres.support;
+          supportEcho = { lines: sres.lines, warnings: sres.warnings, fleets: sres.fleets.map((f) => ({ kind: f.kind, label: f.label, fleet: f.fleet, cond: f.cond, type: f.info.type, typeLabel: f.info.typeLabel, arrivalRate: f.info.arrivalRate, ships: f.ships.map((s) => ({ rosterId: s.rosterId, name: s.name, lv: s.lv })) })) };
+        }
+      }
       const simOpts = {
         trials: trialsRes.value,
         hqLevel: hqRes.value,
@@ -1447,6 +1431,7 @@ function createAppServer() {
         ...costRes.extra,
         ...pcRes.opts,
         ...(simLbas ? { lbas: simLbas } : {}),
+        ...(simSupport ? { support: simSupport } : {}), // Wave 104
       };
       const wRes = await workerRunner.run(
         { type: 'sim', mapId: body.mapId, ships: fleetRes.ships, simOpts: { ...simOpts, ...(compRes.compModel ? { compModel: compRes.compModel } : {}) }, compTable: compRes.table },
@@ -1475,6 +1460,7 @@ function createAppServer() {
         ...mapWarningsField(body.mapId, !!simLbas, !!(simLbas && simLbas.raid === 'off')),
         // Phase L: request echo (resolved planes / warnings) and the D30 hint (map supports LBAS + port has a base, LBAS off)
         ...(lbasEcho ? { lbasRequest: lbasEcho } : {}),
+        ...(supportEcho ? { supportRequest: supportEcho } : {}), // Wave 104
         ...(!simLbas && LIO.lbasHintText(mapDef, port, 'sim') ? { lbasHint: LIO.lbasHintText(mapDef, port, 'sim') } : {}),
         // Wave 51 (audit20 H1): an item in a slot the game does not allow it in (per-slot table) -- simulated as given
         ...(slotRestrictionWarnings(fleetRes.ships).length ? { warnings: slotRestrictionWarnings(fleetRes.ships) } : {}),
@@ -1805,6 +1791,16 @@ function createAppServer() {
       const lbasOptEcho = optLbas ? { lbasRequest: { mode: optLbas.mode, release: lbasOptBody.req.release, lines: optLbas.lines, warnings: optLbas.warnings, constraint: optLbas.constraint } } : {};
       const lbasOptHint = !optLbasOn && LIO.lbasHintText(getMapDef(body.mapId), port, 'opt') ? { lbasHint: LIO.lbasHintText(getMapDef(body.mapId), port, 'opt') } : {};
       const optRaidOff = !!(optLbasOn && optLbas && optLbas.constraint && optLbas.constraint.raid === 'off');
+      // Wave 104 M2: body.support -> constraints.support (shape / map checked here: 400 INVALID_SUPPORT; fixed fleets resolved and
+      // checked by the optimizer, whose 400s the worker forwards)
+      let optSupport = null;
+      if (body.support !== undefined && body.support !== null && body.support !== '' && body.support !== 'off' && body.support !== false) {
+        try {
+          if (SPP.validateSupportConstraint(body.support, getMapDef(body.mapId))) optSupport = body.support;
+        } catch (err) {
+          return sendJson(res, err.statusCode || 400, { error: err.message, code: err.code || 'INVALID_SUPPORT' });
+        }
+      }
       const annotateItemDeploy = (item) => {
         if (item && item.result && item.result.lbas && item.lbas && item.lbas.options) LIO.annotateDeploy(item.result.lbas, item.lbas.options, port, getMapDef(body.mapId));
       };
@@ -1855,6 +1851,7 @@ function createAppServer() {
         objective,
         ...(minRate != null ? { minRate } : {}),
         ...(optLbas ? { lbas: optLbas.constraint } : {}),
+        ...(optSupport ? { support: optSupport } : {}), // Wave 104 M2
       };
       const wRes = await workerRunner.run(
         { type: 'optimize', mode, mapId: body.mapId, commonOpts, compTable: compRes.table },
@@ -1875,10 +1872,11 @@ function createAppServer() {
           queueWaitMs: wRes.queueWaitMs ?? 0,
           totalElapsedMs: wRes.totalElapsedMs ?? gRes.elapsedMs,
           truncatedByWallClock: !!gRes.truncatedByWallClock,
-          // Route census (stage1) cut short => the candidate pool itself is incomplete, not just less precise
-          searchIncomplete: (gRes.stats?.truncatedStages || []).some((st) => String(st).startsWith('stage1')),
+          // Route census / short simulation (stage1) cut short => the candidate pool itself is incomplete, not just less precise
+          // (Wave 102: not the optional Stage 1 steps -- searchIncompleteOf)
+          searchIncomplete: searchIncompleteOf(gRes.stats?.truncatedStages),
           severelyTruncated,
-          ...(truncDesc ? { truncatedStageNames: truncDesc.names, truncationMild: truncDesc.optionalOnly } : {}),
+          ...(truncDesc ? { truncatedStageNames: truncDesc.names, truncationMild: truncDesc.optionalOnly, ...(truncDesc.optionalOnly ? { truncationMildEffect: optionalCutText(gRes.stats?.truncatedStages) } : {}) } : {}), // (Wave 103: what the optional cut costs)
           ...(gRes.stats?.templateBaselineCut ? { templateBaselineNotice: templateBaselineCutText(gRes.stats.templateBaselineCut) } : {}),
           ...(gRes.speedScale ? { speedScale: gRes.speedScale } : {}), // (Wave 71)
           mode: 'global',
@@ -1908,6 +1906,7 @@ function createAppServer() {
           ...(gRes.costTieHint ? { costTieHint: gRes.costTieHint } : {}), // Wave 65 (#2 tied with #1, >= 10 % cheaper per objective unit)
           ...(gRes.skeletonSpace ? { skeletonSpace: gRes.skeletonSpace } : {}), // Wave 66 (Stage 1 skeleton space above the cap: per-stratum ways / enumerated)
           ...(gRes.sparkleCompareSkipped ? { sparkleCompareSkipped: gRes.sparkleCompareSkipped } : {}),
+          ...(gRes.supportCompareSkipped ? { supportCompareSkipped: gRes.supportCompareSkipped } : {}), // Wave 104 M3
           seed: gRes.seed,
           stats: gRes.stats,
           baseline: gRes.baseline,

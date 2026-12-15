@@ -4,12 +4,12 @@
 const { FORMATIONS, STYPE_ZH } = require('./engine/constants');
 const { runMonteCarlo, DEFAULT_BUCKET_COST, DEFAULT_REPAIR_MINUTE_COST, describeCompModel, resolveCompModel, resolveGaugeLeft, resolveTpLeft } = require('./engine/sortie');
 const EC = require('./data/empiricalComps');
-const { loadPort, matchesShipQuery, slotRestrictionWarnings } = require('./data/portLoader');
+const { loadPort, matchesShipQuery, slotRestrictionWarnings, checkEquipInventory } = require('./data/portLoader');
 const { MAPS, ENEMIES } = require('./data/maps');
 // Phase D (E1): player branch choices (--route-choice A=D,C=D)
 const RK = require('./data/routeKit');
 const { optimizeForMap, detectMapCombatTraits } = require('./optimizer/optimizer');
-const { optimizeGlobalForMap, describeTruncation, templateBaselineCutText } = require('./optimizer/globalOptimizer');
+const { optimizeGlobalForMap, describeTruncation, searchIncompleteOf, optionalCutText, templateBaselineCutText } = require('./optimizer/globalOptimizer');
 // Wave 26: STYPE_BY_CODE moved to the shared fleetConstraints module (also used by server.js)
 const FC = require('./optimizer/fleetConstraints');
 // Wave 27 (Phase B): resource weights / bucket threshold (shared cost model)
@@ -23,6 +23,8 @@ const PVP = require('./engine/pvp');
 // Phase L (LBAS, wave L5): --lbas request parsing / plane resolution / LBAS output block (src/lbasIo.js); effective map
 // warnings drop the "LBAS not configured" caveat when LBAS is on (maps.effectiveMapWarnings, L3)
 const LIO = require('./lbasIo');
+// Wave 104: support expedition fleets (--support-node / --support-boss / --support-file)
+const SIO = require('./supportIo');
 const { effectiveMapWarnings } = require('./data/maps');
 const PB = require('./planBridge');
 
@@ -46,10 +48,12 @@ const SIM_VALUE_FLAGS = new Set([
   '--lbas', '--lbas-file', '--lbas-targets', '--lbas-raid', '--lbas-cond', '--lbas-count', '--lbas-defense',
   // Wave 51: 潜水艦補給物資 stock for the submarine fleet attack (default 0 = off)
   '--sub-supplies',
-  // POI 一键筛选方案推送目标舰队 (1~4) / 方案标题 (Wave 62)
-  '--push-fleet', '--plan-title',
+  // POI 一键筛选方案推送目标舰队 (1~4) / 方案标题 (Wave 62); Wave 104 M3: support fleets' slots (2~4 | auto)
+  '--push-fleet', '--plan-title', '--push-node-fleet', '--push-boss-fleet',
   // Wave 62: per-node formations (HTTP nodeFormations), e.g. "C=4,D=3"; --boss-form still wins at the boss node
   '--node-form',
+  // Wave 104: support expedition fleets (world 5; off by default)
+  '--support-node', '--support-boss', '--support-file', '--support-cond', '--support-node-cond', '--support-boss-cond',
 ]);
 const SIM_BOOL_FLAGS = new Set([
   '--no-night', '--no-retreat', '--current-hp', '--assume-hq-sub', '--no-empirical',
@@ -79,8 +83,10 @@ const OPT_VALUE_FLAGS = new Set([
   '--min-rate',
   // Phase L (LBAS): constraints.lbas (L45 contract)
   '--lbas', '--lbas-file', '--lbas-targets', '--lbas-raid', '--lbas-cond', '--lbas-count', '--lbas-defense',
-  // POI 一键筛选方案推送选项
-  '--push-rank', '--push-fleet', '--plan-title',
+  // Wave 104 M2: support fleets (constraints.support)
+  '--support', '--support-node', '--support-boss', '--support-type', '--support-cond', '--support-node-cond', '--support-boss-cond', '--support-file',
+  // POI 一键筛选方案推送选项 (Wave 104 M3: + the support fleets' slots)
+  '--push-rank', '--push-fleet', '--plan-title', '--push-node-fleet', '--push-boss-fleet',
 ]);
 const OPT_BOOL_FLAGS = new Set([
   '--global', '--healthy', '--no-exp', '--include-exp', '--no-dock', '--include-dock', '--no-empirical',
@@ -716,8 +722,19 @@ function printUsage() {
   console.log('    --lbas-count full|asIs（机数: 满编 / 按快照；--current-hp 时缺省 asIs）  --lbas-defense port|none|"<机体,...>"（手动模式防空基地）');
   console.log('    --lbas-virtual 允许港区没有的虚拟机体（缺省 熟练7，结果标注虚拟）  --lbas-release 【仅 opt】允许舰娘使用当前在基地中的机体');
   console.log('  node src/cli.js lbas [mapId]   显示快照中的基地航空队：半径（计算值 vs 游戏值）、出击 / 防空制空、该海域可达节点');
+  console.log('  支援舰队（sim；仅第 5 海域 5-1～5-6；默认关闭）:');
+  console.log('    --support-node fleet:N | ships:<rosterId 或舰名,...> | off   道中（前卫）支援：非 Boss 的战斗点（开幕夜战点只来炮击 / 雷击支援，航空战点只来航空支援，空袭点不来）；N = 2~4（第 1 舰队不能派远征）');
+  console.log('    --support-boss fleet:N | ships:... | off   决战支援：只在 Boss 点；舰队按港区现状（远征 / 入渠中的舰只提示），需至少 2 艘驱逐');
+  console.log('    --support-cond none|flag|all|snapshot   刷闪假设（缺省 道中 all = 全闪 91%，决战 flag = 旗舰闪 100%）；');
+  console.log('      --support-node-cond / --support-boss-cond 分别覆盖；snapshot = 按快照实时士气');
+  console.log('    --support-file spec.json   HTTP support 对象格式（手动编成与配装: { node: { ships: [{ rosterId, equips }] }, boss: { fleet: 4 } }）');
+  console.log('  支援舰队寻优（opt；第 5 海域）: --support auto|node|boss|both   自动用本队用剩的舰船与装备编成支援（每个候选方案都随之重配，不撞船不撞装备）；');
+  console.log('      auto = 道中 + 决战都自动编成，最后对 #1 比较 无 / 仅道中 / 仅决战 / 双支援（成本目标另比轻量支援）并给出推荐');
+  console.log('    --support-node / --support-boss auto|fleet:N|ships:...|off   分路指定（如 --support-node auto --support-boss fleet:4）；--support-type auto|shelling|aerial|asw');
+  console.log('    --support-cond / --support-node-cond / --support-boss-cond none|flag|all|snapshot   刷闪假设（缺省 道中全闪、决战旗舰闪）；--support-file spec.json');
   console.log('  POI 一键筛选与快捷工具:');
   console.log('    --push-plan | --append-plan [--push-rank N（仅 opt）] [--push-fleet 1..4] [--plan-title 标题]   推送（替换或追加）方案到 POI 一键筛选与出击阵型提示');
+  console.log('      [--push-node-fleet 2..4|auto] [--push-boss-fleet 2..4|auto]   方案带支援舰队时，本队与支援作为同一组方案一起推送：fleet:N 的支援默认回到第 N 舰队，其余默认选本队以外、优先不在远征的空闲舰队；三者须在不同舰队');
   console.log('      方案带上寻优/模拟实际使用的阵形（默认 + 各点）、分歧与 Boss 夜战设定；追加时同一海域同一舰队（按舰娘）更新原方案，');
   console.log('      不同舰队追加为新方案；给了 --plan-title 则按「标题 + 海域」识别同一方案');
   console.log('    node src/cli.js plan [show|use N|remove N|clear]                  查看、切换、删除或清空当前 POI 方案集');
@@ -743,18 +760,46 @@ function parsePushFlags(flags) {
     fleet = toInt(flags['--push-fleet']);
     if (!Number.isInteger(fleet) || fleet < 1 || fleet > 4) fail(`无效 --push-fleet 值 "${flags['--push-fleet']}" (需为 1~4)`);
   }
+  // Wave 104 M3: fleet slots of the pushed support plans (2..4 or auto; default: a fleet:N support goes back to N, the others to
+  // a free fleet -- planBridge.pickSupportFleetSlots)
+  const slots = {};
+  for (const [k, flag] of [['node', '--push-node-fleet'], ['boss', '--push-boss-fleet']]) {
+    if (flags[flag] == null) continue;
+    try {
+      const v = PB.parseFleetSlot(flags[flag], flag);
+      slots[k] = v && v.n != null ? v.n : 'auto';
+    } catch (err) {
+      fail(err.message || String(err));
+    }
+  }
   let title = null;
   if (flags['--plan-title'] != null) {
     title = String(flags['--plan-title']).trim();
     if (!title) fail('无效 --plan-title 值（不能为空）');
   }
   if (!push) {
-    const given = ['--push-rank', '--push-fleet', '--plan-title'].filter((k) => flags[k] != null);
+    const given = ['--push-rank', '--push-fleet', '--plan-title', '--push-node-fleet', '--push-boss-fleet'].filter((k) => flags[k] != null);
     if (given.length) console.log(`⚠️ 提示: ${given.join(' / ')} 只在 --push-plan / --append-plan 时有意义，本次不会推送方案。`);
   } else if (append) {
     try { PB.readPoiPlan(); } catch (err) { fail(err.message || String(err)); }
   }
-  return { push, append, rank, fleet, title };
+  return { push, append, rank, fleet, title, slots };
+}
+// Wave 104 M3: the main plan alone, or the main plan + its supports as one group (planBridge.buildSupportBundle)
+function writePlanWithSupports(planObj, supports, port, push, what) {
+  const has = supports && (supports.node || supports.boss);
+  if (!has && Object.keys(push.slots || {}).length) console.log('⚠️ 提示: --push-node-fleet / --push-boss-fleet 只在方案带支援舰队时有意义，本次只推送本队。');
+  let bundle = { plans: [planObj], activeIndex: 0, notes: [] };
+  if (has) {
+    try {
+      bundle = PB.buildSupportBundle(planObj, supports, port, push.slots || {});
+    } catch (err) {
+      fail(err.message || String(err));
+    }
+  }
+  const written = PB.writePoiPlan(bundle.plans.length > 1 ? bundle : planObj, null, { append: push.append });
+  printPlanWritten(written, what);
+  for (const l of SIO.pushedGroupLines(bundle)) console.log(l);
 }
 function printPlanWritten(written, what) {
   console.log(`\n已${what} POI 一键筛选 (当前共 ${written.plans.length} 套，激活 #${written.activeIndex + 1}): ${written.path}`);
@@ -763,7 +808,7 @@ function printPlanWritten(written, what) {
 // opt --push-plan / --append-plan (template and global). The plan's boss night = what both optimizers simulated
 // (nightOnBoss = !isPureASWMap, e.g. false on 1-5; Wave 62: it used to default to true); formations = item.formation /
 // item.nodeFormations overlaid with the per-node effective formations (PB.extractOptFormations).
-function pushOptTop(mapId, mapDef, top, optPush, constraints) {
+function pushOptTop(mapId, mapDef, top, optPush, constraints, port) {
   const pr = optPush.rank != null ? optPush.rank : 1;
   if (pr > top.length) fail(`无效 --push-rank 值 "${pr}" (当前可选: 1~${top.length})`);
   const planObj = PB.buildPlanFromOptItem(mapId, top[pr - 1], {
@@ -773,8 +818,12 @@ function pushOptTop(mapId, mapDef, top, optPush, constraints) {
     bossNode: OBJ.bossNodeOf(mapDef),
     nightOnBoss: !detectMapCombatTraits(mapDef).isPureASWMap,
   });
-  const written = PB.writePoiPlan(planObj, null, { append: optPush.append });
-  printPlanWritten(written, `${optPush.append ? '追加' : '推送'}方案 #${pr} 到`);
+  const item = top[pr - 1];
+  writePlanWithSupports(planObj, SIO.pushSupportsFromOptItem(item), port, optPush, `${optPush.append ? '追加' : '推送'}方案 #${pr} 到`);
+  const rec = top[0] && top[0].supportCompare && top[0].supportCompare.recommended;
+  if (pr === 1 && rec && item.support && SIO.recommendDiffersFromItem(item, rec)) {
+    console.log(`ℹ️ 有无支援对比推荐「${rec.label}」；推送的是本方案寻优时的支援（${item.support.fleets.map((x) => x.kindLabel).join(' + ')}），按推荐只出部分支援时可在 POI 方案列表删去多余的支援方案。`);
+  }
 }
 
 // Wave 62: sim --node-form "C=4,D=3" (HTTP nodeFormations): node letters of this map, formations 1..6
@@ -1267,11 +1316,27 @@ function main() {
     } catch (err) {
       fail(err && err.message ? err.message : String(err));
     }
+    // Wave 104: --support-node / --support-boss fleet:N | ships:... / --support-file (world 5 only; off by default). The fleets
+    // are simulated as they are in the port (expedition / dock members only warned about); no ship in two fleets.
+    let simSupportRes = null;
+    try {
+      const sreq = SIO.requestFromCliFlags(flags);
+      if (sreq) simSupportRes = SIO.resolveRequest(sreq, { port, mapDef, mainShips: ships, mainFleetIndex: fleetIdx });
+    } catch (err) {
+      fail(err && err.message ? err.message : String(err));
+    }
+    // (Wave 108, geminireview3 §91-3: the main fleet + the support fleets against the port's inventory, as HTTP /api/sim -- a
+    //  --support-file loadout cannot carry items the port does not hold)
+    if (simSupportRes && simSupportRes.support) {
+      const inv = SIO.checkJointInventory(ships, simSupportRes, port, checkEquipInventory);
+      if (!inv.ok) fail(`本队 + 支援舰队: ${inv.error}`);
+    }
     const simOpts = {
       trials, hqLevel, gaugePhase, assumeHqSub, useEmpirical, formation, nodeFormations,
       nightOnBoss, retreatOnTaiha, fullHpStart, condOverride, seed,
     };
     if (simLbas) simOpts.lbas = simLbas;
+    if (simSupportRes && simSupportRes.support) simOpts.support = simSupportRes.support;
     if (gaugeLeft != null) simOpts.gaugeLeft = gaugeLeft;
     if (tpLeft != null) simOpts.tpLeft = tpLeft; // Wave 61
     if (bucketCost != null) simOpts.bucketCost = bucketCost;
@@ -1298,6 +1363,10 @@ function main() {
       for (const l of simLbasRes.lines) console.log(l);
       for (const w of simLbasRes.warnings) console.log(`⚠️ 陆航提示: ${w}`);
     }
+    if (simSupportRes) {
+      for (const l of simSupportRes.lines) console.log(l);
+      for (const w of simSupportRes.warnings) console.log(`⚠️ 支援提示: ${w}`);
+    }
     // Wave 20: live incremental comp data (or seed / --comp-asof); no more "rerun build_comp_weights.js" staleness warning
     if (useEmpirical) {
       simOpts.empiricalCompWeights = resolveCliCompTable(compFlags);
@@ -1314,6 +1383,7 @@ function main() {
     if (simLbas && res.lbas) LIO.annotateDeploy(res.lbas, simLbas, port, mapDef); // review: 配置铝 only for moved planes
     const condDesc = condOverride != null ? `士气=${condOverride}` : '快照实时士气';
     printResult(`当前第${fleetIdx + 1}舰队模拟 ${mapId} (${trials}场, HQ Lv${hqLevel}, phase=${gaugePhase}${gaugeLeft != null ? `（剩余击沉 ${gaugeLeft}）` : ''}${tpLeft != null ? `（剩余TP ${tpLeft}）` : ''}, ${condDesc})`, res, { bossNode: OBJ.bossNodeOf(mapDef) });
+    for (const l of SIO.formatResultLines(res.support, res.avgCost)) console.log(l); // Wave 104 (only with support)
     for (const w of slotRestrictionWarnings(ships)) console.log(`⚠️ 提示: ${w}`); // Wave 51: per-slot equipment table
     // review: raidOff keeps the "raid losses not counted" caveat when --lbas-raid off (maps.effectiveMapWarnings, L3)
     printMapWarnings(mapDef, { lbasConfigured: !!simLbas, raidOff: !!(simLbas && simLbas.raid === 'off') });
@@ -1333,8 +1403,7 @@ function main() {
         nightOnBoss: nightOnBoss && !detectMapCombatTraits(mapDef).isPureASWMap,
         bossNode: OBJ.bossNodeOf(mapDef),
       });
-      const written = PB.writePoiPlan(planObj, null, { append: simPush.append });
-      printPlanWritten(written, `${simPush.append ? '追加' : '推送'}模拟编队到`);
+      writePlanWithSupports(planObj, SIO.pushSupportsFromSim(simSupportRes), port, simPush, `${simPush.append ? '追加' : '推送'}模拟编队到`); // (Wave 104 M3)
     }
   } else if (cmd === 'opt') {
     const { positionals, flags } = parseCliTokens(args.slice(2), OPT_VALUE_FLAGS, OPT_BOOL_FLAGS, 'opt');
@@ -1643,6 +1712,13 @@ function main() {
     } catch (err) {
       fail(err && err.message ? err.message : String(err));
     }
+    // Wave 104 M2: --support auto|node|boss|both / --support-node / --support-boss -> constraints.support (validated by the optimizer)
+    try {
+      const sc = SIO.constraintFromCliFlags(flags);
+      if (sc) constraints.support = sc;
+    } catch (err) {
+      fail(err && err.message ? err.message : String(err));
+    }
     // Wave 26: validate fixed roster / exclusion / task constraints once (400-class errors -> exit 1) and print what applies
     let fixedInfo = null;
     let compiledCli = null;
@@ -1726,7 +1802,10 @@ function main() {
       if (lm) console.log(`🛩 陆航模式: ${lm}`);
       else if (!(firstItem && (firstItem.lbas || (firstItem.result && firstItem.result.lbas)))) console.log('⚠️ 提示: 寻优器未返回基地航空队结果（该版本寻优器尚未支持 constraints.lbas），以下方案未计入陆航');
     };
-    const printItemLbas = (item) => { for (const l of LIO.formatOptLbas(item && item.lbas)) console.log(l); };
+    const printItemLbas = (item, idx = 0) => {
+      for (const l of LIO.formatOptLbas(item && item.lbas)) console.log(l);
+      for (const l of SIO.formatOptSupportLines(item, idx === 0)) console.log(l); // Wave 104 M2
+    };
     const gearLineFor = (item) => formatGearLine(item.ships, cliRules, presetInfo);
     if (!isGlobalOpt) {
       const ignored = GLOBAL_ONLY_FLAGS.filter((k) => flags[k] != null);
@@ -1757,12 +1836,12 @@ function main() {
       const truncSt = (gRes.stats && gRes.stats.truncatedStages) || [];
       const truncDesc = describeTruncation(truncSt); // Wave 36: Chinese stage names; optional-only cuts are a mild note
       const truncNames = truncDesc ? truncDesc.names.join('、') : '-';
-      if (truncSt.some((st) => String(st).startsWith('stage1'))) {
+      if (searchIncompleteOf(truncSt)) { // (Wave 102: not the optional Stage 1 steps)
         console.log(`⚠️ 搜索未完成: 路线普查阶段被墙钟截断 (截断阶段: ${truncNames})，TOP 方案可能遗漏更优编成，建议增大 --budget 或稍后重试。`);
       } else if (gRes.truncatedByWallClock && truncDesc && truncDesc.optionalOnly) {
         // (Wave 70: a cut Stage 4 polish means #1 missed its last neighbourhood look; pareto / sparkle cuts do not touch the TOP)
-        const polishCut = truncSt.includes('stage4_polish');
-        console.log(`ℹ️ 提示: 可选附加步骤因时间上限未完整执行 (${truncNames})，${polishCut ? '#1 少做了最后一轮邻域复查（收尾精修），其余搜索与最终复验完整' : '不影响 TOP 方案与最终复验'}；可用更大的 --max-wall 或在机器空闲时重跑以补全。`);
+        // (Wave 102 / 103: what each optional cut costs -- optionalCutText)
+        console.log(`ℹ️ 提示: 可选附加步骤因时间上限未完整执行 (${truncNames})，${optionalCutText(truncSt)}；可用更大的 --max-wall 或在机器空闲时重跑以补全。`);
       } else if (gRes.truncatedByWallClock) {
         console.log(`⚠️ 提示: 寻优触及时间上限提前收敛 (截断阶段: ${truncNames})；结果依赖机器速度/负载，可用 --max-wall 0 取消墙钟上限，或在机器空闲时重跑。`);
       }
@@ -1785,16 +1864,17 @@ function main() {
       gRes.top.forEach((item, idx) => {
         printResult(`#${idx + 1} ${item.label} | ${item.profName}`, item.result, { ...item, bossNode: bossNodeId });
         printGlobalShips(item);
-        printItemLbas(item);
+        printItemLbas(item, idx);
         const gl = gearLineFor(item);
         if (gl) console.log(gl);
         if (item.variants) console.log(`🔀 ${item.variants.text}`); // Wave 40: folded same-fleet variants
         if (item.sparkleCompare) console.log(formatSparkleLine(idx + 1, item.sparkleCompare, !!(item.result && item.result.transport)));
       });
       printSparkleFooter(gRes.top, gRes.sparkleCompareSkipped);
+      if (gRes.supportCompareSkipped) console.log(`ℹ️ 有无支援对比已跳过: ${gRes.supportCompareSkipped}`); // Wave 104
       if (gRes.costTieHint) console.log(`
 💡 ${gRes.costTieHint.text}`); // Wave 65 (P3b)
-      if (optPush.push && gRes.top.length) pushOptTop(mapId, mapDef, gRes.top, optPush, constraints);
+      if (optPush.push && gRes.top.length) pushOptTop(mapId, mapDef, gRes.top, optPush, constraints, port);
       const pa = gRes.paretoAlt;
       if (pa && pa.kind === 'count') {
         // Wave 31: --pareto of the count objectives (cost per target unit; gap relative to #1's count)
@@ -1866,13 +1946,14 @@ function main() {
           console.log(`  ${s.slot}. ${s.name} Lv${s.lv}${expTag}${dockTag}: [${s.equips.join(', ')}]${exTag}`);
         }
         if (item.auxNote) console.log(`🔧 ${item.auxNote}`); // Wave 42: 工作艦 anchorage repair
-        printItemLbas(item);
+        printItemLbas(item, idx);
         const gl = gearLineFor(item);
         if (gl) console.log(gl);
         if (item.sparkleCompare) console.log(formatSparkleLine(idx + 1, item.sparkleCompare, !!(item.result && item.result.transport)));
       });
       printSparkleFooter(top, top.stats && top.stats.sparkleCompareSkipped);
-      if (optPush.push && top.length) pushOptTop(mapId, mapDef, top, optPush, constraints);
+      if (top.stats && top.stats.supportCompareSkipped) console.log(`ℹ️ 有无支援对比已跳过: ${top.stats.supportCompareSkipped}`); // Wave 104
+      if (optPush.push && top.length) pushOptTop(mapId, mapDef, top, optPush, constraints, port);
     }
   }
 }

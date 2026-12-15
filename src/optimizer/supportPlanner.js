@@ -1,0 +1,715 @@
+'use strict';
+
+// Wave 104 (geminireview3 §87, M2): support expedition fleets in the optimizers (global + template).
+//
+// constraints.support (CLI --support / --support-node / --support-boss / --support-type / --support-*-cond / --support-file,
+// HTTP constraints.support):
+//   'auto'                       -> both kinds built automatically, the final #1 compared as none / en-route / boss / both
+//   'node' | 'boss' | 'both'     -> those kinds built automatically
+//   { node?, boss?, compare?, type?, cond?, nodeCond?, bossCond? }
+//     node / boss = 'auto' | 'off' | 'fleet:N' | { fleet: N } | { ships: [rosterId | name | { rosterId, equips?, exEquip? }] }
+//     type = 'auto' | 'shelling' | 'aerial' | 'asw' (what the automatic builder makes; auto = shelling when two battleships /
+//     enough heavy ships are free, else aerial)
+// Absent / 'off' -> null: no code path below runs and every result stays bit-identical.
+//
+// A support plan is a pure function of the main candidate (its ships and the pool items it uses) and the run: the automatic
+// fleets take the ships the main fleet does not use (expedition / dock / healthy / --exclude filters as the main pool) and the
+// items it leaves in the pool, so the main fleet and the supports never share a ship or an item, and a main-fleet change (a
+// swap that frees a battleship, a gun moved onto the main fleet) re-derives the supports. Fixed fleets (fleet:N / manual) keep
+// their ships and port gear: those ships leave the main pool and their gear leaves the warehouse pool before the search.
+
+const SP = require('../engine/support');
+const SIO = require('../supportIo');
+const PL = require('../data/portLoader');
+const { STYPE, ETYPE, FORMATIONS } = require('../engine/constants');
+
+// The en-route support picks its ships first (opts.order 'boss': the boss support first -- a comparison row). Measured on the live
+// port (global #1, 3000 paired trials): 5-4 both supports S 71.2% en-route first vs 69.1% boss first, 5-1 79.7% vs 78.9%; the
+// en-route support alone gave +16.5pp / +7.0pp S there, the boss support alone +3.8pp / +2.1pp.
+const KINDS_BUILD = ['node', 'boss'];
+const KINDS_BOSS_FIRST = ['boss', 'node'];
+const TYPE_PREFS = ['auto', 'shelling', 'aerial', 'asw'];
+const MODES = ['both', 'node', 'boss', 'none'];
+
+function supportError(msg) {
+  const err = new Error(msg);
+  err.statusCode = 400;
+  err.code = 'INVALID_SUPPORT';
+  return err;
+}
+const isUnset = (v) => v === undefined || v === null || v === '' || v === false;
+
+// raw constraints.support -> { node, boss, compare, type, nodeCond, bossCond } (node / boss: 'auto' | fleetSpec | null) or null
+function normalizeSupportConstraint(raw) {
+  if (isUnset(raw) || raw === 'off') return null;
+  let r;
+  if (typeof raw === 'string') {
+    const w = raw.trim().toLowerCase();
+    if (w === 'auto') r = { node: 'auto', boss: 'auto', compare: true };
+    else if (w === 'both') r = { node: 'auto', boss: 'auto' };
+    else if (w === 'node') r = { node: 'auto' };
+    else if (w === 'boss') r = { boss: 'auto' };
+    else throw supportError(`support 无效: ${JSON.stringify(raw)}（可选 auto / node / boss / both / off，或对象 { node, boss, type, cond }）`);
+  } else if (typeof raw === 'object' && !Array.isArray(raw)) {
+    const known = new Set(['node', 'boss', 'compare', 'type', 'cond', 'nodeCond', 'bossCond']);
+    const unknown = Object.keys(raw).filter((k) => !known.has(k));
+    if (unknown.length) throw supportError(`support 包含未知字段: ${unknown.join(', ')}（可用: ${[...known].join(', ')}）`);
+    r = { ...raw };
+  } else {
+    throw supportError('support 必须为 auto / node / boss / both / off 或对象 { node, boss, type, cond }');
+  }
+  const kindOf = (v, where) => {
+    if (isUnset(v) || v === 'off') return null;
+    if (typeof v === 'string' && v.trim().toLowerCase() === 'auto') return 'auto';
+    return SIO.fleetSpecFromBody(v, where);
+  };
+  const out = {
+    node: kindOf(r.node, 'support.node'),
+    boss: kindOf(r.boss, 'support.boss'),
+    compare: r.compare === true,
+    type: r.type == null || r.type === '' ? 'auto' : String(r.type).toLowerCase(),
+    nodeCond: SIO.normCond((r.node && r.node.cond) || r.nodeCond || r.cond, 'support.nodeCond') || 'all',
+    bossCond: SIO.normCond((r.boss && r.boss.cond) || r.bossCond || r.cond, 'support.bossCond') || 'flag',
+  };
+  if (r.compare != null && typeof r.compare !== 'boolean') throw supportError('support.compare 必须为布尔值');
+  if (!TYPE_PREFS.includes(out.type)) throw supportError(`support.type 无效: ${JSON.stringify(r.type)}（可选 ${TYPE_PREFS.join(' / ')}）`);
+  for (const k of ['node', 'boss']) if (out[k] && out[k] !== 'auto') delete out[k].cond;
+  if (!out.node && !out.boss) return null;
+  if (out.compare && !(out.node === 'auto' || out.boss === 'auto')) throw supportError('support.compare（有无支援对比）需要至少一支自动编成的支援（auto）');
+  return out;
+}
+
+// 400 checks of the constraint (optimizer.validateConstraints): shape + map
+function validateSupportConstraint(raw, mapDef) {
+  const n = normalizeSupportConstraint(raw);
+  if (n && (!mapDef || mapDef.supportAllowed !== true)) throw supportError(`${mapDef ? mapDef.id : '该海域'} 不能派出支援舰队（目前只有第 5 海域 5-1～5-6 可派前卫 / 决战支援）`);
+  return n;
+}
+
+// constraints -> run | null. Fixed fleets resolved against the port (fleet:N as is / manual ships) and validated (2 DD, type).
+function resolveSupportRun(constraints, port, mapDef) {
+  const n = validateSupportConstraint(constraints && constraints.support, mapDef);
+  if (!n) return null;
+  const kinds = {};
+  const fixedShips = [];
+  const fixedKeys = new Set();
+  for (const kind of ['node', 'boss']) {
+    const spec = n[kind];
+    if (!spec) continue;
+    const cond = kind === 'node' ? n.nodeCond : n.bossCond;
+    if (spec === 'auto') { kinds[kind] = { mode: 'auto', cond }; continue; }
+    const where = SP.KIND_LABEL[kind];
+    const { ships, label, fleet } = SIO.shipsOfSpec(port, spec, where);
+    SIO.assertNoSameChainInside(ships, `${where}（${label}）`); // (Wave 105 §88-5.3: as sim)
+    const info = SP.describeFleet(ships, cond, kind);
+    if (info.error) throw supportError(`${where}（${label}）: ${info.error}`);
+    // the same ship cannot sail in two fleets; another copy of it can (the game forbids same-name ships inside one fleet only)
+    for (const s of ships) {
+      const k = `rid:${s.rosterId}`;
+      if (fixedKeys.has(k)) throw supportError(`${s.name} 同时出现在道中支援和决战支援中`);
+      fixedKeys.add(k);
+      fixedShips.push(s);
+    }
+    kinds[kind] = { mode: 'fixed', cond, ships, label, fleet, type: info.type };
+  }
+  // portShipOf: the port's own ship (its gear before a manual loadout; removeFixedGear)
+  return { kinds, compare: n.compare, typePref: n.type, fixedShips, fixedKeys, raw: n, portShipOf: (s) => port.shipByRosterId.get(s.rosterId) };
+}
+
+// The warehouse minus the gear the fixed support fleets sail with (same matching as the expedition lock).
+// opts.excludeExpedition (default true, the optimizers' --include-exp off): the port gear of a ship on an expedition is already out
+// of port.warehouse, so only the items a manual loadout (--support-file equips / exEquip) puts on it beyond its own gear are taken
+// (Wave 105, geminireview3 §88-2: they come from the warehouse); with --include-exp (allWarehouse) all of its gear is taken.
+const itemSame = (a, b) => a.id === b.id && (a.lv || 0) === (b.lv || 0) && (a.alv || 0) === (b.alv || 0);
+const lockedOf = (s) => (s.exEquip ? [...(s.equips || []), s.exEquip] : (s.equips || [])).filter((e) => e && e.id);
+function removeFixedGear(warehouse, run, opts = {}) {
+  if (!run || !run.fixedShips.length) return warehouse;
+  const w = warehouse.slice();
+  for (const s of run.fixedShips) {
+    let locked = lockedOf(s);
+    // (Wave 106, geminireview3 §89-4: an expedition ship the warehouse kept -- opts.keepRosterIds, an --include copy -- has her gear
+    // in it, so all of it is taken as with --include-exp)
+    const kept = !!(opts.keepRosterIds && opts.keepRosterIds.has(s.rosterId));
+    if (s.inExpedition && opts.excludeExpedition !== false && !kept) {
+      const own = lockedOf((run.portShipOf && run.portShipOf(s)) || s).slice();
+      locked = locked.filter((eq) => {
+        const k = own.findIndex((x) => itemSame(x, eq));
+        if (k < 0) return true;
+        own.splice(k, 1);
+        return false;
+      });
+    }
+    for (const eq of locked) {
+      let idx = w.findIndex((x) => itemSame(x, eq));
+      if (idx < 0) idx = w.findIndex((x) => x.id === eq.id && (x.lv || 0) === (eq.lv || 0));
+      if (idx < 0) idx = w.findIndex((x) => x.id === eq.id);
+      if (idx >= 0) w.splice(idx, 1);
+    }
+  }
+  return w;
+}
+// main-pool predicate: a fixed support ship is not a main-fleet candidate (another copy of it still is)
+const fixedShipPred = (run) => (run && run.fixedKeys.size ? (s) => run.fixedKeys.has(`rid:${s.rosterId}`) : null);
+// Wave 105 (geminireview3 §88-5.4): an --include ship whose every usable copy sails in a fixed support fleet is a 400 conflict
+// (before FC.mustIncludeShortfall, which would blame --healthy). kept = the main pool after the filters.
+function assertMustIncludeFree(run, mustR, kept) {
+  if (!run || !run.fixedShips.length || !mustR || !mustR.keyOf) return;
+  const keptKeys = new Set(kept.map((s) => PL.shipIdentityKey(s)));
+  for (const [q, key] of mustR.keyOf) {
+    if (key == null || keptKeys.has(key)) continue;
+    const held = run.fixedShips.filter((s) => PL.shipIdentityKey(s) === key);
+    if (held.length) {
+      throw supportError(`必带舰「${q}」（${held.map((s) => `${s.name} Lv${s.lv} #${s.rosterId}`).join('、')}）已编入固定支援舰队，不能同时出击本队（从 --include 或支援舰队中去掉它）`);
+    }
+  }
+}
+// the same for a fixed main roster (--fleet / fixedRosterIds / the library's fixedShips): 400 when it shares a ship
+function assertRosterFree(run, ships) {
+  const pred = fixedShipPred(run);
+  const both = pred ? (ships || []).filter((s) => s && pred(s)) : [];
+  if (both.length) throw supportError(`${both.map((x) => x.name).join('、')} 同时出现在出击本队和支援舰队中`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Automatic builder
+// ---------------------------------------------------------------------------------------------------------------------
+const isBattleship = (s) => s.stype === STYPE.BB || s.stype === STYPE.FBB || s.stype === STYPE.XBB || s.stype === STYPE.BBV;
+const isCarrierT = (s) => s.stype === STYPE.CV || s.stype === STYPE.CVB || s.stype === STYPE.CVL;
+const isCruiser = (s) => s.stype === STYPE.CA || s.stype === STYPE.CAV;
+const isDD = (s) => s.stype === STYPE.DD;
+const isGunAnchor = (s) => (isBattleship(s) && s.stype !== STYPE.BBV) || s.stype === STYPE.CA;
+const GUN_TYPES = new Set([ETYPE.SMALL_GUN, ETYPE.MEDIUM_GUN, ETYPE.LARGE_GUN, ETYPE.SECONDARY_GUN]);
+const RADAR_TYPES = new Set([ETYPE.SMALL_RADAR, ETYPE.LARGE_RADAR, ETYPE.LARGE_RADAR_2]);
+const BOMBER_TYPES = new Set([ETYPE.DIVE_BOMBER, ETYPE.TORP_BOMBER]);
+const ASW_PLANE_TYPES = new Set([ETYPE.TORP_BOMBER, ETYPE.DIVE_BOMBER, ETYPE.SEAPLANE_RECON, ETYPE.SEAPLANE_FIGHTER, ETYPE.SEAPLANE_BOMBER,
+  ETYPE.AUTOGYRO, ETYPE.ASW_PATROL, ETYPE.FLYING_BOAT]);
+// support ignores ★ (ww / en / kancolle-replay): among equal items the lowest ★ / proficiency copy goes to the support, the
+// better copies stay for the main fleet
+const byKeyThenWhite = (key) => (a, b) => (key(b) - key(a)) || ((a.lv || 0) - (b.lv || 0)) || ((a.alv || 0) - (b.alv || 0)) || (a._poolId - b._poolId);
+const planeSlotCount = (s) => (s.slotPlanes || []).filter((p) => p > 0).length;
+const hasPlaneSlot = (s) => planeSlotCount(s) > 0;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Shelling-support value of one ship's loadout (Wave 105, geminireview3 §88-4): the engine's own formulas (support.js
+// runGunSupport) -- power FP + 4 (carriers: floor((FP + TP + floor(1.3 DB) - 1) x 1.5) + 55, needs a bomber in a plane slot) x
+// engagement under the 170 cap, accuracy floor((52 + 2 sqrt(Lv) + 1.5 sqrt(luck) + the items' accuracy) x morale), Hit% =
+// floor(min(max(acc - eva, 10), 96)) + 1, Crit% = floor(sqrt(capped hit)) + 1 (x1.5), the armour roll 0.7 a + 0.6 U[0, a - 1],
+// scratch 0.06 HP + 0.08 U[0, HP - 1] below it, overkill cut at the target's HP -- averaged over the enemy surface ships of the
+// nodes the support attacks (supportTargets) and the engagement odds (同航 45 / 反航 30 / T有利 15 / T不利 10 %, no 彩雲), the
+// sortie fleet's formation taken as 単縦 (1.0 / 1.0). The old rule (guns until FP 170, then radars) left 80~99 FP battleships,
+// every CA and DD with no radar: 3000-trial engine runs at 5-3 gave +19~33 % support damage with 1~2 radars (§88-4).
+// ---------------------------------------------------------------------------------------------------------------------
+const ENGAGEMENTS = [[1.0, 0.45], [0.8, 0.30], [1.2, 0.15], [0.6, 0.10]];
+const NO_ENGAGEMENT = [[1.0, 1.0]]; // night-start nodes (support.js: no engagement modifier)
+const GUN_EVA_FORM = { 1: 1.0, 2: 1.0, 3: 1.1, 4: 1.2, 5: 1.3 }; // support.js (the defender's formation factor)
+const ARMOR_Q = [1 / 6, 0.5, 5 / 6];
+// fallback target mix without a map (library callers of createSupportContext; both optimizers pass the map's own)
+const GENERIC_TARGETS = [{ id: null, w: 1, night: false, buckets: [{ eva: 30, armor: 30, hp: 35, w: 0.35 }, { eva: 40, armor: 65, hp: 60, w: 0.4 }, { eva: 45, armor: 110, hp: 100, w: 0.25 }] }];
+// the sortie fleet's formation modifiers of the shelling support at a node (support.js gunFormMods: power x shell, accuracy x
+// shellAcc; 警戒陣 0.5 / 0.8; combined-fleet formations 1.0 / 1.0). forms = { formation, nodeFormations } of the main candidate.
+function formModsAt(forms, nodeId) {
+  const f = (forms && forms.nodeFormations && nodeId != null && forms.nodeFormations[nodeId]) || (forms && forms.formation) || 1;
+  if (f >= 11) return { pow: 1.0, acc: 1.0 };
+  const d = FORMATIONS[f] || FORMATIONS[1];
+  if (d.isVanguard) return { pow: 0.5, acc: 0.8 };
+  return { pow: d.shell != null ? d.shell : 1.0, acc: d.shellAcc != null ? d.shellAcc : 1.0 };
+}
+const moraleAccOf = (cond) => (cond >= 50 ? 1.2 : cond >= 30 ? 1.0 : cond >= 20 ? 0.8 : 0.5);
+// the support's sparkle policy -> accuracy morale of the idx-th ship (support.js condOfPolicy: sparkled = 53, plain = 49)
+const moraleOfPolicy = (policy, ship, idx) => (policy === 'all' ? 1.2 : policy === 'flag' ? (idx === 0 ? 1.2 : 1.0)
+  : policy === 'snapshot' ? moraleAccOf(ship.cond != null ? ship.cond : 49) : 1.0);
+const capPow = (x) => Math.floor(x > SP.SUPPORT_CAP ? SP.SUPPORT_CAP + Math.sqrt(x - SP.SUPPORT_CAP) : x);
+function shotDamage(p, t) {
+  let s = 0;
+  for (const u of ARMOR_Q) {
+    const d = Math.floor(p - (t.armor * 0.7 + Math.floor(u * t.armor) * 0.6));
+    s += d > 0 ? Math.min(d, t.hp) : 0.1 * t.hp;
+  }
+  return s / ARMOR_Q.length;
+}
+// groups: supportTargets(...)[kind] (per node: { id, w, night, buckets }); forms: the main candidate's formations (null = 単縦)
+function gunShotValue(ship, eqs, morale, groups, forms = null) {
+  let fp = ship.baseFp || 0;
+  let tp = ship.baseTorp || 0;
+  let db = 0;
+  let acc = 0;
+  let bomber = false;
+  eqs.forEach((e, i) => {
+    if (!e) return;
+    fp += e.fp || 0; tp += e.torp || 0; db += e.bomb || 0; acc += e.acc || 0;
+    if (BOMBER_TYPES.has(e.type2) && ((ship.slotPlanes || [])[i] || 0) > 0) bomber = true;
+  });
+  let base;
+  if (isCarrierT(ship)) {
+    if (!bomber) return 0;
+    base = Math.floor((fp + tp + Math.floor(1.3 * db) - 1) * 1.5) + 55;
+  } else base = fp + 4;
+  const acc0 = SP.SUPPORT_ACC_BASE + 2 * Math.sqrt(ship.lv || 1) + 1.5 * Math.sqrt(ship.luck || 0) + acc;
+  let v = 0;
+  for (const g of groups) {
+    const fm = formModsAt(forms, g.id);
+    const a = Math.floor(acc0 * fm.acc * morale);
+    for (const [eng, pe] of (g.night ? NO_ENGAGEMENT : ENGAGEMENTS)) {
+      const pow = capPow(base * eng * fm.pow);
+      const powC = Math.floor(pow * 1.5);
+      for (const t of g.buckets) {
+        const hc = Math.min(Math.max(a - t.eva, 10), 96);
+        const ph = (Math.floor(hc) + 1) / 100;
+        const pc = (Math.floor(Math.sqrt(hc)) + 1) / 100;
+        v += g.w * pe * t.w * ((ph - pc) * shotDamage(pow, t) + pc * shotDamage(powC, t));
+      }
+    }
+  }
+  return v;
+}
+
+// The enemy surface ships a shelling support meets: kind 'node' = the battle / night-start nodes (support.js kindAt; aerial-battle
+// nodes take aerial support only), 'boss' = the boss node; every node of the kind weighs the same, its comps by their weights
+// (formations by formationWeights), the comp's surface ships alike (uniform targeting). Per node { id, w, night, buckets: [{ eva
+// (evasion term with the formation factor), armor, hp, w }] } (the sortie fleet's formation there sets the support's modifiers)
+// -> { node: [...], boss: [...] } (null without a map / enemy table).
+function supportTargets(mapDef, enemies) {
+  if (!mapDef || !mapDef.nodes || !enemies) return null;
+  const C = require('../engine/combat');
+  const nodes = { node: 0, boss: 0 };
+  const perNode = [];
+  for (const [id, n] of Object.entries(mapDef.nodes)) {
+    const kind = n.type === 'boss' ? 'boss' : (n.type === 'battle' || n.type === 'night_start') ? 'node' : null;
+    if (!kind || !Array.isArray(n.comps) || !n.comps.length) continue;
+    const m = new Map();
+    const tw = n.comps.reduce((a, c) => a + (c.weight != null ? c.weight : 1), 0) || 1;
+    for (const c of n.comps) {
+      const surf = (c.ships || []).map((id) => enemies[id]).filter((e) => e && !C.isSub(e));
+      if (!surf.length) continue;
+      const fs = Array.isArray(c.formations) && Array.isArray(c.formationWeights) && c.formations.length === c.formationWeights.length
+        ? c.formations.map((f, i) => [f, c.formationWeights[i]]) : [[c.formation || 1, 1]];
+      const fw = fs.reduce((a, x) => a + x[1], 0) || 1;
+      for (const e of surf) {
+        const t = C.cloneShipForSortie(e, true);
+        for (const [f, w] of fs) {
+          const eva = C.calcEvasionTerm(t, GUN_EVA_FORM[f] || 1.0, {});
+          const k = `${eva}|${t.armor}|${t.maxHp}`;
+          const x = m.get(k) || { eva, armor: t.armor, hp: t.maxHp, w: 0 };
+          x.w += ((c.weight != null ? c.weight : 1) / tw) * (w / fw) / surf.length;
+          m.set(k, x);
+        }
+      }
+    }
+    if (!m.size) continue;
+    nodes[kind]++;
+    perNode.push({ kind, id, night: n.type === 'night_start', m });
+  }
+  const out = { node: [], boss: [] };
+  for (const { kind, id, night, m } of perNode) {
+    out[kind].push({ id, w: 1 / nodes[kind], night, buckets: [...m.values()].sort((a, b) => b.w - a.w) });
+  }
+  for (const kind of ['node', 'boss']) if (!out[kind].length) out[kind] = null;
+  return out;
+}
+
+// ctx: candidate ships for the automatic fleets and the pool sorted per role (built once per run)
+// opts = { excludeExpedition, excludeDock, onlyHealthy, exclHit, targets (supportTargets of the map) }
+function createSupportContext(run, port, pool, opts = {}) {
+  if (!run) return null;
+  const fixedPred = fixedShipPred(run);
+  const ships = port.ships.filter((s) => {
+    if (fixedPred && fixedPred(s)) return false;
+    if (opts.exclHit && opts.exclHit(s)) return false;
+    if (opts.onlyHealthy && (s.inDock || s.inExpedition || s.hp / s.maxHp <= 0.5)) return false;
+    if (opts.excludeExpedition !== false && s.inExpedition) return false;
+    if (opts.excludeDock !== false && s.inDock) return false;
+    return true;
+  });
+  // expected support damage ~ power x (accuracy - typical evasion): the support accuracy carries 2 sqrt(lv) + 1.5 sqrt(luck)
+  // (support.js), worth up to ~18 points between Lv1 and Lv99 against a base of 52 -- a low-level battleship hits far less
+  const accW = (s) => 17 + 2 * Math.sqrt(s.lv || 1) + 1.5 * Math.sqrt(s.luck || 0);
+  const gunV = (s) => ((s.baseFp || 0) + 30) * accW(s);
+  const cap = (s) => (s.slotPlanes || []).reduce((a, b) => a + (b || 0), 0);
+  const byV = (v) => (a, b) => v(b) - v(a) || b.lv - a.lv || a.rosterId - b.rosterId;
+  const cvV = (s) => ((s.baseFp || 0) + cap(s) / 2 + 30) * accW(s);
+  // ASW patrol: one attack per slot with an ASW plane (support.js runAirSupport) -> plane slots first, then planes
+  const byAswSlots = (a, b) => planeSlotCount(b) - planeSlotCount(a) || cap(b) - cap(a) || b.lv - a.lv || a.rosterId - b.rosterId;
+  const roster = {
+    battleships: ships.filter(isBattleship).sort(byV(gunV)),
+    carriers: ships.filter(isCarrierT).sort(byV(cvV)),
+    // aerial support (Wave 105 §88-3): fleet carriers first -- two CVLs with ASW-capable bombers make it an ASW patrol
+    cvs: ships.filter((s) => s.stype === STYPE.CV || s.stype === STYPE.CVB).sort(byV(cvV)),
+    cvls: ships.filter((s) => s.stype === STYPE.CVL).sort(byV(cvV)),
+    cruisers: ships.filter(isCruiser).sort(byV(gunV)),
+    dds: ships.filter(isDD).sort(byV(gunV)),
+    // ASW patrol ships (support.js classifyType: a CVL with an ASW plane + a CVL / AV / CL / CT / AO / LHA with one): only hulls
+    // with a plane slot can carry one (Wave 105 §88-3: a 0-slot CL used to be picked by level and the fleet read as aerial)
+    aswShips: ships.filter((s) => [STYPE.CVL, STYPE.CL, STYPE.CT, STYPE.AV, STYPE.AO, STYPE.LHA].includes(s.stype) && hasPlaneSlot(s)).sort(byAswSlots),
+  };
+  const items = pool.map((e, i) => ({ ...e, _poolId: e._poolId != null ? e._poolId : i }));
+  const sorted = {
+    large: items.filter((e) => e.type2 === ETYPE.LARGE_GUN).sort(byKeyThenWhite((e) => (e.fp || 0) + (e.acc || 0) / 2)),
+    medium: items.filter((e) => e.type2 === ETYPE.MEDIUM_GUN).sort(byKeyThenWhite((e) => (e.fp || 0) + (e.acc || 0) / 2)),
+    small: items.filter((e) => e.type2 === ETYPE.SMALL_GUN).sort(byKeyThenWhite((e) => (e.fp || 0) + (e.acc || 0) / 2)),
+    secondary: items.filter((e) => e.type2 === ETYPE.SECONDARY_GUN).sort(byKeyThenWhite((e) => (e.fp || 0) + (e.acc || 0) / 2)),
+    radar: items.filter((e) => RADAR_TYPES.has(e.type2) && (e.acc || 0) > 0).sort(byKeyThenWhite((e) => (e.acc || 0) * 2 + (e.fp || 0))),
+    bomberShell: items.filter((e) => BOMBER_TYPES.has(e.type2)).sort(byKeyThenWhite((e) => (e.torp || 0) + 1.3 * (e.bomb || 0))),
+    bomberAir: items.filter((e) => BOMBER_TYPES.has(e.type2) || e.type2 === ETYPE.JET_FIGHTER_BOMBER).sort(byKeyThenWhite((e) => Math.max(e.torp || 0, e.bomb || 0))),
+    aswPlane: items.filter((e) => ASW_PLANE_TYPES.has(e.type2) && (e.asw || 0) >= 1).sort(byKeyThenWhite((e) => e.asw || 0)),
+  };
+  const targets = opts.targets || null;
+  // the nodes whose formation sets a shelling support's modifiers (the cache key carries the candidate's formation there)
+  const formNodes = targets ? [...(targets.node || []), ...(targets.boss || [])].map((g) => g.id) : [null];
+  return { run, port, pool, roster, sorted, targets, formNodes, cache: new Map(), stats: { builds: 0, cacheHits: 0, empty: 0 } };
+}
+
+// first unused item of `list` that `ship` can carry in slot `si`
+function takeItem(ship, list, si, usedPool) {
+  for (const e of list) {
+    if (usedPool.has(e._poolId)) continue;
+    if (!PL.canEquipMaster(ship, e)) continue;
+    if (PL.canEquipInSlot && !PL.canEquipInSlot(ship, e, si)) continue;
+    usedPool.add(e._poolId);
+    return e._poolId;
+  }
+  return null;
+}
+
+// equip one support ship for `type`; returns pool ids per slot.
+// opt = { kind: 'node' | 'boss' (the targets of the shelling value), morale (accuracy morale of the ship's sparkle policy),
+//         forms (the main candidate's { formation, nodeFormations }: the support's formation modifiers per node) }
+function equipShip(ctx, ship, type, usedPool, opt = {}) {
+  const n = ship.slotCount || (ship.slotPlanes || []).length || 0;
+  const ids = new Array(n).fill(null);
+  const S = ctx.sorted;
+  const planes = (i) => (ship.slotPlanes || [])[i] || 0;
+  if (isCarrierT(ship) && type !== 'shelling') {
+    // aerial / ASW: the biggest slots take the strongest attack planes (ASW planes for an ASW fleet's CVL)
+    const order = [...Array(n).keys()].sort((a, b) => planes(b) - planes(a) || a - b);
+    for (const i of order) if (planes(i) > 0) ids[i] = takeItem(ship, type === 'asw' ? S.aswPlane : S.bomberAir, i, usedPool);
+    return ids;
+  }
+  if (type === 'asw' && hasPlaneSlot(ship)) {
+    for (let i = 0; i < n; i++) if (planes(i) > 0) ids[i] = takeItem(ship, S.aswPlane, i, usedPool);
+    return ids;
+  }
+  // shelling support (Wave 105 §88-4): every radar count r = 0..(slots) is tried -- carriers: bombers in the biggest plane slots,
+  // radars in the r smallest ones and in the plane-less slots (at least one bomber); gun ships: guns in the first slots, radars in
+  // the last r (a slot that cannot take its kind takes the other) -- and the loadout with the highest gunShotValue is kept (ties:
+  // fewer radars). Items stay the highest key / lowest ★ first (byKeyThenWhite).
+  const targets = (ctx.targets && ctx.targets[opt.kind]) || GENERIC_TARGETS;
+  const morale = opt.morale || 1.0;
+  const gunList = isCarrierT(ship) ? [S.bomberShell] : isBattleship(ship) ? [S.large, S.medium, S.secondary] : isCruiser(ship) ? [S.medium, S.secondary, S.small] : [S.small, S.secondary];
+  const takeMain = (i, used) => { for (const L of gunList) { const p = takeItem(ship, L, i, used); if (p != null) return p; } return null; };
+  const takeRadar = (i, used) => takeItem(ship, S.radar, i, used);
+  let order;
+  let rMax;
+  if (isCarrierT(ship)) {
+    const ps = [...Array(n).keys()].filter((i) => planes(i) > 0).sort((a, b) => planes(b) - planes(a) || a - b);
+    order = ps.concat([...Array(n).keys()].filter((i) => !(planes(i) > 0)));
+    rMax = Math.max(0, ps.length - 1) + (n - ps.length);
+  } else {
+    order = [...Array(n).keys()];
+    rMax = n;
+  }
+  let best = null;
+  for (let r = 0; r <= rMax; r++) {
+    const used = new Set(usedPool);
+    const cur = new Array(n).fill(null);
+    order.forEach((i, k) => {
+      const wantRadar = k >= order.length - r;
+      const carrierPlain = isCarrierT(ship) && !(planes(i) > 0); // a carrier's plane-less slot: radar or nothing
+      let p = wantRadar || carrierPlain ? takeRadar(i, used) : takeMain(i, used);
+      if (p == null && !carrierPlain) p = wantRadar ? takeMain(i, used) : takeRadar(i, used);
+      cur[i] = p;
+    });
+    const v = gunShotValue(ship, cur.map((p) => (p != null ? ctx.pool[p] : null)), morale, targets, opt.forms || null);
+    if (!best || v > best.v + 1e-9) best = { v, ids: cur };
+  }
+  if (!best) return ids;
+  for (const p of best.ids) if (p != null) usedPool.add(p);
+  return best.ids;
+}
+
+// one automatic support fleet of `type` / `tier` from the free ships; null when the port cannot field it.
+// kind / cond: the support kind and its sparkle policy (the shelling loadout's targets and accuracy morale)
+function buildFleet(ctx, type, tier, freeShip, usedPool, kind = 'node', cond = 'none', forms = null) {
+  const R = ctx.roster;
+  // inside one support fleet no two ships of the same remodel chain (the game's same-name rule)
+  const fleetKeys = new Set();
+  const take = (list, k, pred = () => true) => {
+    const out = [];
+    for (const s of list) {
+      if (out.length >= k) break;
+      const ik = PL.shipIdentityKey(s);
+      if (freeShip(s) && pred(s) && !fleetKeys.has(ik)) { out.push(s); fleetKeys.add(ik); }
+    }
+    return out;
+  };
+  const dds = take(R.dds, 2);
+  if (dds.length < 2) return null;
+  const mark = (arr) => arr.forEach((s) => freeShip.take(s));
+  dds.forEach((s) => freeShip.take(s));
+  let heavy = [];
+  let t = type;
+  if (t === 'shelling') {
+    const bbs = take(R.battleships, tier === 'light' ? 2 : 3);
+    mark(bbs);
+    heavy = bbs.slice();
+    if (tier !== 'light') {
+      if (bbs.length >= 2) {
+        // 3 battleships + 1 carrier (the usual shelling support; one carrier keeps it a shelling support) or a 4th heavy ship
+        // (a cruiser only when no battleship is left: Wave 105 §88-5.5, the unused cruiser no longer blocks its remodel chain)
+        const cv = take(R.carriers, 1);
+        if (cv.length) { mark(cv); heavy.push(cv[0]); } else { const x = take(R.battleships, 1)[0] || take(R.cruisers, 1)[0]; if (x) { freeShip.take(x); heavy.push(x); } }
+      } else {
+        const cas = take(R.cruisers, 4 - bbs.length);
+        mark(cas);
+        heavy = heavy.concat(cas);
+      }
+    }
+    // a shelling support needs a battleship that is no aviation battleship, or a heavy cruiser: without one, BBV + CAV + AO >= 2
+    // reads as an aerial support (support.js classifyType, aerial is decided first) -- a BBV with guns and no bombers then
+    // arrives and does nothing (live 5-1: 伊勢改 + 日向改 + 2 DD). Swap the last BBV for the next battleship; else a CA joins
+    // (a free sixth place) or replaces the last BBV (a full fleet, e.g. 3 BBV + 1 CV + 2 DD -> 2 BBV + CV + CA: two battleships
+    // keep it a shelling support; Wave 105 §88-5.5).
+    if (heavy.length && !heavy.some(isGunAnchor)) {
+      // (the last BBV, else the last CAV: 4 CAV + 2 DD is an aerial support too -> 3 CAV + CA)
+      let iv = heavy.map((x) => x.stype === STYPE.BBV).lastIndexOf(true);
+      if (iv < 0) iv = heavy.map((x) => x.stype === STYPE.CAV).lastIndexOf(true);
+      const swapIn = (x) => {
+        const drop = heavy[iv];
+        freeShip.release(drop);
+        fleetKeys.delete(PL.shipIdentityKey(drop));
+        freeShip.take(x);
+        heavy[iv] = x;
+      };
+      const bb = iv >= 0 ? take(R.battleships, 1, (x) => x.stype !== STYPE.BBV)[0] : null;
+      if (bb) swapIn(bb);
+      else {
+        const ca = take(R.cruisers, 1, (x) => x.stype === STYPE.CA)[0];
+        if (ca && heavy.length + dds.length < 6) { freeShip.take(ca); heavy.push(ca); } else if (ca && iv >= 0) swapIn(ca); else if (ca) fleetKeys.delete(PL.shipIdentityKey(ca));
+      }
+    }
+    if (heavy.length < 2) { heavy.forEach((s) => freeShip.release(s)); dds.forEach((s) => freeShip.release(s)); return null; }
+  } else if (t === 'aerial') {
+    // fleet carriers first, at most one CVL beside them (two CVLs with ASW-capable bombers read as an ASW patrol, support.js
+    // classifyType); with no fleet carrier the CVLs alone -- an ASW patrol that attacks surface ships as an aerial support
+    // (support.js runSupport), accepted by supportFor (Wave 105 §88-3)
+    const k = tier === 'light' ? 2 : 4;
+    const cvs = take(R.cvs, k);
+    const cvls = take(R.cvls, cvs.length ? Math.min(1, k - cvs.length) : k);
+    heavy = cvs.concat(cvls);
+    mark(heavy);
+    if (!heavy.length) { dds.forEach((s) => freeShip.release(s)); return null; }
+  } else { // asw: a CVL + up to 3 (light: 1) more hulls with plane slots (Wave 105 §88-3; the old 1 CVL + 1 CL / AV ...)
+    const cvl = take(R.aswShips, 1, (x) => x.stype === STYPE.CVL);
+    const rest = cvl.length ? take(R.aswShips, (tier === 'light' ? 2 : 4) - 1) : [];
+    if (!cvl.length || !rest.length) { dds.forEach((s) => freeShip.release(s)); return null; }
+    heavy = cvl.concat(rest);
+    mark(heavy);
+  }
+  const ships = heavy.concat(dds);
+  const slotsOf = (s) => s.slotCount || (s.slotPlanes || []).length || 0;
+  let equipped;
+  if (t === 'shelling') {
+    equipped = ships.map((s, i) => ({ ship: s, equipIds: equipShip(ctx, s, t, usedPool, { kind, morale: moraleOfPolicy(cond, s, i), forms }) }));
+  } else {
+    // aerial / ASW: the destroyers do not attack (their gear stays in the pool). ASW: ASW planes only, every plane ship's biggest
+    // slot first (all ships), then the other slots by size -- a short ASW-plane stock still gives the CVL a partner (the patrol
+    // needs two ASW-plane ships)
+    const ids = new Map(ships.map((s) => [s, new Array(slotsOf(s)).fill(null)]));
+    if (t === 'asw') {
+      const bySize = (s) => [...Array(slotsOf(s)).keys()].filter((i) => ((s.slotPlanes || [])[i] || 0) > 0)
+        .sort((a, b) => s.slotPlanes[b] - s.slotPlanes[a] || a - b);
+      const order = heavy.map(bySize);
+      const depth = Math.max(0, ...order.map((o) => o.length));
+      for (let d = 0; d < depth; d++) {
+        heavy.forEach((s, k) => { const i = order[k][d]; if (i != null) ids.get(s)[i] = takeItem(s, ctx.sorted.aswPlane, i, usedPool); });
+      }
+    } else {
+      for (const s of heavy) ids.set(s, equipShip(ctx, s, t, usedPool));
+    }
+    equipped = ships.map((s) => ({ ship: s, equipIds: ids.get(s) }));
+  }
+  return { ships: equipped, type: t };
+}
+
+// materialised ship definition of an automatic support ship (pool items by slot, no ex item)
+function shipDefOf(ctx, x) {
+  return { ...x.ship, equips: x.equipIds.map((pid) => (pid != null ? ctx.pool[pid] : null)), exEquip: null };
+}
+
+// Support plan of a main candidate. mainShips: the main fleet's port ships; usedPool: pool ids the main fleet holds.
+// opts.mode = 'both' | 'node' | 'boss' | 'none' (default both = every configured kind); opts.tier = 'full' | 'light'.
+function supportFor(ctx, mainShips, usedPool, opts = {}) {
+  if (!ctx) return null;
+  const mode = opts.mode || 'both';
+  const tier = opts.tier || 'full';
+  const order = opts.order === 'boss' ? KINDS_BOSS_FIRST : KINDS_BUILD;
+  const mainIds = new Set(mainShips.map((s) => s.rosterId));
+  // (Wave 105: the shelling loadouts follow the main candidate's formation at the support nodes -> part of the key)
+  const forms = opts.formation != null || opts.nodeFormations ? { formation: opts.formation || 1, nodeFormations: opts.nodeFormations || null } : null;
+  const formSig = forms ? ctx.formNodes.map((id) => (forms.nodeFormations && forms.nodeFormations[id]) || forms.formation).join('.') : '';
+  const key = `${mode}|${tier}|${order[0]}|${mainShips.map((s) => s.rosterId).sort((a, b) => a - b).join(',')}|${[...usedPool].sort((a, b) => a - b).join(',')}|${formSig}`;
+  const hit = ctx.cache.get(key);
+  if (hit) { ctx.stats.cacheHits++; return hit; }
+  ctx.stats.builds++;
+  // a ship sails in one fleet only (roster id); copies of a main-fleet ship stay available for the supports
+  const taken = new Set();
+  const freeShip = (s) => !mainIds.has(s.rosterId) && !taken.has(s.rosterId);
+  freeShip.take = (s) => taken.add(s.rosterId);
+  freeShip.release = (s) => taken.delete(s.rosterId);
+  const used = new Set(usedPool);
+  const plan = { mode, tier, fleets: {} };
+  const R = ctx.run;
+  for (const kind of order) {
+    const k = R.kinds[kind];
+    if (!k) continue;
+    if (mode !== 'both' && mode !== kind) continue;
+    if (k.mode === 'fixed') { plan.fleets[kind] = { fixed: true, label: k.label, fleet: k.fleet, cond: k.cond, type: k.type, ships: k.ships }; continue; }
+    const types = R.typePref === 'auto' ? ['shelling', 'aerial'] : [R.typePref];
+    // the engine's type rule decides: a fleet the builder meant as one type that reads as another (BBV + CAV >= 2 without a
+    // battleship / CA = aerial; two CVLs with torpedo bombers = ASW patrol) is dropped -- its ships and items go back -- and the
+    // next type is tried
+    let got = null;
+    for (const t of types) {
+      const f = buildFleet(ctx, t, tier, freeShip, used, kind, k.cond, forms);
+      if (!f) continue;
+      const defs = f.ships.map((x) => shipDefOf(ctx, x));
+      const info = SP.describeFleet(defs, k.cond, kind);
+      // (an aerial fleet of CVLs that reads as an ASW patrol attacks surface ships as an aerial support: kept, Wave 105 §88-3)
+      if (!info.error && (info.type === t || (t === 'aerial' && info.type === 'asw'))) { got = { f, defs, type: info.type }; break; }
+      for (const x of f.ships) {
+        freeShip.release(x.ship);
+        for (const p of x.equipIds) if (p != null) used.delete(p);
+      }
+      ctx.stats.mismatch = (ctx.stats.mismatch || 0) + 1;
+    }
+    if (!got) { ctx.stats.empty++; continue; }
+    plan.fleets[kind] = { fixed: false, label: tier === 'light' ? '自动编成（轻量）' : '自动编成', cond: k.cond, type: got.type, ships: got.f.ships, defs: got.defs };
+  }
+  plan.sig = KINDS_BUILD.filter((k) => plan.fleets[k]).map((k) => {
+    const f = plan.fleets[k];
+    return `${k[0]}:${f.fixed ? `F${f.ships.map((s) => s.rosterId).join('.')}` : f.ships.map((x) => `${x.ship.rosterId}[${x.equipIds.map((p) => (p == null ? '_' : p)).join(',')}]`).join('.')}/${f.cond}`;
+  }).join('|') || 'none';
+  ctx.cache.set(key, plan);
+  return plan;
+}
+
+// engine option (plain JSON, worker safe) or null when the plan has no fleet
+function toSimSupport(ctx, plan) {
+  if (!plan) return null;
+  const out = {};
+  for (const kind of ['node', 'boss']) {
+    const f = plan.fleets[kind];
+    if (!f) continue;
+    out[kind] = { ships: f.fixed ? f.ships : f.defs, cond: f.cond, label: f.fixed ? f.label : f.label };
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+// result-side description (fleets with ships / items) for the TOP entries
+function describe(ctx, plan, resSupport = null) {
+  if (!plan) return null;
+  const fleets = [];
+  for (const kind of ['node', 'boss']) {
+    const f = plan.fleets[kind];
+    if (!f) continue;
+    const defs = f.fixed ? f.ships : f.defs;
+    const st = resSupport && Array.isArray(resSupport.fleets) ? resSupport.fleets.find((x) => x.kind === kind) : null;
+    fleets.push({
+      kind, kindLabel: SP.KIND_LABEL[kind], label: f.label, fixed: !!f.fixed, ...(f.fleet != null ? { fleet: f.fleet } : {}),
+      type: f.type, typeLabel: SP.TYPE_LABEL[f.type], cond: f.cond, condLabel: SP.COND_LABEL[f.cond],
+      ships: defs.map((d) => ({
+        rosterId: d.rosterId, name: d.name, lv: d.lv, inExpedition: !!d.inExpedition, inDock: !!d.inDock,
+        equips: (d.equips || []).map((e) => (e ? `${e.name}${e.lv ? ' ★' + e.lv : ''}${e.alv ? ' 熟练' + e.alv : ''}` : '(空)')),
+        equipItems: (d.equips || []).map((e) => (e ? { id: e.id, name: e.name, lv: e.lv || 0, alv: e.alv || 0 } : null)),
+        exEquip: d.exEquip ? d.exEquip.name : null,
+        // (Wave 105 §88-5.1: the item itself, so a pushed fixed fleet keeps its ex-slot item)
+        exEquipItem: d.exEquip ? { id: d.exEquip.id, name: d.exEquip.name, lv: d.exEquip.lv || 0, alv: d.exEquip.alv || 0 } : null,
+      })),
+      ...(st ? { arrivalRate: st.arrivalRate, measuredArrivalPct: st.measuredArrivalPct, damagePerSortie: st.damagePerSortie, killsPerSortie: st.killsPerSortie,
+        flagKillPct: st.flagKillPct, hitRatePct: st.hitRatePct, cost: st.cost, notes: st.notes } : {}),
+    });
+  }
+  return { mode: plan.mode, tier: plan.tier, sig: plan.sig, fleets };
+}
+
+// plain-JSON plan (exports) and back (pool ids of the same pool; fixed fleets by roster id)
+function serializePlan(plan) {
+  if (!plan) return null;
+  const fleets = {};
+  for (const kind of ['node', 'boss']) {
+    const f = plan.fleets[kind];
+    if (!f) continue;
+    fleets[kind] = f.fixed ? { fixed: true } : { ships: f.ships.map((x) => ({ rosterId: x.ship.rosterId, equipIds: x.equipIds.slice() })) };
+  }
+  return { mode: plan.mode, tier: plan.tier, sig: plan.sig, fleets };
+}
+function planFromSerialized(ctx, raw) {
+  if (!ctx || !raw) return null;
+  const byId = new Map(ctx.port.ships.map((s) => [s.rosterId, s]));
+  const plan = { mode: raw.mode || 'both', tier: raw.tier || 'full', fleets: {} };
+  for (const kind of ['node', 'boss']) {
+    const r = raw.fleets && raw.fleets[kind];
+    const k = ctx.run.kinds[kind];
+    if (!r || !k) continue;
+    if (r.fixed) { plan.fleets[kind] = { fixed: true, label: k.label, fleet: k.fleet, cond: k.cond, type: k.type, ships: k.ships }; continue; }
+    const ships = r.ships.map((x) => ({ ship: byId.get(x.rosterId), equipIds: x.equipIds.slice() }));
+    if (ships.some((x) => !x.ship)) throw supportError('support plan: a ship is not in the port');
+    const defs = ships.map((x) => shipDefOf(ctx, x));
+    const info = SP.describeFleet(defs, k.cond, kind);
+    plan.fleets[kind] = { fixed: false, label: '自动编成', cond: k.cond, type: info.type, ships, defs };
+  }
+  plan.sig = raw.sig;
+  return plan;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Final comparison (support.compare / --support auto): the same main fleet with no support, en-route only, boss only and
+// both (and, for cost-ratio objectives, the light automatic fleets: 2 battleships + 2 DD), paired on one CRN sample.
+// ---------------------------------------------------------------------------------------------------------------------
+const VARIANT_LABEL = { none: '无支援', node: '仅道中支援', boss: '仅决战支援', both: '道中 + 决战支援' };
+function compareVariants(run, costObjective) {
+  const out = [{ mode: 'none', tier: 'full' }];
+  const has = (k) => !!run.kinds[k];
+  const anyAuto = (ks) => ks.some((k) => run.kinds[k] && run.kinds[k].mode === 'auto');
+  for (const m of ['node', 'boss', 'both']) {
+    const ks = m === 'both' ? ['node', 'boss'] : [m];
+    if (!ks.every(has)) continue;
+    if (m === 'both' && !(has('node') && has('boss'))) continue;
+    out.push({ mode: m, tier: 'full' });
+    // both automatic: the same two fleets with the boss support picking its ships first (the builder lets the en-route support
+    // pick first; where the boss battle decides more, the other split can be better)
+    if (m === 'both' && run.kinds.node.mode === 'auto' && run.kinds.boss.mode === 'auto') out.push({ mode: m, tier: 'full', order: 'boss' });
+    if (costObjective && anyAuto(ks)) out.push({ mode: m, tier: 'light' });
+  }
+  return out.map((v) => ({ ...v, label: `${VARIANT_LABEL[v.mode]}${v.order === 'boss' ? '（决战先挑船）' : ''}${v.tier === 'light' ? '（轻量：2 战舰 + 2 驱逐）' : ''}` }));
+}
+// rows from [{ v, res, value (objective scalar), metric (display value) }] + paired z of the metric vs no support (rate
+// objectives with per-trial arrays) -> { rows, best }
+function summarizeVariants(evals, metricKey, pairedCompare) {
+  const none = evals.find((x) => x.v.mode === 'none');
+  let best = null;
+  const rows = evals.map((x) => {
+    const r = x.res;
+    let vsNone = null;
+    if (none && x !== none && metricKey && r.trialMetrics && none.res.trialMetrics && r.trialMetrics[metricKey] && none.res.trialMetrics[metricKey]) {
+      const c = pairedCompare(Array.from(none.res.trialMetrics[metricKey]), Array.from(r.trialMetrics[metricKey]), true);
+      vsNone = { deltaPct: Number((c.meanDiff * 100).toFixed(1)), z: Number(c.z.toFixed(2)) };
+    }
+    const row = {
+      mode: x.v.mode, tier: x.v.tier, ...(x.v.order ? { order: x.v.order } : {}), label: x.v.label, value: x.value, metric: x.metric,
+      bossReach: r.rates.bossReach, bossS: r.rates.bossS, bossA: r.rates.bossA, ...(r.rates.tpScore != null ? { tpScore: r.rates.tpScore } : {}),
+      compositeCost: r.avgCost.compositeCost, costPerBossS: r.avgCost.costPerBossS,
+      supportCost: r.avgCost.supportCost ? { fuel: r.avgCost.supportCost.fuel, ammo: r.avgCost.supportCost.ammo, bauxite: r.avgCost.supportCost.bauxite } : null,
+      ...(vsNone ? { vsNone } : {}),
+    };
+    if (!best || x.value > best.value) best = row;
+    return row;
+  });
+  return { rows, best };
+}
+
+module.exports = {
+  MODES, TYPE_PREFS, supportErrorOf: supportError, VARIANT_LABEL, compareVariants, summarizeVariants,
+  normalizeSupportConstraint, validateSupportConstraint, resolveSupportRun, removeFixedGear, fixedShipPred, assertMustIncludeFree, assertRosterFree,
+  createSupportContext, supportFor, toSimSupport, describe, serializePlan, planFromSerialized, supportTargets,
+  _internal: { buildFleet, equipShip, KINDS_BUILD, gunShotValue, GENERIC_TARGETS },
+};

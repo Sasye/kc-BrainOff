@@ -170,6 +170,7 @@ module.exports = {
     {
       id: '5-2',
       name: '5-2 珊瑚诸岛海域',
+      supportAllowed: true, // Wave 104: 南方海域 support expeditions (前衛支援 33 / 艦隊決戦支援 34)
       // boss O: ww 空母棲鬼 pattern AP 117 -> 優勢 176 / 確保 351 (en 352). Route: C / L air raid up to 252 / 504, I aerial battle
       // up to 329 / 657 (I is off the main route).
       targetAirAS: 176,

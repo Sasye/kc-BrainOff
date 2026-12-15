@@ -46,6 +46,7 @@ description: Use the local KanColle sortie simulator & optimizer (`poi-plugin-br
 | 秋刀鱼渔点刷取 | `node "{{CLI_PATH}}" opt X --global --preset sanma [--fish-gear 4@spread] [--per-cost]` |
 | 演习胜率模拟（对抗最近一场记录或手填对手） | `node "{{CLI_PATH}}" pvp [N=1] 5000 --enemy-log latest`（或 `--enemy "名@Lv[装备,...],..."`） |
 | 基地航空队（6-4 / 6-5 / 7-4） | `sim X N --lbas port` / `opt X --global --lbas auto` / `lbas [6-4]` |
+| 支援舰队（第 5 海域） | `sim 5-5 1 3000 --support-node fleet:3 --support-boss fleet:4`（`ships:舰名,...` 手动编成，`--support-cond none\|flag\|all\|snapshot`）；寻优 `opt 5-4 --global --support auto` |
 | 查看 / 切换 / 清空当前 POI 方案集 | `node "{{CLI_PATH}}" plan show` / `plan use N` / `plan remove N` / `plan clear` |
 
 支持全部 43 个二期常规海域 ID：`1-1`–`1-6`、`2-1`–`2-5`、`3-1`–`3-5`、`4-1`–`4-5`、`5-1`–`5-5`、`5-6-1`、`5-6-2`、`5-6-3`、`6-1`–`6-5`、`7-1`、`7-2-1`、`7-2-2`、`7-3-1`、`7-3-2`、`7-4`、`7-5-1`、`7-5-2`、`7-5-3`。
@@ -56,9 +57,12 @@ description: Use the local KanColle sortie simulator & optimizer (`poi-plugin-br
 - **状态与阵型**：`--hq N`、`--cond 49|85`（`opt` 中 `--sparkle` = 85、`--use-snapshot-cond` = 按当前士气）、`--night-nodes H,I`（sim / opt 通用）。**仅 `sim`**：`--current-hp`、`--form 1..6`、`--boss-form 1..6`、`--node-form C=4,D=3`、`--no-night`、`--no-retreat`、`--sub-supplies N`（`opt` 不接受这些选项，阵形与夜战由寻优器决定）。
 - **能动分歧选路**：`--route-choice A=D,C=F`（适用于 4-5 / 5-3 / 5-5 / 7-4；全局寻优在未固定时也会自动搜索最优分歧）。
 - **舰娘与任务约束**：`--include 名`、`--exclude 名`、`--flag CL,DD`、`--require-flag-ship 名`、`--min-lv 10`、`--min-ships` / `--max-ships`、`--require-stype "DD>=4,CV/CVL<=1"`、`--require-group "阳炎|不知火>=2"`、`--healthy`、`--include-exp`、`--include-dock`。舰名按改造链身份匹配，歧义时会提示填写全名。`--include`、`--require-flag-ship`、`--require-group`（仅 `>=` / `=N>0` 条件）点名的舰豁免 `--min-lv`（如大鲸 Lv1 当旗舰不必再加 `--min-lv 1`，结果会注明「…因 --require-flag-ship 点名已放行」）。
-- **装备规则与增设**：`--ban-equip DC,#226,装备名`、`--require-equip "LIGHT>=2,ASONAR>=2"`、`--keep-ex-slot`（默认已开的补强增设与主格联合分配，未开增设不会被使用）。
+- **装备规则与增设**：`--ban-equip DC,#226,装备名`、`--require-equip "LIGHT>=2,ASONAR>=2"`（满足约束后，五格舰仍空着的格子照常补装）、`--keep-ex-slot`（默认已开的补强增设与主格联合分配，未开增设不会被使用）。能装甲标的巡洋舰（最上改二特、夕張改二特、矢矧改二乙、阿武隈改二等，按能否装备判定）在仓库有甲标时默认带甲标（双主炮 + 甲标，保夜战二连；排在后面的雷巡优先拿最强的甲标），不带甲标的旧配法作为单独一套配置一起比较。
 - **成本与桶规则**：`--fuel-w/--ammo-w/--steel-w/--baux-w`（默认 1/1/1/3）、`--auto-resource-weights`、`--bucket-cost 300`、`--bucket-minutes 60` / `--bucket-curve 0.05,0.3,0.8`（默认按修理时间：≥ 60 分计 1 桶，不到 60 分折合几分之一桶：10 分 0.05 桶、30 分 0.3 桶、50 分 0.8 桶，其间直线插值；三个数是阈值 1/6、1/2、5/6 处的折合桶数；`--bucket-curve linear` 或给了 `--repair-min-cost` 时按分钟直线计价；`--bucket-rule legacy` 切回中/大破计桶）、`--pareto`（同时寻找省资备选）、`--compare-sparkle`（同种子对比刷闪收益）。
 - **基地航空队（6-4 / 6-5 / 7-4）**：默认关闭；支持 `--lbas port`、`--lbas auto`（仅 `opt`）、`--lbas "<机体,...> @ 节点"`、`--lbas-targets`、`--lbas-raid auto|on|off`、`--lbas-defense`、`--lbas-release`、`--lbas-virtual`。
+- **支援舰队（第 5 海域 5-1～5-6，默认关闭）**：`--support-node`（道中 / 前卫支援）、`--support-boss`（决战支援），值为 `fleet:N`（N = 2～4，第 1 舰队不能派远征；按港区现状，远征 / 入渠中只提示）或 `ships:<rosterId 或舰名,...>`；`--support-file spec.json`（手动配装）；`--support-cond none|flag|all|snapshot`（缺省道中全闪 = 91% 到场、决战旗舰闪 = 100%；`--support-node-cond` / `--support-boss-cond` 分别覆盖）。需至少 2 艘驱逐；同一艘舰不能同时在两支舰队里（同名舰只在同一支舰队内禁止，本队一艘、支援另一艘同名舰是允许的）。开幕夜战点只有炮击 / 雷击支援，航空战点只有航空支援，空袭点不来；每次出击固定扣满油 50% 与满弹 80%（不论是否到场），结果单列支援伤害 / 击沉 / 消耗并计入综合成本。
+- **支援寻优（`opt`，模板与全局）**：`--support auto|node|boss|both|off`；`auto` = 道中与决战都自动编成，最后对 #1 用同种子比较 无 / 仅道中 / 仅决战 / 双支援 / 双支援（决战先挑船）（成本目标另比轻量 2 战舰 + 2 驱逐），按本次目标给出推荐（只比较支援组合，本队不重新寻优）。分路：`--support-node` / `--support-boss auto|fleet:N|ships:...|off`（固定的支援舰队连同其装备移出本队池）；`--support-type auto|shelling|aerial|asw`；刷闪 `--support-cond` 等同 sim。自动编成只用本队用剩的舰船与装备（不撞船不撞装备；同款装备先给支援低 ★ 的那件），远征 / 入渠 / `--exclude` / `--healthy` 与本队同口径（`--include-exp` / `--include-dock` 同步放开）；道中支援先挑船。炮击支援每艘舰试 0～格数个电探，按引擎的命中 / 伤害式子对本图敌舰、并按本队在各支援点的阵形估值，取最好的一种；航空支援先用正规空母（至多配一艘轻母，只剩轻母时按引擎判为对潜支援，对水面舰同样攻击）；对潜支援用有搭载格的轻母等 2～4 艘。HTTP `/api/optimize` 的 `support` 字段同形（`"auto"` 或 `{ node, boss, type, cond, compare }`）。网页寻优页有同样的支援面板。
+- **推送支援到 POI**：方案带支援时，`--push-plan` / `--append-plan`（sim 与 opt）把本队与支援作为同一组方案写入 plan.json；`--push-node-fleet` / `--push-boss-fleet 2..4|auto` 指定支援的舰队位（默认：`fleet:N` 的支援回到第 N 舰队，其余选本队以外、已放着这些舰或不在远征的空闲舰队）；本队、道中、决战须在不同舰队，撞号报错。追加时同一组整组替换、激活本队方案；插件出击检查只看本队，支援是否就位显示在本队方案的选图标记与出击横幅上。
 - **可复现与速度**：`--seed 42`（sim / opt）；以下仅 `opt`：`--budget 0.2..60`（默认 6.5）、`--trials N`（复验场次；`sim` 的场次是第 3 个位置参数，如 `sim 2-5 1 3000`）、`--workers N`、`--max-wall 秒`（不给时全局寻优做到收敛、只设安全上限；给了就按这个真实秒数截止；0 = 不限时）。
 
 ## 推送方案到 POI 一键筛选与出击阵型提示（`plan.json`）
@@ -108,4 +112,4 @@ description: Use the local KanColle sortie simulator & optimizer (`poi-plugin-br
 - **关键指标**：`Boss到达率 / Boss S胜率 [95%CI] / A胜+ / 斩杀率` 均以**全部出击**为分母（`进Boss后S` 为条件概率）；同时关注 `劝退率`、`沟率`、`场均资源 / 每S综合`、`场均桶耗`、`主要路线` 与 `劝退点分布`。
 - **统计显著性**：蒙特卡洛结果带有 95% 置信区间；配对比较看 `z` 值（`|z| ≥ 2` 才具统计意义），接近的方案可加大 `--trials` 或换 `--seed` 复验。
 - **务必转述警告**：如实向玩家转述 `⚠️ 海域提示`（未建模机制或争议阈值）、`⚠️ 截断提示`（全局寻优超时截断时可加 `--max-wall 0` 重跑）以及 `FLEET_LIMIT`（如 1-6 / 6-3 / 6-4 的出击舰种限制）。
-- **模型边界**：不支持支援舰队、活动图临时倍卡、卡特琳娜救援、烟幕（発煙装置，玩家逐点手动开启，各站数值仅为上界或未验证）与跨场连续掉士气/熟练度；模拟结果为概率估计，不保证单次实战结果。
+- **模型边界**：支援舰队只在第 5 海域；不支持活动图临时倍卡、卡特琳娜救援、烟幕（発煙装置，玩家逐点手动开启，各站数值仅为上界或未验证）与跨场连续掉士气/熟练度；模拟结果为概率估计，不保证单次实战结果。

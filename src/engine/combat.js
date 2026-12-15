@@ -4061,6 +4061,9 @@ function simulateBattle(allyFleet, enemyFleet, options = {}) {
   const detectFail = !isNightBattleNode && !lbasAllSunk && rollDetectionFail(allyFleet, options);
   if (detectFail && ev) ev({ type: 'detection', success: false });
   if (isNightBattleNode) {
+    // Wave 104: support fleet at a night-start node (shelling / long-range torpedo support only; support.js decides) before the
+    // night battle; no engagement modifier there (options.supportHook only when a support fleet arrived at this node)
+    if (options.supportHook) options.supportHook(enemyFleet, { enemyEscort: null, enemyForm, allyForm, engagementId, engMod: 1.0, isNightStart: true, ev });
     didNight = true;
     runNightBattle(allyFleet, enemyFleet, allyForm, enemyForm, 1, true, engMod, ev, bctx);
   } else if (lbasAllSunk) {
@@ -4073,6 +4076,10 @@ function simulateBattle(allyFleet, enemyFleet, options = {}) {
     // (carrier jet assault once before the first round "?")
     jetSteel = runFleetJetAssault(allyFleet, enemyFleet, enemyForm, ev);
     airState = withPlanesAboard(allyFleet, detectFail, () => runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, false, ev, 1));
+    // Wave 104: aerial support at an aerial-battle node, between the two aerial rounds (ww / en: aerial / ASW support arrives at
+    // 航空戦マス; the order follows the packet: api_kouku, api_support_info, api_kouku2). kancolle-replay skips support at air-only
+    // nodes; KCNav holds no aerial-battle record with support, so the wikis are followed. Only with options.supportHook.
+    if (options.supportHook) options.supportHook(enemyFleet, { enemyEscort: null, enemyForm, allyForm, engagementId, engMod, isNightStart: false, isAerialBattle: true, ev });
     if (enemyFleet.some(isAlive) && allyFleet.some(isAlive)) {
       airState = withPlanesAboard(allyFleet, detectFail, () => runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, false, ev, 2));
     }
@@ -4088,6 +4095,9 @@ function simulateBattle(allyFleet, enemyFleet, options = {}) {
     airState = withPlanesAboard(allyFleet, detectFail, () => runAerialCombat(allyFleet, enemyFleet, allyForm, enemyForm, isAirRaid, ev, 1));
 
     if (!isAirRaid) {
+      // Wave 104: 1b. support fleet (after the aerial combat, before the opening ASW; ww 支援艦隊 / en Support Expedition battle
+      // order). Only when sortie.js passes options.supportHook (a support fleet arrived here); no hook = no draw, no change.
+      if (options.supportHook) options.supportHook(enemyFleet, { enemyEscort: null, enemyForm, allyForm, engagementId, engMod, isNightStart: false, ev });
       // 2. Opening ASW (ordered by descending ship range with random tie-break per en wiki, Flagship Protection on sub flagships)
       if (ev) ev({ type: 'phase', phase: 'oasw' });
       const aliveEnemySubs = () => enemyFleet.filter((d) => isAlive(d) && isSub(d));
@@ -4392,6 +4402,13 @@ function simulateBattleVsCombined(allyFleet, mainFleet, escortFleet, options = {
       detectFailCF = rollDetectionFail(allyFleet, options); // (Wave 59)
       airState = withPlanesAboard(allyFleet, detectFailCF, () => runAerialCombat(allyFleet, enemyAll, allyForm, mainForm, false, ev, 1));
 
+      // Wave 104: 1b. support fleet vs both enemy fleets (support.js picks its own targets; CFX cleared so no CF phase branch of
+      // the shared helpers applies inside the hook)
+      if (options.supportHook) {
+        CFX = null;
+        options.supportHook(mainFleet, { enemyEscort: escortFleet, enemyForm: mainForm, enemyCF: cf, allyForm, engagementId, engMod, isNightStart: false, ev });
+      }
+
       // 2. OASW (review fix P3-6): in a combined fleet only the 2nd (escort) fleet takes part in the opening ASW — wikiwiki
       //    「連合艦隊」連合艦隊早見表: 先制対潜攻撃 第1艦隊 × / 第2艦隊 ◯ (and the per-flow lists 「第2艦隊の開幕先制対潜攻撃
       //    (第1艦隊は開幕先制対潜攻撃しない)」). So the enemy's OASW comes from its escort only, and the ally's OASW targets the
@@ -4494,6 +4511,7 @@ module.exports = {
   // Phase L (LBAS, design_lbas §2.2): read-only helpers for src/engine/lbas.js (same functions the fleet code uses, so the
   // LBAS formulas share the RNG helpers, the soft cap and the plane-type set).
   isAnyPlane,
+  isAirCombatPlane, // Wave 104 (support.js: the planes of a support fleet's Stage 1)
   PLANE_TYPE2_SET,
   randInt,
   randFloat,

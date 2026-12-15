@@ -62,6 +62,7 @@ module.exports = {
   defs: [{
     id: '5-1',
     name: '5-1 南方海域前方',
+    supportAllowed: true, // Wave 104: 南方海域 support expeditions (前衛支援 33 / 艦隊決戦支援 34)
     // Boss J P5 (空母ヲ級flagship 艦載機白 ×2): enemy air 168 -> AS 252 / AS+ 504 (ww). Strongest en-route: D P6 191 (287 / 573).
     targetAirAS: 252,
     targetAirASPlus: 504,

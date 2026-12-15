@@ -73,3 +73,31 @@ jobs:
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sync to npmmirror (CN mirror)
+        continue-on-error: true
+        run: |
+          PKG_NAME=$(node -p "require('./package.json').name")
+          PKG_VER="${{ steps.ver.outputs.version }}"
+          for attempt in 1 2 3 4 5; do
+            if npm view "${PKG_NAME}@${PKG_VER}" version --registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
+              break
+            fi
+            sleep 5
+          done
+          echo "Triggering npmmirror sync for ${PKG_NAME}@${PKG_VER}..."
+          RESP=$(curl -fsSL --max-time 30 -X PUT "https://registry-direct.npmmirror.com/${PKG_NAME}/sync?sync_upstream=true")
+          echo "Sync response: ${RESP}"
+          LOG_ID=$(node -e "try{const d=JSON.parse(process.argv[1]);console.log(d.logId||d.id||'')}catch{}" "$RESP")
+          if [ -n "$LOG_ID" ]; then
+            for i in $(seq 1 12); do
+              sleep 3
+              STATE=$(curl -fsSL --max-time 15 "https://registry-direct.npmmirror.com/${PKG_NAME}/sync/log/${LOG_ID}" | node -e "const fs=require('fs');try{const d=JSON.parse(fs.readFileSync(0,'utf8'));console.log(d.state||(d.syncDone?'done':'running'))}catch{}")
+              echo "Poll #${i}: ${STATE}"
+              if [ "$STATE" = "done" ] || [ "$STATE" = "success" ] || [ "$STATE" = "failed" ]; then
+                break
+              fi
+            done
+          fi
+          MIRROR_VER=$(curl -fsSL --max-time 15 "https://registry-direct.npmmirror.com/${PKG_NAME}/latest" | node -e "const fs=require('fs');try{console.log(JSON.parse(fs.readFileSync(0,'utf8')).version||'')}catch{}")
+          echo "npmmirror direct latest: ${MIRROR_VER}"

@@ -1620,6 +1620,9 @@ const TORP_FILL_STYPES = new Set([STYPE.DD, STYPE.DE, STYPE.CL, STYPE.CT, STYPE.
 // the filler -- any of them turns her night double attack (99%, 2 x 1.2) into a cut-in that fires on luck (main + torpedo,
 // main-main-secondary, three main guns: some 30~37% at luck 20), and a ship swapped in has no later move to undo it.
 const FIFTH_SLOT_STYPES = new Set([STYPE.BB, STYPE.FBB, STYPE.BBV, STYPE.CA, STYPE.CAV, STYPE.CL, STYPE.CT]);
+// Wave 106 (geminireview3 §89-2): the cruisers whose empty-slot filler (restricted hulls, e.g. 夕張改二特) keeps their night double
+// attack the same way (a torpedo there gave 主主雷)
+const DA_CRUISER_STYPES = new Set([STYPE.CA, STYPE.CAV, STYPE.CL, STYPE.CT]);
 const MAIN_GUN_T2 = new Set([ETYPE.SMALL_GUN, ETYPE.MEDIUM_GUN, ETYPE.LARGE_GUN]);
 // Wave 89 (those fifth slots only):
 //  - ctx.seaplane = { planes(k), value(k, e) }: an empty slot with planes of a hull that flies seaplane bombers /
@@ -2000,6 +2003,7 @@ module.exports = {
   planePermutation, planeGroups, permuteCandidatePlanes, PLANE_FTR_CLS, nightPlaneSlotValue, planeValueOf, permutationOpts, // Wave 49
   slotMatchOk, slotsFitWith, slotsFitAdd, legalizeSlots, fillEmptySlots, // Wave 51
   FIFTH_SLOT_STYPES, // Wave 88
+  DA_CRUISER_STYPES, // Wave 106
   FORCED_ASW_MIXED, // Wave 90
   BOSS_SUB_LOSS, // Wave 91
   BOSS_SUB_LOSS_OBJECTIVES, bossSubLossFor, // Wave 92

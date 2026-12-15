@@ -1213,6 +1213,10 @@ function resolvePlanAgainstStore(planInput, state) {
     bossNight: typeof planInput.bossNight === 'boolean' ? planInput.bossNight : undefined,
     nodeNotes: planInput.nodeNotes || undefined,
     mapRules: planInput.mapRules || undefined,
+    // Wave 104 M3: the main / support plans of one group (support fleets; plugin/sortie-matcher.js isSupportPlan)
+    group: planInput.group || undefined,
+    role: planInput.role || undefined,
+    supportKind: planInput.supportKind || undefined,
     protectedEquips,
     ships: resolvedShips,
   }

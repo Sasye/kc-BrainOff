@@ -2478,6 +2478,8 @@ function registerMapModule(mod, src = 'map module') {
     // Phase L: optional LBAS data, fleet limits and unsupported-node markers (absent on every pre-Phase-L map)
     if (m.lbas != null) validateLbasDef(m.lbas, nodes, m.mapWarnings, `${src}: ${id}.lbas`, m.gauge);
     if (m.fleetLimits != null) validateFleetLimits(m.fleetLimits, `${src}: ${id}.fleetLimits`);
+    // Wave 104: supportAllowed = support expeditions (前衛 / 決戦支援) can be sent to this map (absent = no support)
+    if (m.supportAllowed != null && m.supportAllowed !== true) throw new Error(`${src}: ${id}.supportAllowed must be true (or absent)`);
     for (const [node, n] of Object.entries(nodes)) if (n && n.unsupported != null) validateUnsupported(node, n, `${src}: ${id}.nodes`);
     MAPS[id] = m;
     ids.push(id);

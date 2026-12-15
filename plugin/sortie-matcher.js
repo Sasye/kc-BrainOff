@@ -41,8 +41,16 @@ function parseMapCode(mapStr) {
   return { map: `${areaId}-${mapNo}`, areaId, mapNo, mstId: areaId * 10 + mapNo }
 }
 
+// Wave 104 M3: a support plan (role 'support', one group with its main plan; src/planBridge.js) is an expedition fleet -- it has
+// no map for the sortie checks (map highlight, wrong-map / wrong-fleet guard, sortie advice); its readiness is shown beside
+// the main plan (buildSallyGuidePayload supportText)
+function isSupportPlan(plan) {
+  return Boolean(plan && typeof plan === 'object' && plan.role === 'support')
+}
+
 function parsePlanBaseMaps(plan) {
   if (!plan || typeof plan !== 'object') return []
+  if (isSupportPlan(plan)) return []
   const rawTokens = String(plan.map || '').split(/[,/、\s]+/).filter(Boolean)
   const out = []
   const seen = new Set()
@@ -203,7 +211,13 @@ function mergePlansIntoBundle(existingPlans, incomingPlans, append) {
   if (!append || !Array.isArray(existingPlans) || !existingPlans.length) {
     return { plans: incoming.slice(), activeIndex: 0 }
   }
-  const merged = existingPlans.slice()
+  // Wave 104 M3 (same rule as src/planBridge.js writePoiPlan): a group pushed again replaces its old members, a main plan pushed
+  // again without its group takes its old supports along, and a pushed group activates its main plan
+  const inGroups = new Set(incoming.map((p) => p.group).filter(Boolean))
+  existingPlans.forEach((e) => {
+    if (e && e.group && e.role === 'main' && incoming.some((p) => samePlanKey(e, p) && p.group !== e.group)) inGroups.add(e.group)
+  })
+  const merged = existingPlans.filter((e) => !(e && e.group && inGroups.has(e.group) && !incoming.some((p) => samePlanKey(e, p))))
   let lastIdx = merged.length - 1
   for (const p of incoming) {
     const dup = merged.findIndex((e) => samePlanKey(e, p))
@@ -215,7 +229,12 @@ function mergePlansIntoBundle(existingPlans, incomingPlans, append) {
       lastIdx = merged.length - 1
     }
   }
-  return { plans: merged, activeIndex: lastIdx }
+  const mainIn = incoming.find((p) => p.group && p.role === 'main')
+  if (mainIn) {
+    const at = merged.findIndex((e) => samePlanKey(e, mainIn))
+    if (at >= 0) lastIdx = at
+  }
+  return { plans: merged, activeIndex: Math.max(0, lastIdx) }
 }
 
 function hasRuleContent(rule) {
@@ -378,7 +397,7 @@ function diagnoseSortieMatch(sortieMapStr, sortieDeckId, resolvedPlans, activeIn
 
   for (const idx of order) {
     const plan = resolvedPlans[idx]
-    if (!plan) continue
+    if (!plan || isSupportPlan(plan)) continue // (Wave 104 M3: support plans are no sortie fleets)
     const rule = extractMapRule(plan, sortieMapStr)
     if (!rule) {
       const rawMaps = String(plan.map || '').split(/[,/、\s]+/).map((x) => baseMapOf(x)).filter(Boolean)
@@ -647,6 +666,8 @@ function buildSallyGuidePayload(resolvedPlans, activeIndex, state) {
       planIndex: idx,
       title: plan.title || plan.map || `方案 #${idx + 1}`,
       rawMap: plan.map || '',
+      ...(plan.group ? { group: plan.group, role: plan.role || null } : {}), // (Wave 104 M3)
+      ...(isSupportPlan(plan) ? { isSupport: true, supportKind: plan.supportKind || null } : {}),
       maps,
       isActive: idx === actIdx,
       targetFleetIndex: Math.max(1, Number(plan.fleetIndex || 1)),
@@ -660,6 +681,40 @@ function buildSallyGuidePayload(resolvedPlans, activeIndex, state) {
       isFullyReady: strictReadyDecks.length > 0,
     }
   })
+
+  // Wave 104 M3: the readiness of each main plan's supports (the plans of its group with role 'support'): ready = the support
+  // fleet's slot (its fleetIndex) holds the plan's ships and gear in order (strict match, as for the main fleet)
+  planEntries.forEach((e, idx) => {
+    const plan = resolvedPlans[idx]
+    if (!plan || plan.role !== 'main' || !plan.group) return
+    const sups = []
+    planEntries.forEach((s, j) => {
+      const sp = resolvedPlans[j]
+      if (!isSupportPlan(sp) || sp.group !== plan.group) return
+      const ready = s.strictReadyDecks.includes(s.targetFleetIndex)
+      const kindLabel = sp.supportKind === 'boss' ? '决战' : '道中'
+      // (Wave 108, geminireview3 §91-2: what is still missing -- the ships, else the gear, else the fleet's order / an extra ship in
+      // it; "舰6/6" said nothing)
+      const why = s.shipReady < s.shipTotal ? `舰${s.shipReady}/${s.shipTotal}`
+        : (s.equipTotal > 0 && s.equipReady < s.equipTotal ? `装${s.equipReady}/${s.equipTotal}` : '顺序/舰数不符')
+      sups.push({
+        planIndex: j,
+        kind: sp.supportKind || null,
+        fleet: s.targetFleetIndex,
+        ready,
+        shipReady: s.shipReady,
+        shipTotal: s.shipTotal,
+        equipReady: s.equipReady,
+        equipTotal: s.equipTotal,
+        text: `${kindLabel}${s.targetFleetIndex}队${ready ? '✓' : `✗(${why})`}`,
+      })
+    })
+    if (sups.length) {
+      e.supports = sups
+      e.supportText = `支援 ${sups.map((x) => x.text).join(' ')}`
+    }
+  })
+  const supSuffix = (entry) => (entry && entry.supportText ? ` · ${entry.supportText}` : '')
 
   // 构建选图界面高亮列表：
   // 1) 任何已有舰队 100% 就位的方案海域 -> priority = 'ready'（翠绿高亮，标注几队就位）
@@ -675,21 +730,21 @@ function buildSallyGuidePayload(resolvedPlans, activeIndex, state) {
         hlByMst[key].readyDecks = entry.strictReadyDecks.slice()
         hlByMst[key].planIndex = entry.planIndex
         hlByMst[key].planTitle = entry.title
-        hlByMst[key].badgeText = `✓ ${entry.strictReadyDecks.map((d) => `${d}队`).join('/')}就位 · ${m.map}`
+        hlByMst[key].badgeText = `✓ ${entry.strictReadyDecks.map((d) => `${d}队`).join('/')}就位 · ${m.map}${supSuffix(entry)}`
       } else if (priority === 'ready' && hlByMst[key].priority === 'ready') {
         entry.strictReadyDecks.forEach((d) => {
           if (!hlByMst[key].readyDecks.includes(d)) hlByMst[key].readyDecks.push(d)
         })
         hlByMst[key].readyDecks.sort((a, b) => a - b)
-        hlByMst[key].badgeText = `✓ ${hlByMst[key].readyDecks.map((d) => `${d}队`).join('/')}就位 · ${m.map}`
+        hlByMst[key].badgeText = `✓ ${hlByMst[key].readyDecks.map((d) => `${d}队`).join('/')}就位 · ${m.map}${supSuffix(entry)}`
       }
       return
     }
     const badgeText = priority === 'ready'
-      ? `✓ ${entry.strictReadyDecks.map((d) => `${d}队`).join('/')}就位 · ${m.map}`
+      ? `✓ ${entry.strictReadyDecks.map((d) => `${d}队`).join('/')}就位 · ${m.map}${supSuffix(entry)}`
       : (entry.equipTotal > 0
-        ? `当前方案 ${m.map} · 舰${entry.shipReady}/${entry.shipTotal} 装${entry.equipReady}/${entry.equipTotal}`
-        : `当前方案 · ${m.map}`)
+        ? `当前方案 ${m.map} · 舰${entry.shipReady}/${entry.shipTotal} 装${entry.equipReady}/${entry.equipTotal}${supSuffix(entry)}`
+        : `当前方案 · ${m.map}${supSuffix(entry)}`)
     const item = {
       map: m.map,
       areaId: m.areaId,
@@ -758,7 +813,7 @@ function evaluateSortieGuard(sallyGuide, mstId, deckId) {
         deckId: did,
         matchedPlan: p,
         headline: '配队已就位',
-        bannerText: `✓ ${targetMap} · 第${did}舰队已就位`,
+        bannerText: `✓ ${targetMap} · 第${did}舰队已就位${p.supportText ? ` · ${p.supportText}` : ''}`, // (Wave 104 M3: + support readiness)
         reasons: [],
       }
     }
@@ -848,6 +903,7 @@ function evaluateSortieGuard(sallyGuide, mstId, deckId) {
 
 module.exports = {
   FORMATION_NAMES,
+  isSupportPlan, // Wave 104 M3
   normalizeFormationCode,
   baseMapOf,
   parseMapCode,

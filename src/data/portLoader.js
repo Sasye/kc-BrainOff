@@ -1111,6 +1111,50 @@ function loadPort(snapshotPath = null, options = {}) {
   };
 }
 
+// Equipment inventory check (Wave 108: moved from server.js, shared with the CLI): the items the ships carry (main + ex slots) against
+// the port pool -- per item id, every request needs its own copy with ★ >= and 熟练 >= (bipartite matching).
+// -> { ok: true } | { ok: false, id, error }
+function checkEquipInventory(ships, whPool) {
+  const ownedById = new Map();
+  for (const w of whPool) {
+    if (!w || !w.id) continue;
+    if (!ownedById.has(w.id)) ownedById.set(w.id, []);
+    ownedById.get(w.id).push({ lv: w.lv || 0, alv: w.alv || 0 });
+  }
+  const requestedById = new Map();
+  for (const s of ships) {
+    const allEq = s.exEquip ? [...(s.equips || []), s.exEquip] : (s.equips || []);
+    for (const e of allEq) {
+      if (!e || !e.id) continue;
+      if (!requestedById.has(e.id)) requestedById.set(e.id, { name: e.name, reqs: [] });
+      requestedById.get(e.id).reqs.push({ lv: e.lv || 0, alv: e.alv || 0 });
+    }
+  }
+  for (const [id, info] of requestedById.entries()) {
+    const avail = ownedById.get(id) || [];
+    const need = info.reqs;
+    if (need.length > avail.length) {
+      return { ok: false, id, error: `装备 ${info.name} (id=${id}) 请求数量 (${need.length}) 超过港区持有上限 (${avail.length})` };
+    }
+    const matchOf = new Array(avail.length).fill(-1);
+    const tryAssign = (ri, seen) => {
+      for (let ai = 0; ai < avail.length; ai++) {
+        if (seen[ai] || avail[ai].lv < need[ri].lv || avail[ai].alv < need[ri].alv) continue;
+        seen[ai] = true;
+        if (matchOf[ai] < 0 || tryAssign(matchOf[ai], seen)) { matchOf[ai] = ri; return true; }
+      }
+      return false;
+    };
+    for (let ri = 0; ri < need.length; ri++) {
+      if (!tryAssign(ri, new Array(avail.length).fill(false))) {
+        const r = need[ri];
+        return { ok: false, id, error: `装备 ${info.name} (id=${id}) 缺少足够的 ★${r.lv}+${r.alv ? ` 熟练${r.alv}+` : ''} 库存` };
+      }
+    }
+  }
+  return { ok: true };
+}
+
 module.exports = {
   parseSlotPlanes, // Wave 79 (geminireview2 §56)
   DEFAULT_SNAPSHOT,
@@ -1129,6 +1173,7 @@ module.exports = {
   slotAllows,
   canEquipInSlot,
   slotRestrictionViolations,
+  checkEquipInventory, // Wave 108 (was server.js)
   slotRestrictionWarnings,
   parseSlotString,
   resolveShipMasterId,

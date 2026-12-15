@@ -93,6 +93,14 @@ function createKeyedCombatRng(baseSeed, trialIndex, nodeId, visit = 1) {
   };
   return rng;
 }
+// Wave 104: dedicated per-trial stream of the support expedition fleets (arrival rolls, targets, hits, damage, plane losses).
+// Created only when a support fleet is configured, so runs without support keep their envRng / combatRng / LBAS sequences; with
+// support the fleet battle draws the combat stream it would see if the support phase consumed nothing (the support phase runs
+// inside withRng(supportRng, ...)). Each support fleet (en-route / boss) gets its own salt (sortie.js SUPPORT_SEED_SALT).
+function createSupportRng(baseSeed, trialIndex) {
+  const s = (Math.imul(baseSeed ^ 0x6a09e667, 0x3c6ef373) + Math.imul(trialIndex + 1, 0x510e527f)) >>> 0;
+  return mulberry32(s);
+}
 const DETECT_SEED_SALT = 0x5d0e7ec7;
 function createDetectRng(baseSeed, trialIndex) {
   const s = (Math.imul(baseSeed ^ DETECT_SEED_SALT, 0x2c1b3c6d) + Math.imul(trialIndex + 1, 0x297a2d39)) >>> 0;
@@ -209,6 +217,7 @@ module.exports = {
   withRng,
   createTrialRngs,
   createLbasRng,
+  createSupportRng, // Wave 104
   createDetectRng, createNodeCombatRng, createKeyedCombatRng, DETECT_SEED_SALT, // Wave 59
   pairedCompare,
   buildVsTop1,

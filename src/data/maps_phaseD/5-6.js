@@ -611,6 +611,7 @@ module.exports = {
   defs: [
     {
       id: '5-6-1', name: '5-6-1 拉包尔方面海域 (P1)',
+      supportAllowed: true, // Wave 104: 南方海域 support expeditions (前衛支援 33 / 艦隊決戦支援 34)
       // G P2 (南方棲戦姫 + ヌ級elite): enemy air 116 -> AS 174 / AS+ 348 (ww / en "1st boss" 174 / 348); route max D P6 169 (254 / 507)
       targetAirAS: 174, targetAirASPlus: 348,
       // E (Cn4, HQ 120): no 戦艦級 >= 58 passes for sure (band 51~58), with 戦艦級 >= 65 (band 58~65 ?) -> per-route target
@@ -639,6 +640,7 @@ module.exports = {
     },
     {
       id: '5-6-2', name: '5-6-2 拉包尔方面海域 (P2)',
+      supportAllowed: true, // Wave 104: 南方海域 support expeditions (前衛支援 33 / 艦隊決戦支援 34)
       // N P4 最終形態 (ヲ級改fs×2 + レ級elite): air 323 -> AS 485 / AS+ 969 (zh 「BOSS点空优485+」, en 485 / 970); pre max P3 310 (465 / 930)
       targetAirAS: 485, targetAirASPlus: 969,
       losCn: 4, losReq: 80, losTarget: 'route',          // L (Cn4, HQ 120): >= 80 passes for sure (band 78~80)
@@ -668,6 +670,7 @@ module.exports = {
     },
     {
       id: '5-6-3', name: '5-6-3 拉包尔方面海域 (P3)',
+      supportAllowed: true, // Wave 104: 南方海域 support expeditions (前衛支援 33 / 艦隊決戦支援 34)
       // Z / X 最終形態 P5 / P6: air 434 / 435 -> AS 653 / AS+ 1305 (ww / enemies.json; zh 「BOSS点空优654+」; en 639 / 1278 = an older 426);
       // pre max 325 (488 / 975), after the clear 218 (327 / 654). X carries the same values (the route target equals the boss target).
       targetAirAS: 653, targetAirASPlus: 1305,

@@ -170,6 +170,7 @@ module.exports = {
   defs: [{
     id: '5-4',
     name: '5-4 萨蒙海域',
+    supportAllowed: true, // Wave 104: 南方海域 support expeditions (前衛支援 33 / 艦隊決戦支援 34)
     targetAirAS: 140, // boss P (ヌ級fs 赤, enemy air 93): AS 140 / AS+ 279 (ww). Route G (carrier fleet) is 309 / 618.
     targetAirASPlus: 279,
     losCn: 2,

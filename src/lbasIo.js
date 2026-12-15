@@ -612,7 +612,7 @@ function prepareForSim(mapDef, lbas, gaugePhase, gaugeLeft = null) {
 // Inventory: ships + LBAS planes against allWarehouse (free + ship items) ∪ lbasItems (held)
 // ---------------------------------------------------------------------------------------------------------------------
 // Ship items may use held planes only with `release`; LBAS planes may use any owned item. Per-id maximum bipartite
-// matching with ★ >= and 熟练 >= (same rule as server.checkEquipInventory).
+// matching with ★ >= and 熟练 >= (same rule as portLoader.checkEquipInventory).
 function checkInventoryWithLbas(ships, port, { lbasPlanes = [], release = false } = {}) {
   const avail = new Map();
   const push = (w, held) => {

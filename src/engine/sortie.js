@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const { ETYPE, STYPE, FORMATIONS } = require('./constants');
-const { withRng, createTrialRngs, createLbasRng, createDetectRng, createNodeCombatRng, createKeyedCombatRng, DETECT_SEED_SALT, mulberry32, binomialCI95Pct, binomialCI95BoundsPct } = require('./rng');
+const { withRng, createTrialRngs, createLbasRng, createSupportRng, createDetectRng, createNodeCombatRng, createKeyedCombatRng, DETECT_SEED_SALT, mulberry32, binomialCI95Pct, binomialCI95BoundsPct } = require('./rng');
 const {
   cloneShipForSortie,
   calcFleetAirPower,
@@ -27,6 +27,12 @@ const LB = require('./lbas');
 // Direct simulateOneSortie callers without options.lbasRaidRng draw raids from the ambient Math.random (lbas.js maybeRaid).
 const LBAS_RAID_SEED_SALT = 0x52414944; // 'RAID'
 const isLbasBattleType = (t) => t === 'battle' || t === 'boss' || t === 'air_raid' || t === 'aerial_battle' || t === 'night_start';
+// Wave 104: support expedition fleets (前衛支援 / 艦隊決戦支援). Every support code path is gated on options.support != null and a
+// non-null prepared object: runs without support draw no extra random number and get no new result key. Streams per trial: one
+// arrival stream and one attack stream per support fleet (createSupportRng with these salts), so the arrival rolls of two plans
+// with the same arrival rate stay paired whatever their support fleets do.
+const SP = require('./support');
+const SUPPORT_SEED_SALT = { nodeArrive: 0x53504e41, nodeAttack: 0x53504e42, bossArrive: 0x53504241, bossAttack: 0x53504242 };
 // Wave 27 (Phase B): resource weights / bucket threshold (default = undefined -> original expressions, bit-identical)
 // Wave 37: bucket rule 'time' (default) / 'legacy' (= the Wave 27 rule, bit-identical); see costModel.js
 const { normalizeResourceWeights, validateBucketMinMinutes, classifyRepair, fillResourceWeights, bucketRuleError, resolveTimeRule,
@@ -1198,6 +1204,13 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
     ? (options._lbasPrep !== undefined ? options._lbasPrep : LB.prepareLbas(mapDef, options.lbas, { gaugePhase, gaugeLeft: options.gaugeLeft }))
     : null;
   const lbasState = lbasPrep ? LB.createSortieState(lbasPrep, options.lbasRng || Math.random, options.lbasRaidRng || null) : null;
+  // Wave 104: support fleets, prepared once per run by runMonteCarlo (options._supportPrep, may be null); direct callers prepare
+  // here. options.supportRngs = { nodeArrive, nodeAttack, bossArrive, bossAttack } from runMonteCarlo (seeded runs); without them
+  // the support draws come from the Math.random in effect when the sortie started.
+  const supportPrep = options.support != null
+    ? (options._supportPrep !== undefined ? options._supportPrep : SP.prepareSupport(mapDef, options.support))
+    : null;
+  const supportState = supportPrep ? SP.createSortieState(supportPrep, options.supportRngs || null) : null;
   let unsupportedBoss = null;
 
   for (let step = 0; step < 14; step++) {
@@ -1381,6 +1394,11 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
       // Wave 62 (audit62 S6): fuel / ammo each ship holds when this battle starts (refunded if it sinks in it)
       const preBattleSupply = allyFleet.map((s) => (s.hp > 0 ? [s.fuelPct, s.ammoPct] : null));
 
+      // Wave 104: support fleet at this battle -- en-route support at a non-boss battle / night-start node, boss support at the
+      // boss; never at air-raid / aerial-battle nodes. Arrival rolled here (support arrival stream); the hook runs the support
+      // attacks inside simulateBattle on the support attack stream. null = no support here / it did not arrive.
+      const supportHook = supportState ? SP.battleHook(supportState, supportPrep, nextNode, node.type) : null;
+
       let battleRng = combatRng;
       if (nodeCombatRng) {
         const nv = (nodeVisitCount.get(nextNode) || 0) + 1;
@@ -1405,6 +1423,7 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
         sortieState: sortieSpecialState,
         ...(enemyEscort ? { enemyEscort } : {}),
         ...(lbasHook ? { preAirHook: lbasHook } : {}),
+        ...(supportHook ? { supportHook } : {}), // Wave 104
         // Wave 51: map historical (史実) damage bonus of this node (7-4 / 7-5 defs: mapDef.historicalBonus[node])
         ...(mapDef.historicalBonus && mapDef.historicalBonus[nextNode] ? { historicalBonus: mapDef.historicalBonus[nextNode] } : {}),
       }));
@@ -1593,6 +1612,16 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
       ? rw.fuel * lc.fuel + rw.ammo * lc.ammo + rw.steel * lc.steel + rw.bauxite * lc.bauxite
       : lc.fuel + lc.ammo + lc.steel + lc.bauxite * 3;
   }
+  // Wave 104: support expedition cost (fuel 50 % / ammo 80 % of a full load every sortie, arrived or not (wiki; support.js
+  // finishSortie), bauxite for planes shot down), weighted like
+  // the fleet's resources (default 1 / 1 / 1 / 3), only when support is on
+  const supportRec = supportState ? SP.finishSortie(supportState, supportPrep) : null;
+  if (supportRec) {
+    const sc = supportRec.cost;
+    resourceCost += rw
+      ? rw.fuel * sc.fuel + rw.ammo * sc.ammo + rw.bauxite * sc.bauxite
+      : sc.fuel + sc.ammo + sc.bauxite * 3;
+  }
   const resourceGainValue = rw
     ? rw.fuel * gain.fuel + rw.ammo * gain.ammo + rw.steel * gain.steel + rw.bauxite * gain.bauxite
     : gain.fuel + gain.ammo + gain.steel + gain.bauxite * 3;
@@ -1656,6 +1685,7 @@ function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
     ...(urUsed ? { underwayReplenishmentUsed: urUsed } : {}), // Wave 51 (only when 洋上補給 was used)
     battleLog,
     ...(lbasRec ? { lbas: lbasRec, lbasCost: lbasRec.cost } : {}),
+    ...(supportRec ? { support: supportRec, supportCost: supportRec.cost } : {}), // Wave 104
     ...(unsupportedBoss ? { unsupportedBoss } : {}),
     // Wave 61 (transport gauge only): TP_S at the landing node (null = never landed) and the TP delivered by this sortie
     // (boss S / SS: TP_S, A: floor(0.7 TP_S), else 0; unsupported boss: rank null -> 0)
@@ -1805,6 +1835,11 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
   // Phase L: LBAS prepared once per run (400 on bad input); null = LBAS off (e.g. lbas: { squadrons: [] })
   const lbasPrepRun = options.lbas != null ? LB.prepareLbas(mapDef, options.lbas, { gaugePhase: options.gaugePhase || 'pre', ...(glRun ? { gaugeLeft: glRun.gaugeLeft } : {}) }) : null;
   const lbasAgg = lbasPrepRun ? LB.createAggregator(lbasPrepRun) : null;
+  // Wave 104: support fleets prepared once per run (400 on bad input / maps without supportAllowed); null = support off
+  const supportPrepRun = options.support != null ? SP.prepareSupport(mapDef, options.support) : null;
+  SP.assertNoMainOverlap(supportPrepRun, shipDefs);
+  const supportAgg = supportPrepRun ? SP.createAggregator(supportPrepRun) : null;
+  let totalSupportFuel = 0, totalSupportAmmo = 0, totalSupportBaux = 0;
   let unsupportedBossTrials = 0;
   let unsupportedBossNode = null;
   const trials = options.trials || 2000;
@@ -1876,6 +1911,7 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
   let baseSimOpts = useEmpiricalRun ? { ...options, empiricalCompWeights: runCompTbl || NO_COMP_TABLE, compModel: runModel } : options;
   if (rcRun) baseSimOpts = { ...baseSimOpts, routeChoices: rcRun, _routeChoicesResolved: true };
   if (options.lbas != null) baseSimOpts = { ...baseSimOpts, _lbasPrep: lbasPrepRun };
+  if (options.support != null) baseSimOpts = { ...baseSimOpts, _supportPrep: supportPrepRun }; // Wave 104
   // Wave 97 (geminireview2 §84-3): the time rule resolved once per run (resolveTimeRule is pure: the same object every trial
   // would rebuild from these options)
   if (timeRuleRun) baseSimOpts = { ...baseSimOpts, _timeRule: timeRuleRun };
@@ -1912,9 +1948,24 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
         simOpts.lbasRng = createLbasRng(baseSeed, t);
         if (lbasPrepRun.raidSpec) simOpts.lbasRaidRng = createLbasRng((baseSeed ^ LBAS_RAID_SEED_SALT) >>> 0, t);
       }
+      // Wave 104: support arrival / attack streams per fleet, only when support is prepared
+      if (supportPrepRun) {
+        simOpts.supportRngs = {
+          nodeArrive: createSupportRng((baseSeed ^ SUPPORT_SEED_SALT.nodeArrive) >>> 0, t),
+          nodeAttack: createSupportRng((baseSeed ^ SUPPORT_SEED_SALT.nodeAttack) >>> 0, t),
+          bossArrive: createSupportRng((baseSeed ^ SUPPORT_SEED_SALT.bossArrive) >>> 0, t),
+          bossAttack: createSupportRng((baseSeed ^ SUPPORT_SEED_SALT.bossAttack) >>> 0, t),
+        };
+      }
     }
     const r = simulateOneSortie(shipDefs, mapDef, enemyMaster, simOpts);
     if (lbasAgg) lbasAgg.add(r.lbas);
+    if (supportAgg) {
+      supportAgg.add(r.support);
+      totalSupportFuel += r.supportCost.fuel;
+      totalSupportAmmo += r.supportCost.ammo;
+      totalSupportBaux += r.supportCost.bauxite;
+    }
     if (r.unsupportedBoss) { unsupportedBossTrials++; unsupportedBossNode = r.unsupportedBoss; }
     totalFuel += r.fuelCost;
     totalAmmo += r.ammoCost;
@@ -2395,6 +2446,23 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
   };
   // Phase L (design §2.9): result key `lbas` only when LBAS is on
   if (lbasAgg) out.lbas = lbasAgg.finalize(trials);
+  // Wave 104: result key `support` and avgCost.supportCost only when support is on (the support cost is already part of
+  // resourceCost / compositeCost and every cost ratio; avgCost.fuel / ammo / bauxite stay the main fleet's own, like LBAS)
+  if (supportAgg) {
+    out.support = supportAgg.finalize(trials);
+    const rwRun = options.resourceWeights; // (normalised above; absent = default weights 1 / 1 / 1 / 3)
+    const scTotal = rwRun ? rwRun.fuel * totalSupportFuel + rwRun.ammo * totalSupportAmmo + rwRun.bauxite * totalSupportBaux
+      : totalSupportFuel + totalSupportAmmo + 3 * totalSupportBaux;
+    const scRes = Number((scTotal / trials).toFixed(1));
+    out.avgCost.supportCost = {
+      fuel: Number((totalSupportFuel / trials).toFixed(1)),
+      ammo: Number((totalSupportAmmo / trials).toFixed(1)),
+      bauxite: Number((totalSupportBaux / trials).toFixed(1)),
+      // the weighted resource value (default fuel + ammo + 3 x bauxite) and its share of the average composite cost
+      resourceValue: scRes,
+      shareOfComposite: totalCompositeCost > 0 ? Number((scTotal / totalCompositeCost).toFixed(3)) : null,
+    };
+  }
   // Addendum A5 / design §3.6: boss node not simulated (enemy combined fleet without engine support) -> boss rank rates null
   if (unsupportedBossTrials) {
     for (const k of ['bossS', 'bossA', 'bossB', 'bossFlagKill', 'bossSGivenReach']) out.rates[k] = null;

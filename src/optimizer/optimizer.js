@@ -27,6 +27,8 @@ const OBJ = require('./objectives');
 const ER = require('./equipRules');
 // Phase L (design_lbas §5): land-based air squadrons (constraints.lbas); every use below is gated on a resolved LBAS run
 const LP = require('./lbasPlanner');
+// Wave 104 (geminireview3 §87 M2): support expedition fleets (constraints.support); every use gated on a resolved support run
+const SPP = require('./supportPlanner');
 // Wave 34: exact same-kind equipment reassignment (Hungarian) after the greedy
 const EA = require('./equipAssign');
 
@@ -243,7 +245,9 @@ function oaswPotential(s, ctx) {
   ctx.cache.set(key, ok);
   return ok;
 }
-function shipScore(s, isPureASWMap = false, aswCtx = null) {
+// opts.midgets (Wave 106, geminireview3 §89-1; the run's free midget subs, absent = none): a cruiser able to carry one fires the
+// opening torpedo too -- her torpedo stat counts twice (opening + closing), as the role loadout gives her the midget
+function shipScore(s, isPureASWMap = false, aswCtx = null, opts = null) {
   if (isPureASWMap) {
     // (Wave 79, geminireview2 §57: by master id too -- "Jervis 改" missed the name pattern and got neither bonus)
     const oasw = isUnconditionalOasw(s) ? 200 : (aswCtx && oaswPotential(s, aswCtx) ? OASW_POTENTIAL_BONUS : 0);
@@ -251,11 +255,14 @@ function shipScore(s, isPureASWMap = false, aswCtx = null) {
   }
   const planeSum = (s.slotPlanes || []).reduce((a, b) => a + b, 0);
   const isCV = s.stype === STYPE.CV || s.stype === STYPE.CVL || s.stype === STYPE.CVB;
+  const midgetTorp = opts && opts.midgets && opts.midgets.length && EA.DA_CRUISER_STYPES.has(s.stype) && (s.slotCount || 0) >= 3
+    && opts.midgets.some((e) => canEquipMaster(s, e)) ? (s.baseTorp || 0) * 0.35 : 0;
   return (s.slotCount || 2) * 35
     + (s.maxHp || 15) * 1.6
     + (s.baseArmor || 10) * 1.1
     + (s.baseFp || 0) * 0.9
     + (s.baseTorp || 0) * 0.35
+    + midgetTorp
     + (isCV ? planeSum * 0.55 : 0)
     + (s.lv || 1) * 0.8;
 }
@@ -264,8 +271,8 @@ function shipScore(s, isPureASWMap = false, aswCtx = null) {
 // general score (HP / armour / slots / firepower / planes) plus, for ships with own ASW, an anti-sub part (base ASW, +100 for
 // unconditional opening ASW, +50 when the warehouse can bring it to the threshold). The pure anti-sub score ranked a Lv3 2-slot
 // Fletcher (HP 18, armour 8) above 吹雪改二 Lv71 on 7-4 and every carrier / battleship by slots + level only.
-function shipScoreHybrid(s, aswCtx = null) {
-  const g = shipScore(s, false);
+function shipScoreHybrid(s, aswCtx = null, opts = null) {
+  const g = shipScore(s, false, null, opts); // (Wave 107, geminireview3 §90-3: opts = the run's midget subs, as shipScore)
   if (!((s.baseAsw || 0) > 0)) return g;
   const oasw = isUnconditionalOasw(s) ? 100 : (aswCtx && oaswPotential(s, aswCtx) ? OASW_POTENTIAL_BONUS / 2 : 0);
   return g + oasw + (s.baseAsw || 0);
@@ -732,6 +739,48 @@ function permuteFleetPlanes(fleet, opts = {}) {
 }
 
 // Equip a given 6-ship roster intelligently from the real warehouse under a strategy profile
+// Wave 106 (geminireview3 §89-3): the fifth-slot filler (Wave 88 / 89) of the five-slot hulls of an equipped fleet AFTER the
+// --require-equip repair (EA.fillEmptySlots: two main guns kept, a plane slot's seaplane, anti-sub gear only on an anti-sub
+// loadout's hulls). Free items = the warehouse minus the fleet's items and the land bases' reserved ones; adding items never
+// breaks a >= requirement (bans are out of the warehouse). Restricted cruisers / DDs had their own filler already.
+function fillFifthAfterRepairEquipped(res, warehouse, mapDef, hqLevel, profile) {
+  const used = new Set(profile.reservedUids || []);
+  for (const s of res) for (const e of [...(s.equips || []), s.exEquip]) if (e && e._uid != null) used.add(e._uid);
+  const traits = detectMapCombatTraits(mapDef);
+  const antiSubReq = profile.antiSub || (traits.isPureASWMap ? 'full' : (traits.bossHasSubs ? 'hybrid' : null));
+  const antiSub = !!antiSubReq && antiSubReq !== 'none' && antiSubReq !== 'light';
+  const antiInstall = profile.antiInstall != null ? !!profile.antiInstall : traits.bossHasInstallation;
+  const FILL = new Set([STYPE.DD, STYPE.DE, STYPE.CL, STYPE.CT, STYPE.CLT, STYPE.CA]);
+  let seaCtx = null;
+  for (const s of res) {
+    if (!((s.slotCount || 0) >= 5 && EA.FIFTH_SLOT_STYPES.has(s.stype)) || (FILL.has(s.stype) && hasSlotRestrictions(s))) continue;
+    if (!s.equips.some((e) => !e)) continue;
+    const planeHull = s.stype === STYPE.BBV || s.stype === STYPE.CAV;
+    if (planeHull && !seaCtx) {
+      const seaMap = EA.mapSeaCtx(mapDef, ENEMIES);
+      const air = estimateRouteAirTarget(res, mapDef, hqLevel, false, profile.gaugePhase || 'all', !!profile.assumeHqSub, profile.routeChoices, profile.lbasFpScale || null, profile.gaugeLeft != null ? profile.gaugeLeft : null) > 0;
+      seaCtx = EA.fleetSeaCtx({ ...seaMap, air }, res, { mixed: 0, pure: 0 });
+      seaCtx.contactCoverOf = EA.contactCoverFn(() => res.map((x) => ({ ship: x, equips: x.equips })));
+    }
+    const pick = (pred, sc) => {
+      let best = -1, bestSc = -1e9;
+      warehouse.forEach((e, i) => {
+        if (used.has(i) || !canEquipMaster(s, e) || !pred(e)) return;
+        const v = sc(e);
+        if (Number.isFinite(v) && v > bestSc) { bestSc = v; best = i; }
+      });
+      if (best < 0) return null;
+      used.add(best);
+      return { fp: 0, torp: 0, aa: 0, asw: 0, bomb: 0, acc: 0, los: 0, eva: 0, armor: 0, lv: 0, alv: 0, ...warehouse[best], _uid: best, _used: true };
+    };
+    const arr = EA.fillEmptySlots(s, s.equips, (x) => x, pick, {
+      antiSub: antiSub && EA.ASW_ROLE_STYPES.has(s.stype), antiInstall, exItem: s.exEquip || null, keepDoubleAttack: true,
+      ...(planeHull ? { seaplane: { planes: (k) => (s.slotPlanes || [])[k] || 0, value: (k, e) => EA.seaplaneValue(s, k, e, seaCtx) } } : {}),
+    });
+    arr.forEach((t, k) => { s.equips[k] = t; });
+  }
+}
+
 function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   // Wave 28: profile.requireEquip (parsed --require-equip rules) -> equip as usual, then repair the required gear at the very
   // end (after the LoS fallback, which may return the legacy flow's result)
@@ -741,6 +790,9 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
     // an empty slot first; with the slot filled it would replace a later ship's item instead, a destroyer's third torpedo)
     const res = autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, { ...rest, fifthSlot: false });
     ER.repairEquipped(res, warehouse, requireEquip, rest.reservedUids || null);
+    // Wave 106 (geminireview3 §89-3): the slots of a five-slot hull still empty after the repair take the fifth-slot filler (as
+    // without required gear); rest.fifthSlot false keeps them empty
+    if (rest.fifthSlot !== false) fillFifthAfterRepairEquipped(res, warehouse, mapDef, hqLevel, rest);
     if (!rest.noEquipReassign) permuteFleetPlanes(res, { subs: !!(rest.antiSub || EA.mapSeaCtx(mapDef, ENEMIES).subs) }); // (Wave 49 review 9: after the repair)
     return res;
   }
@@ -821,7 +873,10 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
     // (before the same-kind pass); the final call here fills what is still empty.
     const fillFifth = fill && fifth && !fillIt && fifthHull(s);
     if (fillIt && s.equips.some((e) => !e)) {
-      const arr = EA.fillEmptySlots(s, s.equips, (x) => x, (pred, sc) => takeBest(s, pred, sc), { antiSub: !!antiSubMode, antiInstall: !!antiInstallMode, exItem: s.exEquip || null });
+      // (Wave 106, geminireview3 §89-2: a restricted cruiser with two main guns keeps its night double attack -- 夕張改二特 took a
+      // torpedo into her third slot, 主主雷 instead of the double attack; EA.fillEmptySlots keepDoubleAttack, as the fifth slot)
+      const arr = EA.fillEmptySlots(s, s.equips, (x) => x, (pred, sc) => takeBest(s, pred, sc), { antiSub: !!antiSubMode, antiInstall: !!antiInstallMode, exItem: s.exEquip || null,
+        ...(EA.DA_CRUISER_STYPES.has(s.stype) ? { keepDoubleAttack: true } : {}) });
       arr.forEach((t, k) => { s.equips[k] = t; });
     } else if (fillFifth) fifthFill(s, false);
   };
@@ -1174,6 +1229,28 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
     }
     return true;
   };
+  // Wave 106 (geminireview3 §89-1): a heavy / light cruiser able to carry a midget sub (最上改二特, 夕張改二特, 矢矧改二乙, 阿武隈改二 ...;
+  // canEquip, no ship names) fires the opening torpedo with one (combat.js runTorpedoPhase) -- her role loadout takes it in the
+  // radar / second-seaplane slot (two main guns + midget keep the night double attack: a midget is no torpedo there). Not on
+  // anti-sub / anti-installation loadouts; profile.cruiserMidget false = the old loadout (its own profile beside this one).
+  // A CLT later in the fleet keeps a midget for herself (the strongest: with CLTs pending the cruiser takes the weakest spare one).
+  const midgetCruiser = (s) => profile.cruiserMidget !== false && !antiSubMode && !antiInstallMode && EA.DA_CRUISER_STYPES.has(s.stype)
+    && (s.slotCount || 0) >= 3 && pool.some((e) => EA.isMidgetSub(e) && canEquip(s, e));
+  // Wave 107 (geminireview3 §90-1): the cruiser takes the strongest midget after the cltLater strongest ones (the negative score
+  // took the weakest of all and left a stronger spare idle), and her role scores a midget at half the CLT / AV weight (their
+  // roles score torp x 1): the same-kind pass (sum of the role scores) then keeps the strongest midgets on the CLT / AV and still
+  // moves an idle stronger one onto the cruiser -- with the old x 10 it handed a CLT's strongest midget to a cruiser behind her.
+  const cruiserMidgetScore = (e) => (e.torp || 0) * 0.5 + (e.lv || 0) * 0.01;
+  const takeCruiserMidget = (s, k) => {
+    const cltLater = result.slice(result.indexOf(s) + 1).filter((x) => x.stype === STYPE.CLT).length;
+    const free = pool.map((e, i) => ({ e, i })).filter((x) => !x.e._used && EA.isMidgetSub(x.e) && canEquip(s, x.e, k))
+      .sort((a, b) => cruiserMidgetScore(b.e) - cruiserMidgetScore(a.e) || a.i - b.i);
+    if (free.length <= cltLater) return null;
+    const pick = free[cltLater].e;
+    pick._used = true;
+    roleOf.set(pick, { ship: s, pred: EA.isMidgetSub, scoreFn: cruiserMidgetScore });
+    return pick;
+  };
   for (const s of result) {
     if ([STYPE.CV, STYPE.CVL, STYPE.CVB, STYPE.AV].includes(s.stype)) continue;
 
@@ -1273,6 +1350,7 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
       }
       if (s.slotCount >= 4) {
         s.equips[sideIdx] = (antiInstallMode && takeBest(s, isAntiInstallGear, antiInstallGearScore))
+          || (midgetCruiser(s) && takeCruiserMidget(s, sideIdx)) // (Wave 106 §89-1: 最上改二特 two guns + seaplane + midget)
           || takeBest(s, (e) => e.type2 === ETYPE.LARGE_RADAR || e.type2 === ETYPE.SMALL_RADAR || e.type2 === ETYPE.MEDIUM_GUN, (e) => (e.type2 === ETYPE.LARGE_RADAR ? 100 : 0) + e.los * 6 + e.acc * 6 + e.fp * 3 + calcEquipFitScoreBonus(s, e));
       }
     } else if (s.stype === STYPE.CL || s.stype === STYPE.CT) {
@@ -1285,12 +1363,20 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
         }
         s.equips[k] = takeBest(s, (e) => e.type2 === ETYPE.MEDIUM_GUN, (e) => e.fp * 10 + e.acc * 3 + e.lv * 3 + calcEquipFitScoreBonus(s, e));
       }
-      if (s.slotCount >= 3) {
+      // (Wave 106 §89-1: a midget cruiser -- two guns + midget in slot 3; a 4+-slot hull's slot 4 takes the old slot-3 recon / radar)
+      const midget = s.slotCount >= 3 && midgetCruiser(s) ? takeCruiserMidget(s, 2) : null;
+      if (midget) {
+        s.equips[2] = midget;
+        if (s.slotCount >= 4) {
+          s.equips[3] = takeBest(s, (e) => e.type2 === ETYPE.SEAPLANE_RECON, (e) => e.los * 10 + e.acc * 4 + e.alv * 2 + calcEquipFitScoreBonus(s, e), 3)
+            || takeBest(s, (e) => e.type2 === ETYPE.LARGE_RADAR || e.type2 === ETYPE.SMALL_RADAR, (e) => e.los * 8 + e.acc * 5 + calcEquipFitScoreBonus(s, e), 3);
+        }
+      } else if (s.slotCount >= 3) {
         s.equips[2] = (antiInstallMode && takeBest(s, isAntiInstallGear, antiInstallGearScore))
           || takeBest(s, (e) => e.type2 === ETYPE.SEAPLANE_RECON, (e) => e.los * 10 + e.acc * 4 + e.alv * 2 + calcEquipFitScoreBonus(s, e))
           || takeBest(s, (e) => e.type2 === ETYPE.LARGE_RADAR || e.type2 === ETYPE.SMALL_RADAR, (e) => e.los * 8 + e.acc * 5 + calcEquipFitScoreBonus(s, e));
       }
-      if (s.slotCount >= 4) {
+      if (s.slotCount >= 4 && !midget) {
         s.equips[3] = (antiInstallMode && takeBest(s, isAntiInstallGear, antiInstallGearScore))
           || takeBest(s, (e) => e.type2 === ETYPE.SEAPLANE_RECON || e.type2 === ETYPE.SMALL_RADAR, (e) => e.los * 8 + e.acc * 5);
       }
@@ -2360,6 +2446,8 @@ function validateOptimizerConstraints(mapId, port, c = {}, mode = 'template') {
   CM.validateCostConstraints(c, mode);
   // Phase L (L45 contract): constraints.lbas (400 INVALID_LBAS; maps without mapDef.lbas accept only mode 'off')
   if (!isUnset(c.lbas)) LP.validateLbasConstraint(c.lbas, MAPS[mapId]);
+  // Wave 104: constraints.support (400 INVALID_SUPPORT; maps without supportAllowed reject any support)
+  if (!isUnset(c.support)) SPP.validateSupportConstraint(c.support, MAPS[mapId]);
   // Addendum A5: a map with a node the engine cannot simulate (fallback mapDef.nodes[x].unsupported) is not optimized
   const unsup = Object.entries(MAPS[mapId].nodes || {}).filter(([, n]) => n && n.unsupported).map(([k, n]) => `${k}(${n.unsupported})`);
   if (unsup.length) throw optimizerError(`${mapId} 含有引擎暂不支持的节点 ${unsup.join('、')}，无法寻优（仅可模拟）`, 422, 'UNSUPPORTED_MAP', { nodes: unsup });
@@ -2493,15 +2581,21 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
   // Phase L (design_lbas §5.5): land-based air squadrons (null = off: everything below unchanged) and the map's sortie restrictions
   // (null without mapDef.fleetLimits). `release` appends the held planes to the warehouse (same array as the global pool).
   const lbasRun = LP.resolveLbasRun(constraints, port, mapDef);
+  // Wave 104: support fleets (null = off). Fixed fleets leave the ship pool and take their gear along.
+  const supportRunT = SPP.resolveSupportRun(constraints, port, mapDef);
+  const supFixedPredT = SPP.fixedShipPred(supportRunT);
+  if (fixedR) SPP.assertRosterFree(supportRunT, fixedR.ships);
+  if (constraints.fixedShips && constraints.fixedShips.length) SPP.assertRosterFree(supportRunT, constraints.fixedShips.slice(0, 6)); // (Wave 105 §88-5.4)
   const fleetLimitPred = FC.mapFleetLimitPred(mapDef);
   const fleetLimitSkipped = [];
   // release (also with mode 'off'): ships may use the held planes (minus --ban-equip items)
   const lbasRelease = lbasRun ? lbasRun.release : LP.offRelease(constraints);
-  const activeWarehouse = FC.buildActiveWarehouse(port, {
+  const keepRosterIdsT = fixedR ? new Set(fixedR.rosterIds) : FC.mustIncludeKeepIds(port, constraints);
+  const activeWarehouse = SPP.removeFixedGear(FC.buildActiveWarehouse(port, {
     excludeExpedition,
-    keepRosterIds: fixedR ? new Set(fixedR.rosterIds) : FC.mustIncludeKeepIds(port, constraints),
+    keepRosterIds: keepRosterIdsT,
     ...(lbasRelease ? { includeLbasHeld: true, heldFilter: equipRules && equipRules.ban ? (e) => !ER.isBannedItem(equipRules, e) : null } : {}),
-  });
+  }), supportRunT, { excludeExpedition, keepRosterIds: keepRosterIdsT }); // (Wave 104: minus the fixed support fleets' gear; Wave 106 §89-4: + a kept expedition copy's)
   // Template mode LBAS (§5.5): port / manual squadrons as given, auto = the best static Stage-0L default (no search, no Monte
   // Carlo); its planes in the warehouse are reserved for every template (autoEquip reservedUids).
   let lbasCtx = null;
@@ -2516,7 +2610,27 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
   }
   const lbasProf = lbasT ? { reservedUids: lbasT.shipIds } : null;
   if (isASWBossMap) aswCtxT = makeAswPotentialCtx(activeWarehouse, { hybrid: !isPureASWMap });
+  // Wave 106 (geminireview3 §89-1): the warehouse's midget subs -> a cruiser able to carry one scores her opening torpedo (shipScore)
+  const scoreOptsT = activeWarehouse.some((e) => EA.isMidgetSub(e)) ? { midgets: activeWarehouse.filter((e) => EA.isMidgetSub(e)) } : null;
   const lbasOpt = lbasSim ? { lbas: lbasSim } : null;
+  // Wave 104: automatic support fleets from the ships / warehouse items a template fleet leaves free (warehouse index = _uid)
+  const supportCtxT = supportRunT ? SPP.createSupportContext(supportRunT, port, activeWarehouse.map((e, i) => ({ ...e, _poolId: i })),
+    { excludeExpedition, excludeDock, onlyHealthy: !!constraints.onlyHealthy, exclHit, targets: SPP.supportTargets(mapDef, ENEMIES) }) : null;
+  // forms = { formation, nodeFormations } of the template item (Wave 105: the shelling loadouts follow the main fleet's formations)
+  const supportPlanT = (equipped, mode = 'both', tier = 'full', order = 'node', forms = null) => {
+    const used = new Set();
+    for (const s of equipped) {
+      for (const e of s.equips || []) if (e && e._uid != null) used.add(e._uid);
+      if (s.exEquip && s.exEquip._uid != null) used.add(s.exEquip._uid);
+    }
+    return SPP.supportFor(supportCtxT, equipped, used, { mode, tier, order, ...(forms || {}) });
+  };
+  const supportOptT = (equipped, mode, tier, order, forms) => {
+    if (!supportCtxT) return {};
+    const sp = SPP.toSimSupport(supportCtxT, supportPlanT(equipped, mode, tier, order, forms));
+    return sp ? { support: sp } : {};
+  };
+  const formsOfItem = (it) => ({ formation: (it.prof && it.prof.formation) || 1, nodeFormations: it.nodeFormations || null });
   const fleetLimitText = (ships) => FC.fleetLimitViolationText(mapDef, ships);
 
   // Candidate pool: top available (or all) ships per type, ranked by combat readiness
@@ -2528,6 +2642,7 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
   const usable = port.ships
     .filter((s) => {
       if (exclHit && exclHit(s)) return false; // --exclude removes hulls only (their gear stays in the pool)
+      if (supFixedPredT && supFixedPredT(s)) return false; // Wave 104: a fixed support fleet's ship
       const isMust = isMustT(s);
       if (constraints.onlyHealthy && (s.inDock || s.inExpedition || s.hp / s.maxHp <= 0.5)) return false;
       if (excludeExpedition && s.inExpedition && !isMust) return false;
@@ -2535,9 +2650,10 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
       return s.lv >= minLvT || isMust || !!(namedPredT && namedPredT(s));
     })
     .slice()
-    .sort((a, b) => shipScore(b, isASWBossMap, aswCtxT) - shipScore(a, isASWBossMap, aswCtxT));
+    .sort((a, b) => shipScore(b, isASWBossMap, aswCtxT, scoreOptsT) - shipScore(a, isASWBossMap, aswCtxT, scoreOptsT));
   // Wave 79 (geminireview2 §58): a must-include ship with no copy left (--healthy) is a 422, not a silent drop
   if ((constraints.mustInclude || []).length && !(constraints.fixedShips && constraints.fixedShips.length) && !fixedR) {
+    SPP.assertMustIncludeFree(supportRunT, mustR, usable); // (Wave 105 §88-5.4: a fixed support ship -> 400, not --healthy)
     const miss = FC.mustIncludeShortfall(port, mustR, usable);
     if (miss.length) throw optimizerError(`无可行编成（${mapId}）：${miss.join('；')}。`, 422, 'NO_FEASIBLE_FLEET', { reasons: miss });
   }
@@ -2579,7 +2695,7 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
       byStype[s.stype].push(s);
     }
   }
-  for (const k of Object.keys(byStype)) byStype[k].sort((a, b) => shipScore(b, isASWBossMap, aswCtxT) - shipScore(a, isASWBossMap, aswCtxT));
+  for (const k of Object.keys(byStype)) byStype[k].sort((a, b) => shipScore(b, isASWBossMap, aswCtxT, scoreOptsT) - shipScore(a, isASWBossMap, aswCtxT, scoreOptsT));
 
   const pickTop = (stypes, count, excludeKeys) => {
     const cands = [];
@@ -2588,7 +2704,7 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
         if (!excludeKeys.has(shipIdentityKey(s))) cands.push(s);
       }
     }
-    cands.sort((a, b) => shipScore(b, isASWBossMap, aswCtxT) - shipScore(a, isASWBossMap, aswCtxT));
+    cands.sort((a, b) => shipScore(b, isASWBossMap, aswCtxT, scoreOptsT) - shipScore(a, isASWBossMap, aswCtxT, scoreOptsT));
     const picked = [];
     for (const s of cands) {
       const idKey = shipIdentityKey(s);
@@ -2920,6 +3036,13 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
             ] : []),
           ];
 
+  // Wave 106 (geminireview3 §89-1): an archetype with a cruiser able to carry one of the warehouse's midget subs -> the first
+  // profile also without the cruiser midgets (the loadout before; the midget one is every profile's default)
+  const whMidgets = activeWarehouse.filter((e) => EA.isMidgetSub(e));
+  if (whMidgets.length && !isPureASWMap && !traits.bossHasSubs && !traits.bossHasInstallation
+    && archetypes.some((a) => a.ships.some((s) => EA.DA_CRUISER_STYPES.has(s.stype) && (s.slotCount || 0) >= 3 && whMidgets.some((e) => canEquip(s, e))))) {
+    profiles.push({ ...profiles[0], name: `${profiles[0].name}+巡洋舰不带甲标`, cruiserMidget: false });
+  }
   // Wave 43: mixed sub + surface nodes of this run (the formation is chosen before the enemy is shown, so the engine no longer
   // switches to 単横 per drawn comp there) -> the first profile with 単横 on those nodes + a hybrid anti-sub variant. Anti-sub
   // maps already default to 単横; every map without mixed nodes keeps its profile list.
@@ -3057,6 +3180,7 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
         ...costOpts.extra,
         ...mtOpt,
         ...(lbasOpt || {}),
+        ...supportOptT(equipped, undefined, undefined, undefined, { formation: prof.formation || 1, nodeFormations }), // Wave 104
       } });
     }
   }
@@ -3122,6 +3246,7 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
     ...costOpts.extra,
     ...mtOpt,
     ...(lbasOpt || {}),
+    ...supportOptT(item.equipped, item.supportMode, item.supportTier, undefined, formsOfItem(item)), // Wave 104
   });
   const stats = { candidates: screened.length, filteredLowReach: 0, filteredLowReachPassA: 0, filteredLowReachPassB: 0, reorderedByTiebreak: null };
   // Wave 26 (only present when used)
@@ -3212,6 +3337,7 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
       ...(EA.anchorageRepairNote(item.equipped) ? { auxNote: EA.anchorageRepairNote(item.equipped) } : {}), // Wave 42: 工作艦 note
       result: cleanResult,
       ...(lbasT ? { lbas: LP.describe(lbasCtx, lbasT, res.lbas) } : {}), // Phase L (L45 contract; only with LBAS)
+      ...(supportCtxT ? { support: SPP.describe(supportCtxT, supportPlanT(item.equipped, undefined, undefined, undefined, formsOfItem(item)), res.support) } : {}), // Wave 104
       _item: item,
       _trialMetrics: collected ? res.trialMetrics : null,
     };
@@ -3335,6 +3461,25 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
       for (let i = 0; i < nCmp; i++) top[i].sparkleCompare = CM.buildSparkleCompare(outs[2 * i], outs[2 * i + 1], condOverride, altCond, finalTrials, meta[i]);
     }
   }
+  // Wave 104 (--support auto): the #1 fleet with no support / en-route / boss / both (+ light fleets for cost ratios), paired on
+  // its report sample; recommendation = best objective scalar (no re-ranking)
+  if (supportCtxT && supportRunT.compare && top.length && reportSeed != null) {
+    // (the user's objective: the template ranking stands in a count for the cost ratios, the support choice must see the cost)
+    const supObj = constraints.objective || 'bossS';
+    const variants = SPP.compareVariants(supportRunT, OBJ.isRatioObjective(supObj));
+    const needMs = variants.length * finalTrials * passBMsPerSortie * 1.15;
+    if (constraints.deadlineMs != null && Date.now() + needMs >= Number(constraints.deadlineMs)) {
+      stats.supportCompareSkipped = '剩余时间预算不足';
+    } else {
+      const it = top[0]._item;
+      const sd = top[0].reportedFromTiebreak ? tiebreakSeed : reportSeed;
+      const outs = runMany(variants.map((v) => ({ equipped: it.equipped, opts: { ...simOpts(it, finalTrials, sd, true), ...supportOptT(it.equipped, v.mode, v.tier, v.order, formsOfItem(it)), ...(v.mode === 'none' ? { support: undefined } : {}) } })));
+      const evals = variants.map((v, i) => ({ v, res: outs[i], value: OBJ.objectiveScalar(outs[i], supObj, constraints), metric: OBJ.metricValue(outs[i], supObj) }));
+      const sum = SPP.summarizeVariants(evals, metricKey, pairedCompare);
+      top[0].supportCompare = { metric: metricKey, trials: finalTrials, seed: sd, rows: sum.rows, recommended: { mode: sum.best.mode, tier: sum.best.tier, ...(sum.best.order ? { order: sum.best.order } : {}), label: sum.best.label } };
+    }
+  }
+  if (supportRunT) stats.support = { kinds: Object.fromEntries(Object.entries(supportRunT.kinds).map(([k, v]) => [k, v.mode === 'fixed' ? `fixed:${v.label}` : 'auto'])), compare: supportRunT.compare, type: supportRunT.typePref };
   top.forEach((x) => { delete x._trialMetrics; delete x._item; });
   // Array-level stats (non-enumerable for JSON.stringify of the array, still readable as top.stats)
   Object.defineProperty(top, 'stats', { value: stats, enumerable: false, writable: true, configurable: true });

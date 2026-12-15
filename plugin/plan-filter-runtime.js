@@ -2079,7 +2079,7 @@ function generatePlanFilterRuntimeScript(initialPayload) {
           deckId: did,
           matchedPlan: tpOk,
           headline: '配队已就位',
-          bannerText: '✓ ' + targetMap + ' · 第' + did + '舰队已就位',
+          bannerText: '✓ ' + targetMap + ' · 第' + did + '舰队已就位' + (tpOk.supportText ? ' · ' + tpOk.supportText : ''), // (Wave 104 M3)
           reasons: [],
         };
       }

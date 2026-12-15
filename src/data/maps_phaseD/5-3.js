@@ -159,6 +159,7 @@ module.exports = {
     {
       id: '5-3',
       name: '5-3 萨部岛近海',
+      supportAllowed: true, // Wave 104: 南方海域 support expeditions (前衛支援 33 / 艦隊決戦支援 34)
       // boss Q pattern 3 (ヌ級fs×2): AP 93 -> 140 / 279 (en 280); patterns 1/2: 71 / 141. M (dead end) up to 378 / 756.
       targetAirAS: 140,
       targetAirASPlus: 279,
