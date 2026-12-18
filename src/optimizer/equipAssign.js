@@ -834,15 +834,23 @@ function exStarValue(ship, e) {
   if (e.type2 === ETYPE.AA_GUN && ship && (ship.baseTorp || 0) > 0) v += 1.2 * r * 8 + 2 * r * 3;
   return v;
 }
+// §92-7 (geminireview3): the hulls the engine pays 水雷戦隊 熟練見張員 (412) on -- the night cut-in term +8 (combat.js
+// calcNightLookoutBonus: DD / CL / CLT, 0 on every other hull, CT included) and the destroyer cut-ins 魚魚水 / 魚水桶
+// (rollDDNightSpecialCI). On another hull (a battleship #1 took it: the first opened ex slot in fleet order) it keeps its stats
+// only -- no +300 and no lookout term (the +100 stands for the cut-in term 熟練見張員 129 pays on any hull). ctx.legacyTorpSqd
+// (constraints.torpSqdLookoutFit: false, pre84) = the old score on every hull.
+const TORP_SQD_STYPES = new Set([STYPE.DD, STYPE.CL, STYPE.CLT]);
 function exSlotScore(ship, e, ctx = {}) {
   if (isDamconItem(e)) return e.id === 43 ? 6 : 5;
   const g = (k) => e[k] || 0;
   const aswShip = ship && [STYPE.DE, STYPE.DD, STYPE.CL, STYPE.CLT, STYPE.CT].includes(ship.stype);
   const lookoutShip = ship && [STYPE.DD, STYPE.CL, STYPE.CLT, STYPE.CT].includes(ship.stype);
   const airW = ctx.air === false ? 0 : 1;
-  return (e.id === TORP_SQD_LOOKOUT_ID ? 300 : 0)
+  const sqd = e.id === TORP_SQD_LOOKOUT_ID;
+  const sqdPays = !sqd || !ship || !!ctx.legacyTorpSqd || TORP_SQD_STYPES.has(ship.stype);
+  return (sqd && sqdPays ? 300 : 0)
     + (e.type2 === ETYPE.AA_GUN ? (120 + g('aa') * 10) * airW : 0)
-    + (e.type2 === ETYPE.LOOKOUT ? 100 + (ctx.nightAux && lookoutShip ? 200 : 0) : 0)
+    + (e.type2 === ETYPE.LOOKOUT && sqdPays ? 100 + (ctx.nightAux && lookoutShip ? 200 : 0) : 0)
     + (ctx.antiSub && aswShip && g('asw') > 0 ? 150 + g('asw') * 10 : 0)
     + g('fp') * 8 + g('aa') * 6 * airW + g('eva') * 4 + g('armor') * 5 + g('torp') * 8 + g('los') * 3 + g('acc') * 3 + g('lv') * 0.5
     + (airW ? 0 : exStarValue(ship, e));
@@ -949,7 +957,8 @@ function subLoadout(ship, n, pick, opts = {}) {
   if (mode === 'midget' || (mode === 'auto' && (ship.lv || 0) < 10)) put(take(isMidgetSub, (e) => (e.torp || 0) * 10 + (e.lv || 0)));
   // amp tank: with 2+ free slots on an installation boss; Wave 46b: also a 1-slot sub when installations lead most boss comps
   // (opts.bossInstallMain: without it the sub cannot hit the installation flagship at all -- torpedoes never target installations)
-  if (mode === 'install' || (mode === 'auto' && opts.bossInstall && (free.length >= 2 || opts.bossInstallMain))) put(take(isAmpTank, (e) => (e.fp || 0) * 10 + (e.lv || 0) * 3));
+  // (§92 C: opts.ampScore -- the engine's anti-installation value of the tank on this sub, engine picker only)
+  if (mode === 'install' || (mode === 'auto' && opts.bossInstall && (free.length >= 2 || opts.bossInstallMain))) put(take(isAmpTank, opts.ampScore || ((e) => (e.fp || 0) * 10 + (e.lv || 0) * 3)));
   if (mode !== 'torp') {
     // night CI: late torpedo + sub radar (radar into the empty ex slot first), else two late torpedoes
     const exR = mode !== 'ci2' && opts.exPick && free.length >= 1 ? opts.exPick(isSubRadar, radarSc) : null;
@@ -1989,6 +1998,153 @@ function aaciKitsFor(ship, opts = {}) {
   return out;
 }
 
+// ---- §92 B (geminireview3 §92-5): fleet air of the non-carriers ----------------------------------------------------------------
+// The engine counts every ship's fighters, seaplane fighters and bombers in the air battle (combat.js calcFleetAirPower sums
+// calcSlotAirPower over every ship and slot; isFighter includes SEAPLANE_FIGHTER), and the air state is a step function of that
+// sum (AS+ >= 3E, AS >= 1.5E, AP > 2/3 E, AD > 1/3 E -- combat.js getAirState); artillery spotting and the 伊勢型改二 cut-ins
+// fire at AS / AS+ only (combat.js doDayShellAttack). A spare plane slot of a non-carrier never took a fighter (the role greedy
+// gives a BBV / CAV seaplanes, the fifth-slot filler seaplanes, no Stage 3 category a day fighter) and a seaplane fighter lost
+// every per-slot comparison (seaplaneValue values it at its slot air power -- linear, so a line it carries the fleet across is
+// invisible). These helpers fill the fleet's spare plane rows up to a line instead; seaplaneValue is left as it is.
+const FA_NIGHT_AUX_T2 = new Set([ETYPE.SEARCHLIGHT, ETYPE.LARGE_SEARCHLIGHT, ETYPE.STAR_SHELL, ETYPE.LOOKOUT]);
+const FA_DEEP_T2 = new Set([ETYPE.AP_SHELL, ETYPE.TYPE3_SHELL, ETYPE.MIDGET_SUB]);
+const FA_CARRIER_STYPES = new Set([STYPE.CV, STYPE.CVL, STYPE.CVB]);
+const FA_COST = Object.freeze({ empty: 0, filler: 2, radar: 6, plane: 10, deep: 60 }); // (polish solve: cvAttackValue units)
+const isFleetAirDayFighter = (e) => !!e && e.type2 === ETYPE.FIGHTER && !['NF', 'NTB', 'NDB'].includes(nightPlaneKind(e));
+// Night fighters (§92 KCNav follow-up, 2026-12-17): they count fully for day air power (KCNav fleet air battles) and players put
+// them in these slots (3.2 % of the non-carrier fighter slots) -> candidates too, taken only where no day fighter / seaplane
+// fighter raises the slot (fleetAirFill), so a night carrier's spare night fighters stay last in line.
+const isFleetAirNightFighter = (e) => !!e && e.type2 === ETYPE.FIGHTER && nightPlaneKind(e) === 'NF';
+const isFleetAirCarrierFighter = (e) => isFleetAirDayFighter(e) || isFleetAirNightFighter(e);
+const isFleetAirFighter = (e) => isFleetAirCarrierFighter(e) || (!!e && e.type2 === ETYPE.SEAPLANE_FIGHTER);
+// a non-carrier able to carry a day fighter (伊勢改二 / 日向改二 / a fighter-capable LHA; real hulls only -- a synthetic stype-only test
+// ship without masterId stays out) from items (any of them)
+function fleetAirHull(ship, items) {
+  if (!ship || FA_CARRIER_STYPES.has(ship.stype) || !ship.masterId || !(ship.slotPlanes || []).some((p) => p > 0)) return false;
+  for (const e of items || []) if (isFleetAirCarrierFighter(e) && canEquipInSlot(ship, e)) return true;
+  return false;
+}
+// The spare plane rows of a non-carrier: tokens = its main slots (itemOf(token) -> item). Core (never displaced): main guns, the
+// spotting seaplane (the recon / seaplane bomber in the largest plane slot of a hull holding a main gun), AP / type 3 shell and
+// midget sub (opts.deep: rows of tier 1), route / TP / damage-control gear, radars when opts.routeRadars, anti-sub gear with
+// opts.antiSub, night auxiliaries, opts.kit (Set of tokens: an AACI kit), the 伊勢型改二 cut-in pair with opts.iseKeep (it fires at
+// AS only), jets / night planes / carrier recon. Core non-aircraft items in plane slots move to the smallest plane slot they
+// are legal in that holds no core item (canEquipInSlot both ways; the item there moves up) -- 伊勢改二 [g, g, 瑞雲(22), AP(22),
+// 32号(9)] -> [g, g, 瑞雲, 32号(22), AP(9)]. Returns { arranged (tokens), rows: [{ k, n, cur (token | null), tier, cost, ftr }] }
+// (ftr: the row already holds a fighter / seaplane fighter).
+function fleetAirRows(ship, tokens, itemOf = (x) => x, opts = {}) {
+  const n = (k) => ((ship.slotPlanes || [])[k] || 0);
+  const arr = tokens.slice();
+  const it = (k) => (arr[k] != null ? itemOf(arr[k]) : null);
+  const canSlot = opts.canSlot || ((e, k) => canEquipInSlot(ship, e, k));
+  const hasGun = arr.some((t, k) => { const e = it(k); return !!e && MAIN_GUN_T2.has(e.type2); });
+  let iseSet = null;
+  if (opts.iseKeep) {
+    const SA = require('../engine/specialAttacks');
+    const st = SA.getIseDayCISetup({ masterId: ship.masterId, planes: (ship.slotPlanes || []).slice(), equips: arr.map((t) => (t != null ? itemOf(t) : null)) });
+    if (st) iseSet = new Set([...(st.zuiun ? SA.ZUIUN_IDS : []), ...(st.suisei ? SA.SUISEI634_IDS : [])]);
+  }
+  let spotK = -1;
+  if (hasGun) arr.forEach((t, k) => { const e = it(k); if (e && (e.type2 === ETYPE.SEAPLANE_RECON || e.type2 === ETYPE.SEAPLANE_BOMBER) && !isNightRecon(e) && n(k) > 0 && (spotK < 0 || n(k) > n(spotK))) spotK = k; });
+  // class of a slot's item: 'core' | 'deep' | 'ftr' | 'plane' | 'radar' | 'filler' | 'empty'
+  const classOf = (k) => {
+    const e = it(k);
+    if (!e) return 'empty';
+    if (opts.kit && opts.kit.has(arr[k])) return 'core';
+    if (MAIN_GUN_T2.has(e.type2)) return 'core';
+    if (isFleetAirFighter(e)) return 'ftr';
+    if (iseSet && iseSet.has(e.id) && n(k) > 0) return 'core';
+    if (e.type2 === ETYPE.SEAPLANE_RECON || e.type2 === ETYPE.SEAPLANE_BOMBER) {
+      if (isNightRecon(e)) return 'core';
+      if (k === spotK) return 'core';
+      return hasGun ? 'plane' : 'deep'; // (a tender's seaplanes are her attack / LoS, not a spare row)
+    }
+    if (e.type2 === ETYPE.DIVE_BOMBER || e.type2 === ETYPE.TORP_BOMBER) return ['NF', 'NTB', 'NDB'].includes(nightPlaneKind(e)) ? 'core' : 'plane';
+    if (FA_DEEP_T2.has(e.type2)) return 'deep';
+    if (RADAR_T2.has(e.type2)) return opts.routeRadars ? 'core' : 'radar';
+    if (routeLockClass(e) || TR.isTpItem(e) || isDamconItem(e)) return 'core';
+    if (FA_NIGHT_AUX_T2.has(e.type2)) return 'core';
+    if (isAswItem(e) || e.type2 === ETYPE.AUTOGYRO || e.type2 === ETYPE.ASW_PATROL) return opts.antiSub ? 'core' : 'filler';
+    if (e.type2 === ETYPE.AA_GUN || e.type2 === ETYPE.AAFD || e.type2 === ETYPE.SECONDARY_GUN || e.type2 === ETYPE.BULGE_M || e.type2 === ETYPE.BULGE_L) return 'filler';
+    if (isAuxAircraft(e) || e.type2 === ETYPE.CARRIER_RECON || e.type2 === ETYPE.CARRIER_RECON_2 || e.type2 === ETYPE.JET_FIGHTER || e.type2 === ETYPE.JET_FIGHTER_BOMBER) return 'core';
+    return 'filler';
+  };
+  const fixedCls = (c) => c === 'core' || c === 'deep';
+  // canonical arrangement: the core / deep non-aircraft items of plane slots, largest slot first, into the smallest plane slot
+  // (fewer planes) holding nothing core
+  const movers = arr.map((t, k) => k).filter((k) => { const e = it(k); return e && n(k) > 0 && fixedCls(classOf(k)) && !MAIN_GUN_T2.has(e.type2) && !isAuxAircraft(e) && !PLANE_STAT.has(e.type2); })
+    .sort((a, b) => n(b) - n(a) || a - b);
+  for (const k of movers) {
+    const e = it(k);
+    let j = -1;
+    for (let i = 0; i < arr.length; i++) {
+      if (i === k || n(i) >= n(k) || fixedCls(classOf(i)) || classOf(i) === 'ftr' || (it(i) && MAIN_GUN_T2.has(it(i).type2))) continue;
+      if (!canSlot(e, i) || (it(i) && !canSlot(it(i), k))) continue;
+      if (j < 0 || n(i) < n(j)) j = i;
+    }
+    if (j >= 0) { const t = arr[k]; arr[k] = arr[j]; arr[j] = t; }
+  }
+  const rows = [];
+  arr.forEach((t, k) => {
+    if (!(n(k) > 0)) return;
+    const c = classOf(k);
+    if (c === 'core') return;
+    if (c === 'deep' && !opts.deep) return;
+    const tier = c === 'deep' ? 1 : 0;
+    const cost = c === 'empty' || c === 'ftr' ? FA_COST.empty : c === 'filler' ? FA_COST.filler : c === 'radar' ? FA_COST.radar : c === 'plane' ? FA_COST.plane : FA_COST.deep;
+    rows.push({ k, n: n(k), cur: t != null ? t : null, tier, cost, ftr: c === 'ftr' });
+  });
+  return { arranged: arr, rows };
+}
+// Greedy fleet air fill (autoEquipFleet / the single-ship re-equip / the polish): ships = [{ si, ship, arranged, rows }] (rows of
+// fleetAirRows; ftr rows are skipped), free = tokens of free fighters, base = the fleet's air power now (calcSlotAirPower sums),
+// lines = [{ tag, T }] top-down: the first line reachable wins (a line already met: no placement). Rows: tier, then cost, then the
+// most planes; each takes the free fighter with the most slot air power it may carry (opts.allow(ship, e, k)), when that adds air
+// power; opts.losOk(placements) false undoes a placement (the row is skipped). opts.bestEffort: the (single) line filled as far as
+// the rows go. Returns { line, ap, placements: [{ si, k, token, cur }] } or null (no line reachable).
+function fleetAirFill(ships, free, base, lines, itemOf = (x) => x, opts = {}) {
+  const val = (e, n) => (e ? calcSlotAirPower(e, n, false) : 0);
+  const order = [];
+  for (const sh of ships) for (const r of sh.rows) if (!r.ftr) order.push({ sh, r });
+  order.sort((a, b) => a.r.tier - b.r.tier || a.r.cost - b.r.cost || b.r.n - a.r.n || a.sh.si - b.sh.si || a.r.k - b.r.k);
+  const allow = opts.allow || ((ship, e, k) => canEquipInSlot(ship, e, k));
+  const tryLine = (T) => {
+    const taken = new Set();
+    const placements = [];
+    let ap = base;
+    for (const { sh, r } of order) {
+      if (ap >= T) break;
+      const curV = r.cur != null ? val(itemOf(r.cur), r.n) : 0;
+      let best = -1, bestV = -1;
+      // day fighters / seaplane fighters first; a night fighter only where none of them raises the slot
+      for (const nightPass of [false, true]) {
+        if (best >= 0 && bestV > curV) break;
+        best = -1; bestV = -1;
+        free.forEach((t, i) => {
+          if (taken.has(i)) return;
+          const e = itemOf(t);
+          if (!isFleetAirFighter(e) || isFleetAirNightFighter(e) !== nightPass || !allow(sh.ship, e, r.k)) return;
+          const v = val(e, r.n);
+          if (v > bestV) { bestV = v; best = i; }
+        });
+      }
+      if (best < 0 || !(bestV > curV)) continue;
+      placements.push({ si: sh.si, k: r.k, token: free[best], cur: r.cur });
+      if (opts.losOk && !opts.losOk(placements)) { placements.pop(); continue; }
+      taken.add(best);
+      ap += bestV - curV;
+    }
+    return { ap, placements };
+  };
+  for (const L of lines) {
+    if (!(L.T > 0)) continue;
+    if (base >= L.T) return { line: L.tag, ap: base, placements: [] };
+    const got = tryLine(L.T);
+    if (got.ap >= L.T || opts.bestEffort) return { line: L.tag, ap: got.ap, placements: got.placements, short: got.ap < L.T };
+  }
+  return null;
+}
+
 module.exports = {
   aaciKitsFor, aaciFleetValue, aaciListOf, aaciPred, AACI_BASE_FIXED, // Wave 52
   hungarianMin, optimalAssignment, stage3SlotClass, genericKindScore, reassignCandidateByKind,
@@ -2008,5 +2164,7 @@ module.exports = {
   BOSS_SUB_LOSS, // Wave 91
   BOSS_SUB_LOSS_OBJECTIVES, bossSubLossFor, // Wave 92
   exSlotOpened, isDamconItem, exItemAllowed, exSlotScore, exItemInert, enemyHasAircraft, EX_LIVE_MIN, EX_KEEP_FRAC, exStarValue, pickExItem, samePortItem, exPickScore, EX_PORT_KEEP, // Wave 35
+  TORP_SQD_STYPES, // §92-7
   planTpPlacements, tpPrefRank, // Wave 61 (transport gauges)
+  fleetAirHull, fleetAirRows, fleetAirFill, isFleetAirFighter, isFleetAirDayFighter, isFleetAirNightFighter, isFleetAirCarrierFighter, FA_COST, // §92 B (fleet air of the non-carriers)
 };

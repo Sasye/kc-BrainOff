@@ -58,6 +58,12 @@ const KONGOU_PARTNERS = {
 const KONGOU_AB = { 591: [30, 10], 592: [10, 30], 593: [15, 0], 954: [20, 0], 694: [20, 20] };
 const LOS8_RADAR_IDS = new Set([31, 124, 141, 278, 279, 315, 456, 460, 517, 527, 574]);
 const KONGOU_356_IDS = new Set([503, 530]);               // 35.6cm連装砲改四 / 改三丙 (K2 329 / dazzle 502: no bonus per en)
+// Kongou night touch shot factor of one shooter: 35.6cm連装砲改四 / 改三丙 count (1: x1.11, 2+: x1.15) -- rollKongouTouch, and
+// (§92 A2, geminireview3 §92-4) the static value of staticTouchSetups
+const kongouGunMult = (s) => {
+  const n = (s.equips || []).filter((e) => e && KONGOU_356_IDS.has(e.id)).length;
+  return n >= 2 ? 1.15 : n === 1 ? 1.11 : 1.0;
+};
 const SEARCHLIGHT_96_150_ID = 140;
 
 // 伊勢型改二 day 瑞雲立体攻撃 / 海空立体攻撃
@@ -291,11 +297,7 @@ function rollKongouTouch(allyFleet, enemyFleet, ctx) {
   if (!ammoGateOk(p.kind, p.participants, 'night', ctx.isNightStart)) return null;
   if (!(Math.random() < rate / 100)) return null;
   const eng = ctx.engagementId === 3 ? 1.25 : ctx.engagementId === 4 ? 0.8 : 1.0;
-  const gun = (s) => {
-    const n = (s.equips || []).filter((e) => e && KONGOU_356_IDS.has(e.id)).length;
-    return n >= 2 ? 1.15 : n === 1 ? 1.11 : 1.0;
-  };
-  p.mults = [2.6 * eng * gun(f), 2.7 * eng * gun(s2)];
+  p.mults = [2.6 * eng * kongouGunMult(f), 2.7 * eng * kongouGunMult(s2)];
   state.kongouUses++;
   state.kongouKind = p.kind; // statistics only
   return p;
@@ -372,13 +374,38 @@ const TOUCH_FLAGSHIP_IDS = new Set([
   ...Object.keys(KONGOU_PARTNERS).map(Number),
 ]);
 // Battle copies carry the ex-slot item inside `equips` (cloneShipForSortie); port / planned ships keep it in `exEquip`.
-const fullCopy = (s) => (s ? { ...s, equips: s.exEquip ? [...(s.equips || []), s.exEquip] : (s.equips || []), hp: s.maxHp || s.hp || 1, ammoPct: 100 } : s);
-const shotValue = (p) => (p.mults && p.mults.length ? p.mults.reduce((a, b) => a + b, 0) : 0);
+// bare (§92-3, opts.ignoreEquips): the copy without any item (rates / multipliers / weights of the bare ships).
+const fullCopy = (s, bare = false) => (s ? { ...s, equips: bare ? [] : (s.exEquip ? [...(s.equips || []), s.exEquip] : (s.equips || [])), ...(bare ? { exEquip: null } : {}), hp: s.maxHp || s.hp || 1, ammoPct: 100 } : s);
+// §92-3 (geminireview3 §92-3): static attack power of a touch shooter, for ranking orders only. A day touch shot is the shooter's
+// own day shelling chain (combat.js doDayShellAttack: FP + equipment FP + improvement + 5, the touch multiplier post-cap,
+// replacing spotting), the Kongou night touch its night chain (runNightBattle: FP + Torp + equipment, multiplier pre-cap).
+// Equipment = the copy's items (none under ignoreEquips); improvement / caps / armour left out (a linear proxy). A ship without
+// baseFp (unit-test stubs) weighs 0.05 (day) / 0.01 (night) like every other one: the same argmax and ties as the plain sum.
+const eqSum = (s, k) => (s.equips || []).reduce((a, e) => a + ((e && e[k]) || 0), 0);
+// noEq (§92 A2, opts.gearOnly): the ship's own power only -- a touch-gear gain is then the gear terms of the touch (rates,
+// multipliers), not an item's firepower (a radar's +1 FP would otherwise pay for the recon plane it replaces)
+const shooterPower = (s, night, noEq = false) => Math.max(1, night
+  ? (s.baseFp || 0) + (noEq ? 0 : eqSum(s, 'fp')) + (s.baseTorp || 0) + (noEq ? 0 : eqSum(s, 'torp'))
+  : (s.baseFp || 0) + (noEq ? 0 : eqSum(s, 'fp')) + 5) / 100;
+// legacy (opts.legacyValue, touchPlanV2 false / pre84): the plain sum of the multipliers (shooters ignored), as before §92-3
+const shotValue = (p, legacy = false, noEq = false) => (p.mults && p.mults.length
+  ? (legacy ? p.mults.reduce((a, b) => a + b, 0) : p.mults.reduce((a, m, k) => a + m * shooterPower(p.attackers[k], false, noEq), 0))
+  : 0);
+// Kongou-class flagship's rate-bonus preference (KONGOU_AB: A = LoS>=8 radar, B = 96式150cm): 'radar' | 'searchlight' | 'both'.
+// §92-3: findTouchArrangements kept one Kongou entry per preference (金剛丙 vs 比叡丙 flagships), not one for the kind; §95-2
+// (geminireview3): one per flagship (opts.kongouKey 'pref' = the §92-3 key).
+const kongouPref = (id) => { const ab = KONGOU_AB[id] || [0, 0]; return ab[0] > ab[1] ? 'radar' : ab[1] > ab[0] ? 'searchlight' : 'both'; };
 
 // All touches the given ship ORDER satisfies statically, in the battle's roll order (flagship touches first).
-// Each: { kind, label, formations, rate (clamped %), value (rate x sum of shot multipliers) }.
-function staticTouchSetups(order) {
-  const fleet = (order || []).map(fullCopy);
+// Each: { kind, label, formations, rate (clamped %), value (rate x the shooter-weighted sum of shot multipliers), pref (Kongou),
+// participants (§92 A2: 0-based positions of the shooters -- Nelson [0, 2, 4], the 2-ship kinds [0, 1], Colorado / 大和 3-ship
+// [0, 1, 2], Kongou [0, 1]) }.
+// opts.ignoreEquips (§92-3): the bare ships (Stage 2 / template: the port's snapshot gear is not the planned gear);
+// opts.legacyValue: the value before §92-3 (rate x the plain sum of the multipliers; Kongou rate x 5.3);
+// opts.gearOnly (§92 A2): the shooters weighed by their own power without the items' (the touch-gear gains of the optimizers).
+function staticTouchSetups(order, opts = {}) {
+  const bare = !!opts.ignoreEquips, legacy = !!opts.legacyValue, noEq = !!opts.gearOnly;
+  const fleet = (order || []).map((s) => fullCopy(s, bare));
   const f = fleet[0];
   if (!f || f.isEnemy || !TOUCH_FLAGSHIP_IDS.has(f.masterId)) return [];
   const out = [];
@@ -389,7 +416,7 @@ function staticTouchSetups(order) {
         if (!p) continue;
         const rate = Math.max(0, Math.min(100, p.rate));
         if (rate <= 0) break; // cannot trigger at these levels / luck
-        out.push({ kind: p.kind, label: TOUCH_LABELS[p.kind], formations: TOUCH_FORMATIONS[p.kind], rate, value: (rate / 100) * shotValue(p) });
+        out.push({ kind: p.kind, label: TOUCH_LABELS[p.kind], formations: TOUCH_FORMATIONS[p.kind], rate, value: (rate / 100) * shotValue(p, legacy, noEq), participants: p.participants.map((x) => fleet.indexOf(x)) });
         break;
       }
     }
@@ -398,7 +425,9 @@ function staticTouchSetups(order) {
   const partners = KONGOU_PARTNERS[f.masterId];
   if (partners && s2 && partners.has(s2.masterId) && fleet.filter((s) => s && !isSubShip(s)).length >= 5) {
     const rate = Math.max(0, Math.min(100, kongouRate(f, s2)));
-    if (rate > 0) out.push({ kind: 'kongouTouch', label: TOUCH_LABELS.kongouTouch, formations: TOUCH_FORMATIONS.kongouTouch, rate, value: (rate / 100) * (2.6 + 2.7) });
+    // (§92 A2 / geminireview3 §92-4: + the 35.6cm gun factor the battle applies, kongouGunMult; not in the legacy value)
+    const shots = legacy ? 2.6 + 2.7 : 2.6 * kongouGunMult(f) * shooterPower(f, true, noEq) + 2.7 * kongouGunMult(s2) * shooterPower(s2, true, noEq);
+    if (rate > 0) out.push({ kind: 'kongouTouch', label: TOUCH_LABELS.kongouTouch, formations: TOUCH_FORMATIONS.kongouTouch, rate, value: (rate / 100) * shots, ...(legacy ? {} : { pref: kongouPref(f.masterId) }), participants: [0, 1] });
   }
   return out;
 }
@@ -422,15 +451,45 @@ function* permutations(arr) {
   }
 }
 
+// §92-3: touch value of one ship order as findTouchArrangements ranks it (0 = no touch); opts as staticTouchSetups
+// (ignoreEquips / legacyValue). For comparing two orders of the same ships (e.g. a gear-aware re-ranking).
+function touchOrderValue(ships, opts = {}) {
+  const setups = staticTouchSetups(ships, opts);
+  return setups.length ? orderTouchValue(setups) : 0;
+}
+
+// §92 A2 (geminireview3 §92-2 / §92-4): the static touch value of a planned order (ships with their gear; opts as
+// staticTouchSetups) -- kind null: the whole order (orderTouchValue), else that kind's own value (0 when the order does not
+// allow it). The optimizers' touch-gear gain = touchValueOf(order with the item, kind) - touchValueOf(order, kind): engine-driven
+// (AP / surface radar / 二重 / SG後期 multipliers, the rate terms of the Kongou / Colorado / 大和 touches, the 35.6cm factor),
+// no item tables in the optimizer.
+function touchValueOf(order, kind = null, opts = {}) {
+  const setups = staticTouchSetups(order, opts);
+  if (!kind) return setups.length ? orderTouchValue(setups) : 0;
+  const st = setups.find((x) => x.kind === kind);
+  return st ? st.value : 0;
+}
+// §92 A2: can this ship lead a ship special attack (the flagship ids of every touch)
+const isTouchFlagship = (s) => !!s && TOUCH_FLAGSHIP_IDS.has(s.masterId);
+
 // Reorderings of `ships` (same ships, new turn order) that enable a touch: one entry per primary touch kind, best first:
-// { kind, label, formations, rate, value, setups, ships (new order), order (old indices), displacement }.
+// { kind, key, label, formations, rate, value, setups, ships (new order), order (old indices), displacement }.
 // opts.flagshipTypes restricts the flagship stype; opts.flagPred(ship) is an extra flagship predicate (Wave 26 requireFlagShip);
 // opts.keepFlagship forbids changing the flagship; opts.lockOrder only evaluates the given order (displacement 0).
 // Among orders of equal value the one closest to the input order (sum of |position change|) wins.
+// §92-3 (geminireview3 §92-3): the value weighs each shot by its shooter's power (shooterPower: Nelson's #3 / #5, the 2nd /
+// 3rd ships of the other touches), Kongou-class entries are kept per flagship (§95-2, geminireview3: key 'kongouTouch:<flagship
+// masterId>' -- 金剛丙 [30, 10] and 榛名乙 [15, 0] / 丙 [20, 0] flagships all listed; one preference key lost the 金剛丙 flagship
+// whenever 2.6 x 榛名 + 2.7 x 金剛 outweighed the reverse order; opts.kongouKey 'pref' = the §92-3 key 'kongouTouch:radar' /
+// ':searchlight' / ':both'), opts.ignoreEquips ranks the bare ships (Stage 2 / template: the port's snapshot gear is not the
+// planned gear), opts.legacyValue = the value and the one-entry-per-kind key before §92-3.
 function findTouchArrangements(ships, opts = {}) {
   const list = (ships || []).filter(Boolean);
   if (list.length < 2 || !list.some((s) => TOUCH_FLAGSHIP_IDS.has(s.masterId))) return [];
   const flagTypes = (opts.flagshipTypes || []).map(Number);
+  const legacy = !!opts.legacyValue;
+  const kongouKeyOf = opts.kongouKey === 'pref' ? (st) => st.pref : (st, f) => f.masterId;
+  const sopts = { ignoreEquips: !!opts.ignoreEquips, legacyValue: legacy };
   const best = new Map();
   for (let fi = 0; fi < list.length; fi++) {
     const f = list[fi];
@@ -441,14 +500,14 @@ function findTouchArrangements(ships, opts = {}) {
     const rest = list.filter((_, i) => i !== fi);
     for (const perm of (opts.lockOrder ? [rest] : permutations(rest))) {
       const order = [f, ...perm];
-      const setups = staticTouchSetups(order);
+      const setups = staticTouchSetups(order, sopts);
       if (!setups.length) continue;
       const value = orderTouchValue(setups);
       const disp = order.reduce((a, s, i) => a + Math.abs(list.indexOf(s) - i), 0);
-      const key = setups[0].kind;
+      const key = !legacy && setups[0].kind === 'kongouTouch' ? `kongouTouch:${kongouKeyOf(setups[0], f)}` : setups[0].kind;
       const cur = best.get(key);
       if (!cur || value > cur.value + 1e-9 || (Math.abs(value - cur.value) <= 1e-9 && disp < cur.displacement)) {
-        best.set(key, { ...setups[0], value, setups, ships: order, order: order.map((s) => list.indexOf(s)), displacement: disp });
+        best.set(key, { ...setups[0], ...(legacy ? {} : { key }), value, setups, ships: order, order: order.map((s) => list.indexOf(s)), displacement: disp });
       }
     }
   }
@@ -457,6 +516,9 @@ function findTouchArrangements(ships, opts = {}) {
 
 // The touch a planned fleet order + formation plan gets (null = none). bossOk: the boss formation allows it; routeOk: an
 // en-route formation allows it too, so the once-per-sortie touch may be spent before the boss (Kongou: 3 per sortie, n/a).
+// §92-1 (geminireview3 §92-1, fields only added): defaultOk = the default formation allows it (the whole-route plan);
+// activeNodes = the non-boss nodes whose own formation allows it, sorted ([] for Kongou); enRouteOnly = a deliberate en-route
+// plan (no default, >= 1 such node, the boss does not allow it or there is no boss) -- the "hotspot" plan of the optimizers.
 function describeTouchPlan(ships, plan = {}) {
   const setups = staticTouchSetups(ships);
   if (!setups.length) return null;
@@ -466,14 +528,21 @@ function describeTouchPlan(ships, plan = {}) {
   const okAt = (st, F) => st.formations.includes(F);
   const main = setups.find((st) => okAt(st, bossForm)) || setups[0];
   const routeForms = [defaultFormation, ...Object.entries(nodeFormations).filter(([n]) => n !== plan.bossNode).map(([, F]) => F)];
+  const bossOk = plan.bossNode ? okAt(main, bossForm) : null; // null: the map has no boss battle (e.g. 1-6)
+  const defaultOk = okAt(main, defaultFormation);
+  const activeNodes = main.kind === 'kongouTouch' ? []
+    : Object.entries(nodeFormations).filter(([n, F]) => n !== plan.bossNode && okAt(main, F)).map(([n]) => n).sort();
   return {
     kind: main.kind,
     label: main.label,
     formations: main.formations.slice(),
     rate: main.rate,
     bossFormation: plan.bossNode ? bossForm : null,
-    bossOk: plan.bossNode ? okAt(main, bossForm) : null, // null: the map has no boss battle (e.g. 1-6)
+    bossOk,
     routeOk: main.kind !== 'kongouTouch' && routeForms.some((F) => okAt(main, F)),
+    defaultOk,
+    activeNodes,
+    enRouteOnly: !defaultOk && activeNodes.length > 0 && bossOk !== true,
     all: setups.map((st) => ({ kind: st.kind, label: st.label, formations: st.formations.slice(), rate: st.rate })),
   };
 }
@@ -483,6 +552,8 @@ module.exports = {
   TOUCH_LABELS,
   staticTouchSetups,
   findTouchArrangements,
+  touchOrderValue, // §92-3
+  touchValueOf, isTouchFlagship, kongouGunMult, // §92 A2
   describeTouchPlan,
   createSortieSpecialState,
   rollFlagshipTouch,
@@ -495,6 +566,7 @@ module.exports = {
   isPtImp,
   ISE_ZUIUN_CI,
   ISE_SUISEI_CI,
+  ISE_K2_IDS, ZUIUN_IDS, SUISEI634_IDS, // (§92 B: the optimizer's 伊勢型改二 cut-in kit -- read-only, the engine's own lists)
   TOUCH_RATE: RATE,
   KONGOU_AB,
   KONGOU_PARTNERS,

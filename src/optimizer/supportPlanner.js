@@ -239,11 +239,13 @@ function gunShotValue(ship, eqs, morale, groups, forms = null) {
     fp += e.fp || 0; tp += e.torp || 0; db += e.bomb || 0; acc += e.acc || 0;
     if (BOMBER_TYPES.has(e.type2) && ((ship.slotPlanes || [])[i] || 0) > 0) bomber = true;
   });
-  let base;
-  if (isCarrierT(ship)) {
-    if (!bomber) return 0;
-    base = Math.floor((fp + tp + Math.floor(1.3 * db) - 1) * 1.5) + 55;
-  } else base = fp + 4;
+  const base = shellBaseOf(ship, fp, tp, db, bomber);
+  return base == null ? 0 : shellValueAt(ship, base, acc, morale, groups, forms);
+}
+// support.js gunBase from the summed stats (fp / tp: ship + items); null = a carrier without a bomber in a plane slot
+const shellBaseOf = (ship, fp, tp, db, bomber) => (isCarrierT(ship) ? (bomber ? Math.floor((fp + tp + Math.floor(1.3 * db) - 1) * 1.5) + 55 : null) : fp + 4);
+// the value of one ship's support shot from its power base and its items' accuracy
+function shellValueAt(ship, base, acc, morale, groups, forms) {
   const acc0 = SP.SUPPORT_ACC_BASE + 2 * Math.sqrt(ship.lv || 1) + 1.5 * Math.sqrt(ship.luck || 0) + acc;
   let v = 0;
   for (const g of groups) {
@@ -352,10 +354,15 @@ function createSupportContext(run, port, pool, opts = {}) {
     bomberAir: items.filter((e) => BOMBER_TYPES.has(e.type2) || e.type2 === ETYPE.JET_FIGHTER_BOMBER).sort(byKeyThenWhite((e) => Math.max(e.torp || 0, e.bomb || 0))),
     aswPlane: items.filter((e) => ASW_PLANE_TYPES.has(e.type2) && (e.asw || 0) >= 1).sort(byKeyThenWhite((e) => e.asw || 0)),
   };
+  // (Wave 110 §93-1: the bombers by the engine's carrier power FP + TP + 1.3 DB and their accuracy -- the start loadout of the
+  //  pool picker below; the Wave 105 rule keeps bomberShell)
+  const shellPool = opts.shellPool !== false;
+  if (shellPool) sorted.bomberShellFp = items.filter((e) => BOMBER_TYPES.has(e.type2)).sort(byKeyThenWhite((e) => (e.fp || 0) + (e.torp || 0) + 1.3 * (e.bomb || 0) + (e.acc || 0) / 2));
   const targets = opts.targets || null;
   // the nodes whose formation sets a shelling support's modifiers (the cache key carries the candidate's formation there)
   const formNodes = targets ? [...(targets.node || []), ...(targets.boss || [])].map((g) => g.id) : [null];
-  return { run, port, pool, roster, sorted, targets, formNodes, cache: new Map(), stats: { builds: 0, cacheHits: 0, empty: 0 } };
+  return { run, port, pool, items, roster, sorted, targets, formNodes, cache: new Map(), stats: { builds: 0, cacheHits: 0, empty: 0 },
+    shellPool, shellCross: shellPool && opts.shellCross !== false, shellKinds: new Map(), shellMemo: new Map() };
 }
 
 // first unused item of `list` that `ship` can carry in slot `si`
@@ -388,13 +395,22 @@ function equipShip(ctx, ship, type, usedPool, opt = {}) {
     for (let i = 0; i < n; i++) if (planes(i) > 0) ids[i] = takeItem(ship, S.aswPlane, i, usedPool);
     return ids;
   }
-  // shelling support (Wave 105 §88-4): every radar count r = 0..(slots) is tried -- carriers: bombers in the biggest plane slots,
-  // radars in the r smallest ones and in the plane-less slots (at least one bomber); gun ships: guns in the first slots, radars in
-  // the last r (a slot that cannot take its kind takes the other) -- and the loadout with the highest gunShotValue is kept (ties:
-  // fewer radars). Items stay the highest key / lowest ★ first (byKeyThenWhite).
+  const best = legacyShellIds(ctx, ship, usedPool, opt, S.bomberShell);
+  if (!best) return ids;
+  for (const p of best) if (p != null) usedPool.add(p);
+  return best;
+}
+// shelling support (Wave 105 §88-4): every radar count r = 0..(slots) is tried -- carriers: bombers in the biggest plane slots,
+// radars in the r smallest ones and in the plane-less slots (at least one bomber); gun ships: guns in the first slots, radars in
+// the last r (a slot that cannot take its kind takes the other) -- and the loadout with the highest gunShotValue is kept (ties:
+// fewer radars). Items stay the highest key / lowest ★ first (byKeyThenWhite). -> pool ids per slot (usedPool untouched) | null
+function legacyShellIds(ctx, ship, usedPool, opt, bomberList) {
+  const n = ship.slotCount || (ship.slotPlanes || []).length || 0;
+  const S = ctx.sorted;
+  const planes = (i) => (ship.slotPlanes || [])[i] || 0;
   const targets = (ctx.targets && ctx.targets[opt.kind]) || GENERIC_TARGETS;
   const morale = opt.morale || 1.0;
-  const gunList = isCarrierT(ship) ? [S.bomberShell] : isBattleship(ship) ? [S.large, S.medium, S.secondary] : isCruiser(ship) ? [S.medium, S.secondary, S.small] : [S.small, S.secondary];
+  const gunList = isCarrierT(ship) ? [bomberList] : isBattleship(ship) ? [S.large, S.medium, S.secondary] : isCruiser(ship) ? [S.medium, S.secondary, S.small] : [S.small, S.secondary];
   const takeMain = (i, used) => { for (const L of gunList) { const p = takeItem(ship, L, i, used); if (p != null) return p; } return null; };
   const takeRadar = (i, used) => takeItem(ship, S.radar, i, used);
   let order;
@@ -421,9 +437,267 @@ function equipShip(ctx, ship, type, usedPool, opt = {}) {
     const v = gunShotValue(ship, cur.map((p) => (p != null ? ctx.pool[p] : null)), morale, targets, opt.forms || null);
     if (!best || v > best.v + 1e-9) best = { v, ids: cur };
   }
-  if (!best) return ids;
-  for (const p of best.ids) if (p != null) usedPool.add(p);
-  return best.ids;
+  return best ? best.ids : null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Wave 110 (geminireview3 §93): shelling-support loadouts from the whole legal pool. The rule above takes one gun list (carriers:
+// bombers ranked without their FP and accuracy) and radars in the last slots, so a 15.5cm 三連装副砲 (FP 7, acc 2), an SBD-5 /
+// FM-2 / TBF, 熟練艦載機整備員, an 8cm 高角砲 or a 5inch Mk.30 never competed with a 13号 (acc 1) once the main fleet had taken
+// the good radars (live 5-3: 赤城改 彗星 + 13号 x3). Now:
+//   - candidates: every item the ship can carry with FP / accuracy > 0 (carriers also TP / DB), one kind per master id (its copies
+//     lowest ★ / proficiency first: support ignores ★), planes only in slots with planes; a kind that n others at least as strong
+//     in power (gun ships FP, carriers FP + TP + 1.3 DB) and accuracy dominate (legal in the same slots, a bomber only by a
+//     bomber) is dropped;
+//   - per ship a hill climb on gunShotValue (add / replace one item, slot legality checked by matching) from the Wave 105 loadout
+//     (bombers by bomberShellFp) and from the empty ship, the better kept (ties: the Wave 105 start); a carrier without a bomber
+//     in a plane slot is worth 0, so one stays (none to be had: the carrier gets no items);
+//   - fleet: items swap / move between two ships when Σ gunShotValue strictly rises (an accuracy item is worth more on a low-level
+//     ship or a plain one beside the sparkled flagship), then the changed ships climb again; copies are handed out in fleet order
+//     lowest ★ first.
+// constraints.supportShellPool false (pre84) = the Wave 105 rule; supportShellCross false (pre84) = no fleet step.
+// ---------------------------------------------------------------------------------------------------------------------
+const PLANE_TYPES = new Set([ETYPE.FIGHTER, ETYPE.DIVE_BOMBER, ETYPE.TORP_BOMBER, ETYPE.CARRIER_RECON, ETYPE.SEAPLANE_RECON, ETYPE.SEAPLANE_BOMBER,
+  ETYPE.AUTOGYRO, ETYPE.ASW_PATROL, ETYPE.FLYING_BOAT, ETYPE.SEAPLANE_FIGHTER, ETYPE.JET_FIGHTER, ETYPE.JET_FIGHTER_BOMBER, ETYPE.CARRIER_RECON_2]);
+const SHELL_GUN_RANK = { [ETYPE.LARGE_GUN]: 0, [ETYPE.MEDIUM_GUN]: 0, [ETYPE.SMALL_GUN]: 0, [ETYPE.DIVE_BOMBER]: 0, [ETYPE.TORP_BOMBER]: 0, [ETYPE.SECONDARY_GUN]: 1 };
+const nSlotsOf = (ship) => ship.slotCount || (ship.slotPlanes || []).length || 0;
+const popcount = (m) => { let c = 0; for (let x = m; x; x &= x - 1) c++; return c; };
+
+// a ship's candidate kinds (static per run, by roster id): { id, type2, copies, fp, tp, db, acc, x, mask, plane, bomber, ord }
+function shellKindsOf(ctx, ship) {
+  let ks = ctx.shellKinds.get(ship.rosterId);
+  if (ks) return ks;
+  if (!ctx.itemsById) {
+    const m = new Map();
+    for (const e of ctx.items) { const a = m.get(e.id); if (a) a.push(e); else m.set(e.id, [e]); }
+    for (const a of m.values()) a.sort((p, q) => ((p.lv || 0) - (q.lv || 0)) || ((p.alv || 0) - (q.alv || 0)) || (p._poolId - q._poolId));
+    ctx.itemsById = m;
+  }
+  const cv = isCarrierT(ship);
+  const n = nSlotsOf(ship);
+  ks = [];
+  for (const copies of ctx.itemsById.values()) {
+    const e = copies[0];
+    const fp = e.fp || 0;
+    const tp = cv ? e.torp || 0 : 0;
+    const db = cv ? e.bomb || 0 : 0;
+    const acc = e.acc || 0;
+    if (!(fp > 0 || tp > 0 || db > 0 || acc > 0) || !PL.canEquipMaster(ship, e)) continue;
+    const plane = PLANE_TYPES.has(e.type2);
+    let mask = 0;
+    for (let i = 0; i < n; i++) if ((!plane || ((ship.slotPlanes || [])[i] || 0) > 0) && (!PL.canEquipInSlot || PL.canEquipInSlot(ship, e, i))) mask |= 1 << i;
+    if (mask) ks.push({ id: e.id, type2: e.type2, copies, fp, tp, db, acc, x: fp + tp + 1.3 * db, mask, plane, bomber: cv && BOMBER_TYPES.has(e.type2) });
+  }
+  ks.sort((a, b) => (b.x - a.x) || (b.acc - a.acc) || (a.id - b.id));
+  ks.forEach((k, i) => { k.ord = i; });
+  ks.byId = new Map(ks.map((k) => [k.id, k]));
+  ctx.shellKinds.set(ship.rosterId, ks);
+  return ks;
+}
+
+// value of a kind multiset on a ship (memo by power base and accuracy: per level / luck / morale / targets / formations)
+function shellValuer(ctx, ship, morale, kind, forms) {
+  const groups = (ctx.targets && ctx.targets[kind]) || GENERIC_TARGETS;
+  const formSig = forms ? ctx.formNodes.map((id) => (forms.nodeFormations && forms.nodeFormations[id]) || forms.formation).join('.') : '';
+  const key = `${ship.lv || 1}|${ship.luck || 0}|${morale}|${groups === GENERIC_TARGETS ? '-' : kind}|${formSig}`;
+  let memo = ctx.shellMemo.get(key);
+  if (!memo) { memo = new Map(); ctx.shellMemo.set(key, memo); }
+  return (st) => {
+    let fp = ship.baseFp || 0;
+    let tp = ship.baseTorp || 0;
+    let db = 0;
+    let acc = 0;
+    let bomber = false;
+    for (const k of st) { fp += k.fp; tp += k.tp; db += k.db; acc += k.acc; if (k.bomber) bomber = true; }
+    const base = shellBaseOf(ship, fp, tp, db, bomber);
+    if (base == null) return 0;
+    const mk = `${base}|${acc}`;
+    let v = memo.get(mk);
+    if (v === undefined) { v = shellValueAt(ship, base, acc, morale, groups, forms); memo.set(mk, v); }
+    return v;
+  };
+}
+
+// slots for a kind multiset (each kind in a slot of its mask, one item per slot): slot per element | null. prefs(k) = the slot
+// order to try for kind k.
+function fitShellSlots(st, n, prefs) {
+  const idx = st.map((_, i) => i).sort((a, b) => popcount(st[a].mask) - popcount(st[b].mask) || a - b);
+  const at = new Array(st.length);
+  let taken = 0;
+  const rec = (t) => {
+    if (t === idx.length) return true;
+    const k = st[idx[t]];
+    for (const i of prefs(k)) {
+      const bit = 1 << i;
+      if ((taken & bit) || !(k.mask & bit)) continue;
+      taken |= bit;
+      at[idx[t]] = i;
+      if (rec(t + 1)) return true;
+      taken &= ~bit;
+    }
+    return false;
+  };
+  return st.length <= n && rec(0) ? at : null;
+}
+
+// hill climb of one ship: best add / replace move while gunShotValue strictly rises. avail(k) = copies the ship may hold.
+function climbShell(st0, cands, avail, n, val) {
+  const asc = [...Array(n).keys()];
+  const fits = (st) => !!fitShellSlots(st, n, () => asc);
+  let cur = st0.slice();
+  let curV = val(cur);
+  for (let it = 0; it < 3 * n + 6; it++) {
+    const cnt = new Map();
+    for (const k of cur) cnt.set(k.id, (cnt.get(k.id) || 0) + 1);
+    let best = null;
+    let bestV = curV + 1e-9;
+    const consider = (st) => { const v = val(st); if (v > bestV && fits(st)) { best = st; bestV = v; } };
+    for (const k of cands) {
+      if ((cnt.get(k.id) || 0) >= avail(k)) continue;
+      if (cur.length < n) consider([...cur, k]);
+      for (let j = 0; j < cur.length; j++) if (cur[j].id !== k.id) consider(cur.map((x, q) => (q === j ? k : x)));
+    }
+    if (!best) break;
+    cur = best;
+    curV = bestV;
+  }
+  return { st: cur, v: curV };
+}
+
+// kinds worth trying: the available ones not dominated by n copies of others
+function shellCands(ks, avail, n) {
+  const av = ks.filter((k) => avail(k) > 0);
+  return av.filter((a) => {
+    let c = 0;
+    for (const b of av) {
+      if (b === a || b.x < a.x || b.acc < a.acc || (b.mask & a.mask) !== a.mask || (a.bomber && !b.bomber)) continue;
+      if (b.x === a.x && b.acc === a.acc && b.mask === a.mask && b.bomber === a.bomber && b.ord > a.ord) continue;
+      c += avail(b);
+      if (c >= n) return false;
+    }
+    return true;
+  });
+}
+
+// shelling loadouts of a whole support fleet (Wave 110). ships in fleet order; morales per ship; usedPool gets the items.
+function equipShellFleet(ctx, ships, usedPool, kind, morales, forms) {
+  const used0 = new Set(usedPool);
+  const freeOf = new Map(); // master id -> copies not taken before this fleet
+  const free = (id) => {
+    let c = freeOf.get(id);
+    if (c === undefined) { c = 0; for (const e of ctx.itemsById.get(id) || []) if (!used0.has(e._poolId)) c++; freeOf.set(id, c); }
+    return c;
+  };
+  const fleetCnt = new Map(); // master id -> copies the fleet holds
+  const bump = (st, d) => { for (const k of st) fleetCnt.set(k.id, (fleetCnt.get(k.id) || 0) + d); };
+  const E = ships.map((ship, i) => ({ ship, n: nSlotsOf(ship), ks: shellKindsOf(ctx, ship), val: shellValuer(ctx, ship, morales[i], kind, forms), st: [], v: 0 }));
+  // availability of one ship (its own copies count as available)
+  const availFor = (x) => (k) => free(k.id) - (fleetCnt.get(k.id) || 0) + x.st.filter((y) => y.id === k.id).length;
+  const usedW = new Set(used0); // tentative copies for the Wave 105 starts
+  E.forEach((x, i) => {
+    if (!x.ks.length || !x.n) return;
+    const avail = availFor(x);
+    const cands = shellCands(x.ks, avail, x.n);
+    // start 1: the Wave 105 loadout (bombers by FP + TP + 1.3 DB, accuracy); kinds outside the candidates stay (replaceable)
+    const seedIds = legacyShellIds(ctx, x.ship, usedW, { kind, morale: morales[i], forms }, ctx.sorted.bomberShellFp) || [];
+    let seed = [];
+    for (const p of seedIds) {
+      if (p == null) continue;
+      const k = x.ks.byId.get(ctx.pool[p].id);
+      if (k) seed.push(k);
+    }
+    if (!fitShellSlots(seed, x.n, () => [...Array(x.n).keys()])) seed = [];
+    const a = climbShell(seed, cands, avail, x.n, x.val);
+    const b = seed.length ? climbShell([], cands, avail, x.n, x.val) : null;
+    const r = b && b.v > a.v + 1e-9 ? b : a;
+    x.st = r.v > 0 ? r.st : []; // (a carrier without a bomber does not attack: no items)
+    x.v = r.v;
+    bump(x.st, 1);
+    // tentative copies (the next ship's Wave 105 start sees them taken)
+    const need = new Map();
+    for (const k of x.st) need.set(k.id, (need.get(k.id) || 0) + 1);
+    for (const [id, c] of need) {
+      let left = c;
+      for (const e of ctx.itemsById.get(id)) { if (!left) break; if (!usedW.has(e._poolId)) { usedW.add(e._poolId); left--; } }
+    }
+  });
+  if (ctx.shellCross) crossShell(E, availFor, bump);
+  // copies in fleet order, lowest ★ first; slots: guns / bombers first (bombers in the biggest plane slots), then the rest
+  const out = [];
+  const usedF = new Set(used0);
+  for (const x of E) {
+    const ids = new Array(x.n).fill(null);
+    const planes = (i) => (x.ship.slotPlanes || [])[i] || 0;
+    const big = [...Array(x.n).keys()].sort((p, q) => planes(q) - planes(p) || p - q);
+    const small = [...Array(x.n).keys()].sort((p, q) => (planes(p) > 0) - (planes(q) > 0) || planes(p) - planes(q) || p - q);
+    const asc = [...Array(x.n).keys()];
+    const cv = isCarrierT(x.ship);
+    const st = x.st.slice().sort((p, q) => (SHELL_GUN_RANK[p.type2] ?? 2) - (SHELL_GUN_RANK[q.type2] ?? 2) || p.ord - q.ord);
+    const at = fitShellSlots(st, x.n, (k) => (!cv ? asc : k.plane ? big : small)) || [];
+    st.forEach((k, j) => {
+      const e = k.copies.find((c) => !usedF.has(c._poolId));
+      if (!e || at[j] == null) return;
+      usedF.add(e._poolId);
+      ids[at[j]] = e._poolId;
+    });
+    out.push(ids);
+  }
+  for (const ids of out) for (const p of ids) if (p != null) usedPool.add(p);
+  return out;
+}
+
+// fleet step: the best swap / move of one item between two ships while Σ value strictly rises, then the changed ships climb again
+function crossShell(E, availFor, bump) {
+  const changed = new Set();
+  for (let round = 0; round < 12; round++) {
+    let best = null;
+    let bestD = 1e-9;
+    for (let i = 0; i < E.length; i++) {
+      for (let j = i + 1; j < E.length; j++) {
+        const A = E[i];
+        const B = E[j];
+        if (!A.n || !B.n) continue;
+        const asA = A.st.map((k, q) => q).concat(A.st.length < A.n ? [-1] : []);
+        const asB = B.st.map((k, q) => q).concat(B.st.length < B.n ? [-1] : []);
+        for (const qa of asA) {
+          for (const qb of asB) {
+            const ka = qa >= 0 ? A.st[qa] : null;
+            const kb = qb >= 0 ? B.st[qb] : null;
+            if (!ka && !kb) continue;
+            if (ka && kb && ka.id === kb.id) continue;
+            const kaB = ka ? B.ks.byId.get(ka.id) : null;
+            const kbA = kb ? A.ks.byId.get(kb.id) : null;
+            if ((ka && !kaB) || (kb && !kbA)) continue;
+            const nA = A.st.filter((_, q) => q !== qa).concat(kbA ? [kbA] : []);
+            const nB = B.st.filter((_, q) => q !== qb).concat(kaB ? [kaB] : []);
+            const vA = A.val(nA);
+            const vB = B.val(nB);
+            const d = vA + vB - A.v - B.v;
+            if (d > bestD && fitShellSlots(nA, A.n, () => [...Array(A.n).keys()]) && fitShellSlots(nB, B.n, () => [...Array(B.n).keys()])) {
+              best = { A, B, nA, nB, vA, vB };
+              bestD = d;
+            }
+          }
+        }
+      }
+    }
+    if (!best) break;
+    best.A.st = best.nA; best.A.v = best.vA;
+    best.B.st = best.nB; best.B.v = best.vB;
+    changed.add(best.A);
+    changed.add(best.B);
+  }
+  // a ship that gave an item away may take a pool item now
+  for (const x of E) {
+    if (!changed.has(x)) continue;
+    const avail = availFor(x);
+    const before = x.st;
+    const r = climbShell(x.st, shellCands(x.ks, avail, x.n), avail, x.n, x.val);
+    x.st = r.st;
+    x.v = r.v;
+    bump(before, -1);
+    bump(x.st, 1);
+  }
 }
 
 // one automatic support fleet of `type` / `tier` from the free ships; null when the port cannot field it.
@@ -507,7 +781,10 @@ function buildFleet(ctx, type, tier, freeShip, usedPool, kind = 'node', cond = '
   const ships = heavy.concat(dds);
   const slotsOf = (s) => s.slotCount || (s.slotPlanes || []).length || 0;
   let equipped;
-  if (t === 'shelling') {
+  if (t === 'shelling' && ctx.shellPool) {
+    const ids = equipShellFleet(ctx, ships, usedPool, kind, ships.map((s, i) => moraleOfPolicy(cond, s, i)), forms);
+    equipped = ships.map((s, i) => ({ ship: s, equipIds: ids[i] }));
+  } else if (t === 'shelling') {
     equipped = ships.map((s, i) => ({ ship: s, equipIds: equipShip(ctx, s, t, usedPool, { kind, morale: moraleOfPolicy(cond, s, i), forms }) }));
   } else {
     // aerial / ASW: the destroyers do not attack (their gear stays in the pool). ASW: ASW planes only, every plane ship's biggest
@@ -711,5 +988,5 @@ module.exports = {
   MODES, TYPE_PREFS, supportErrorOf: supportError, VARIANT_LABEL, compareVariants, summarizeVariants,
   normalizeSupportConstraint, validateSupportConstraint, resolveSupportRun, removeFixedGear, fixedShipPred, assertMustIncludeFree, assertRosterFree,
   createSupportContext, supportFor, toSimSupport, describe, serializePlan, planFromSerialized, supportTargets,
-  _internal: { buildFleet, equipShip, KINDS_BUILD, gunShotValue, GENERIC_TARGETS },
+  _internal: { buildFleet, equipShip, KINDS_BUILD, gunShotValue, GENERIC_TARGETS, equipShellFleet, PLANE_TYPES },
 };

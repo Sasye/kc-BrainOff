@@ -65,6 +65,7 @@ const SIO = require('./supportIo'); // Wave 104: support expedition fleets
 const SPP = require('./optimizer/supportPlanner'); // Wave 104 M2: constraints.support of /api/optimize
 const { effectiveMapWarnings } = require('./data/maps');
 const PB = require('./planBridge');
+const { getI18nNamesPayload } = require('./i18nNames');
 
 // Wave 28: Phase C request fields (strict; 400 on bad input). kind 'sim' -> { metricTargets, nightNodes, preset info };
 // kind 'optimize' -> constraint fields (objective may be filled by the preset).
@@ -917,9 +918,22 @@ function createAppServer() {
 
     if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
       const html = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8');
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
       res.end(html);
       return;
+    }
+
+    if (req.method === 'GET' && /^\/[A-Za-z0-9._-]+\.(?:css|js|svg)$/.test(pathname)) {
+      const filePath = path.join(PUBLIC_DIR, pathname.slice(1));
+      if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+        const ext = path.extname(filePath).toLowerCase();
+        const mime = ext === '.css' ? 'text/css; charset=utf-8'
+          : ext === '.js' ? 'application/javascript; charset=utf-8'
+          : 'image/svg+xml';
+        res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-cache' });
+        res.end(fs.readFileSync(filePath, 'utf8'));
+        return;
+      }
     }
 
     // Wave 62: a corrupt plan.json -> 409 { code: 'PLAN_CORRUPT' } with a Chinese message (was a raw JSON.parse 500); append /
@@ -978,11 +992,18 @@ function createAppServer() {
       return sendJson(res, 200, { ok: true, ...PB.clearPoiPlan() });
     }
 
+    if (req.method === 'GET' && pathname === '/api/i18n/names') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'max-age=3600' });
+      res.end(JSON.stringify(getI18nNamesPayload()));
+      return;
+    }
+
     if (req.method === 'GET' && pathname === '/api/port') {
       const port = loadPort();
       const warehouseSummary = summarizeWarehouse(port.warehouse);
       const ships = port.ships.map((s) => ({
         rosterId: s.rosterId,
+        masterId: s.masterId || 0,
         name: s.name,
         typeName: s.typeName,
         stype: s.stype,

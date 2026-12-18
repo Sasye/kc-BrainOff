@@ -321,6 +321,8 @@ function formatSpecialAttackLine(res, extra = {}) {
       parts.push(`${plan.label}（需${need}；本图没有 Boss 战，${plan.routeOk ? '道中阵形满足，会在道中发动' : '道中阵形不满足，不会发动'}）`);
     } else if (plan.bossOk) {
       parts.push(`${plan.label}（需${need}；Boss ${formName(plan.bossFormation)}已满足，单回合发动率约 ${plan.rate}%${plan.routeOk ? '；道中阵形也满足，可能在道中提前用掉' : ''}）`);
+    } else if (plan.enRouteOnly) { // §92-1: a planned en-route touch (the hotspot plan), not a warning
+      parts.push(`「${plan.label}」计划在道中 ${plan.activeNodes.join('/')} 点（${need}）发动，单回合发动率约 ${plan.rate}%；Boss ${formName(plan.bossFormation)}`);
     } else {
       parts.push(`排序满足 ${plan.label}，但 Boss 阵形为${formName(plan.bossFormation)}（需${need}）${plan.routeOk ? '，只会在道中发动' : '，不会发动'}`);
     }

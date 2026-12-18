@@ -574,6 +574,16 @@ function validateTaskAndRosterInputs(port, c = {}) {
   }
   if (!isUnset(c.lockOrder) && typeof c.lockOrder !== 'boolean') throw bad('lockOrder', c.lockOrder, '应为 true / false');
   if (!isUnset(c.stage3CrossSwap) && typeof c.stage3CrossSwap !== 'boolean') throw bad('stage3CrossSwap', c.stage3CrossSwap, '应为 true / false');
+  // §92 switches (absent = on / 'auto'; pre84 turns them off, globalOptimizer PRE84)
+  for (const f of ['touchPlanV2', 'stage1TouchUnits', 'touchGear', 'stage3TouchGear', 'polishTouch', 'fleetAir', 'polishFleetAir', 'polishAntiInstall',
+    'torpSqdLookoutFit', 'stage3ExRefillPlus', 'stage3ExTransfer', 'stage3OrderSameType', 'polishCrossSwap', 'polishOrderAll',
+    'stage3TrainingCruiser', 'ddExRadarKit', 'supportShellPool', 'supportShellCross', // (+ §93 support loadouts)
+    'stage3NightAuxMulti', 'stage3LookoutSlots', // (§94)
+    'touchGearTake', 'touchRefitTake', 'xferTouch', 'touchKongouByShip', // (§95)
+    'polishPlateauJoint', 'polishCoupledXfer', 'polishCrossover', 'unionSecondBudget', 'unionLineageDuel', 'polishPassExtend', 'plateauThirdLook', 'tieKeepStrict']) { // (Wave 111b / 111c)
+    if (!isUnset(c[f]) && typeof c[f] !== 'boolean') throw bad(f, c[f], '应为 true / false');
+  }
+  if (!isUnset(c.antiInstallPicker) && !['auto', 'engine', 'legacy'].includes(c.antiInstallPicker)) throw bad('antiInstallPicker', c.antiInstallPicker, '应为 auto / engine / legacy');
   const fixed = resolveFixedRoster(port, c);
   const legacyFixed = Array.isArray(c.fixedShips) && c.fixedShips.length > 0;
   // (the library-internal fixedShips objects have no lock-order support: rejected rather than silently ignored)

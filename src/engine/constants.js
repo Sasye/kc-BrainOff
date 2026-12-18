@@ -124,6 +124,12 @@ const ANTI_INSTALL_DB_IDS = new Set([64, 148, 233, 277, 305, 306, 319, 320, 391,
 // Fighter-Bombers (爆戦, type2=7 Dive Bombers that qualify for +0.25*★ AA in Fighter Power; regular DBs with AA>0 do NOT!)
 // Note: per en Improvement, Fighter-Bombers (incl. 447/487, whose 0.2*★ is ASW-only) do NOT gain aerial/day-shelling +0.2*★ dive-bomb improvement.
 const FIGHTER_BOMBER_IDS = new Set([60, 154, 219, 233, 277, 316, 447, 474, 475, 476, 487, 557, 558]);
+// Fighter-bombers whose ★ adds NO fighter power (§92 KCNav check, 2026-12-17: the battles where the term decides the air state
+// favour "no bonus" 13 to 2 for F4U-4 474 / F4U-7 476, 12 to 0 for the night fighter-bombers 557 / 558; the Zero fighter-bombers'
+// 0.25·★ is confirmed 17 to 1). AU-1 475: no deciding battle either (KCNav would give < 1 per 400 requests) -- the same F4U family
+// and the same api_type[4] class (50) as F4U-4 / F4U-7 -> no ★ term (推断). F4U-1D 233 (class 46), FM-2 277 (21), Re.2001 CB改 316 (14):
+// no deciding battle, no confirmed sibling -> 0.25·★ as before (undecided).
+const FB_NO_STAR_AP_IDS = new Set([474, 475, 476, 557, 558]);
 const AIR_IMPROV_FB_IDS = new Set(); // Kept empty (exported for backward compatibility): 447/487 have '-' in Dive Bomb column on en Improvement
 // Secondary Guns with linear improvement FP scaling (en Improvement / wikiwiki「改修工廠」):
 // 0.3*★: 15.5cm Triple Secondary (12, 234, 463), 15.2cm Triple (247), 5inch Twin Concentrated Secondary (467)
@@ -263,6 +269,20 @@ const CF_BATTLE = {
 // Improvement: [1 + avg landing-craft star/50 + avg Ka-Tsu star/50]^N, N = 1 + (any group A item) + (any group B item) "?"
 // (en "+1 to N for each unique group A and B"); Ka-Mi: 1 + avg star/30.
 // Airstrike vs depots (en "Airstrike And Land-Base Bonus" Mod_Inst, Divinity_123 2024): x1.5 or x2.4 at 50% / 50%.
+// Army land units (type2 52: 496 陸軍歩兵部隊 / 497 九七式中戦車(チハ) / 498 新砲塔(チハ改) / 499 歩兵+チハ改; only 第百一号輸送艦(改)
+// carries them): ONE pre-cap multiplier M per army set against installations, day and night (§92 KCNav follow-up, 2026-12-17:
+// 620 hits at 6-4 N / 7-5 Q). The en wiki rows (group letters b / c1 / c1* / d, A2/B2 x1.2+60 ..., "forces >= 2" x2+100) all
+// underpredict (best variant 416 / 620 hits impossible); M fits with 71 / 567 (0~3 per non-depot group, night obs/pred 1.00~1.04).
+// Soft / depot: M = base x the per-copy factors (within 4 % of every observed set: 496+497 88, 498+499 232, 496+497+497 129,
+// 497+497+498 111, 496+498 145, 497+498 76, 497+498+499 354). Pillbox / island: the observed sets (the hard / soft ratio is not
+// constant), otherwise the soft M "?" (no data; the hits sit deep in the cap -- a 20 % error in M moves damage ~2~3 %). Harbour
+// Summer / northern: no data -> the soft M "?". Depot post-cap (DEPOT_POSTCAP: Ca / Cb / Cc1* / forces) stays as it is (confirmed).
+const ARMY_UNIT_PRECAP = Object.freeze({
+  base: 21,
+  perCopy: Object.freeze({ 496: 2.8, 497: 1.47, 498: 2.4, 499: 4.5 }),
+  hard: Object.freeze({ '496,497': { pillbox: 66, island: 65 }, '498,499': { pillbox: 304 }, '496,497,497': { pillbox: 124 }, '497,497,498': { pillbox: 99 } }),
+});
+
 const DEPOT_POSTCAP = {
   wg: [1.25, 1.3], rocket: [1.2, 1.4], mortar: [1.15, 1.2],
   ca: 1.7,                                                   // any landing craft / Ka-Tsu / landing force
@@ -273,7 +293,7 @@ const DEPOT_POSTCAP = {
   cc3Ids: new Set([576]), cc3: [1.3, 1.6],                   // "?" on en
   cdIds: new Set([355, 495, 514, 498, 499]), cd: 1.2,
   ceIds: new Set([408, 409]), ce: 1.5,
-  ceStarExtraIds: new Set([525, 526]), ceStar: 1.1,          // Ce*: count(Ce + Ka-Tsu / Ka-Tsu Kai) >= 2
+  ceStarExtraIds: new Set([525, 526]), ceStar: 1.1,          // Ce*: count(Ce) >= 2 or count(Ka-Tsu / Ka-Tsu Kai) >= 2 (§92 KCNav check; en's footnote read as their sum before)
   cfId: 167, cf: 1.7, cfStarKaiId: 526, cfStar: 1.5,          // Cf*: count(Ka-Mi) + 2 x count(Ka-Tsu Kai) >= 2 (en footnote)
   forces: [1.85, 1.45, 1.2], landingForceType2: 52,
   groupAIds: new Set([166, 449, 482, 514, 496, 499]), groupBIds: new Set([436, 576]),
@@ -326,7 +346,10 @@ const ENGAGEMENTS = [
 // Proficiency tables (rank 0..7)
 // Critical damage bonus per slot (wikiwiki「艦載機熟練度」: slot0 = floor(sqrt(exp)+C)/100, other = floor(sqrt(exp)+C)/200).
 // Rank 0 (exp 0..9) uses midpoint exp≈4.5 -> floor(sqrt(4.5))=2 (+0.02 slot0 / +0.01 other), matching live crits 1795294918737 & 1795634568341.
-const PROF_INTERNAL_MID = [0, 17, 32, 47, 62, 77, 92, 110];
+// Rank 7 (>>, internal 100..120): 120 since §92 KCNav check (2026-12-17): 12,139 clean fleet air battles, the battles where the
+// term decides the air state favour 120 over 110 by 20 to 5 (held-out 19 to 4); the accuracy term floor(sqrt(0.1 * exp)) is 3
+// either way. Ranks 1..6 keep their range midpoints.
+const PROF_INTERNAL_MID = [0, 17, 32, 47, 62, 77, 92, 120];
 const PROF_FIGHTER_BONUS = [0, 0, 2, 5, 9, 14, 14, 22];
 const PROF_SPB_BONUS = [0, 0, 1, 1, 1, 3, 3, 6];
 const PROF_CRIT_BONUS_OTHER = [0.01, 0.025, 0.035, 0.045, 0.055, 0.065, 0.080, 0.100];
@@ -431,6 +454,7 @@ module.exports = {
   LATE_SUB_TORP_IDS,
   ANTI_INSTALL_DB_IDS,
   FIGHTER_BOMBER_IDS,
+  FB_NO_STAR_AP_IDS,
   AIR_IMPROV_FB_IDS,
   SEC_GUN_LINEAR_03_IDS,
   SEC_GUN_LINEAR_02_IDS,
@@ -469,6 +493,7 @@ module.exports = {
   ENEMY_CF_FORMATIONS,
   CF_BATTLE,
   DEPOT_POSTCAP,
+  ARMY_UNIT_PRECAP,
   ENGAGEMENTS,
   PROF_INTERNAL_MID,
   PROF_FIGHTER_BONUS,

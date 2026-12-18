@@ -5,7 +5,7 @@ const path = require('path');
 
 const {
   CAPS, STYPE, ETYPE, PURE_DC_IDS, ASW_SYNERGY_DC_IDS, ASW_SYNERGY_DCP_IDS, NO_SHELL_ASW_IMPROV_DC_IDS, LATE_SUB_TORP_IDS,
-  ANTI_INSTALL_DB_IDS, FIGHTER_BOMBER_IDS, AIR_IMPROV_FB_IDS, SEC_GUN_LINEAR_03_IDS, SEC_GUN_LINEAR_02_IDS, SEC_GUN_SQRT_EXEMPT_IDS, NORTHERN_CAMO_ID,
+  ANTI_INSTALL_DB_IDS, FIGHTER_BOMBER_IDS, FB_NO_STAR_AP_IDS, AIR_IMPROV_FB_IDS, SEC_GUN_LINEAR_03_IDS, SEC_GUN_LINEAR_02_IDS, SEC_GUN_SQRT_EXEMPT_IDS, NORTHERN_CAMO_ID,
   WG42_ID, TYPE4_ROCKET_ID, TYPE4_ROCKET_CONC_ID,
   MORTAR_ID, MORTAR_CONC_ID, TOKU_DAIHATSU_IDS, DAIHATSU_TANK_IDS,
   DAIHATSU_C1_EXTRA_IDS, DAIHATSU_C2_IDS, DAIHATSU_C3_IDS, DAIHATSU_D_IDS,
@@ -14,7 +14,7 @@ const {
   DAIHATSU_CHIHA_KAI_ID, DAIHATSU_PANZER3J_ID, DAIHATSU_R35_ID,
   KAMI_TANK_ID, KATSU_TANK_ID, KATSU_TANK_KAI_ID, AMP_TANK_IDS,
   AB_SYNERGY_G1_IDS, AB_SYNERGY_G2_IDS,
-  FORMATIONS, VANGUARD_DEF_HIT_MULT, ENGAGEMENTS, ENEMY_CF_FORMATIONS, CF_BATTLE, DEPOT_POSTCAP,
+  FORMATIONS, VANGUARD_DEF_HIT_MULT, ENGAGEMENTS, ENEMY_CF_FORMATIONS, CF_BATTLE, DEPOT_POSTCAP, ARMY_UNIT_PRECAP,
   PROF_INTERNAL_MID, PROF_FIGHTER_BONUS, PROF_SPB_BONUS,
   PROF_CRIT_BONUS_OTHER, PROF_CRIT_BONUS_SLOT1,
   PROF_AIRSTRIKE_ACC, PROF_AIRSTRIKE_CRIT_RATE, PROF_CRIT_RANK_CONST, PROF_ACC_MOD,
@@ -742,7 +742,8 @@ function calcSlotAirPower(eq, count, isEnemy = false) {
   } else if (FIGHTER_BOMBER_IDS.has(eq.id) || (isJetBomber(eq) && (eq.aa || 0) > 0)) {
     // Only Fighter-Bombers (爆戦) & Jet Fighter-Bombers gain +0.25*★ AA for Fighter Power (NOT regular DBs with AA>0!);
     // 零式艦戦64型(熟練爆戦) 487: 0.3·★ (en Improvement, wikiwiki「改修工廠」; Wave 51)
-    imp = (ZERO64_FP_03_IDS.has(eq.id) ? 0.3 : 0.25) * (eq.lv || 0);
+    // FB_NO_STAR_AP_IDS (F4U-4 / F4U-7 / night fighter-bombers): no ★ term (§92 KCNav check)
+    imp = FB_NO_STAR_AP_IDS.has(eq.id) ? 0 : (ZERO64_FP_03_IDS.has(eq.id) ? 0.3 : 0.25) * (eq.lv || 0);
   }
   const internalExp = isEnemy ? 0 : PROF_INTERNAL_MID[alv];
   return Math.floor(Math.sqrt(count) * ((eq.aa || 0) + imp) + Math.sqrt(internalExp / 10) + rankBonus);
@@ -1327,7 +1328,8 @@ function applyDamage(target, finalAttackPower, ammoPct, isScratchAllowed = true,
   const baseArm = Number.isFinite(target.armor) ? target.armor : 10;
   const armor = Math.max(1, baseArm + northernArmorBonus - (Number.isFinite(armorReduction) ? armorReduction : 0));
   const defense = armor * 0.7 + randInt(0, Math.max(0, Math.floor(armor) - 1)) * 0.6;
-  const ammoMod = safeAmmoPct >= 50 ? 1.0 : Math.max(0, safeAmmoPct / 50);
+  // (§92 KCNav check 2026-12-17: an integer percentage, floor(100 * ammo / max) / 50 -- impossible hits below 50 % ammo 84 -> 44)
+  const ammoMod = safeAmmoPct >= 50 ? 1.0 : Math.max(0, Math.floor(safeAmmoPct + 1e-9) / 50);
   let damage = Math.floor((safePower - defense) * ammoMod);
   if (!Number.isFinite(damage) || damage <= 0) {
     if (!isScratchAllowed) {
@@ -2433,6 +2435,18 @@ HARD_INSTALL_A1.northern = HARD_INSTALL_A1.island;
 // Subtypes come from KC3 installtype (data/enemy_flags.json): soft (港湾棲姫, 北方棲姫, 飛行場姫 ...), depot (集積地棲姫, soft pre-cap;
 // post-cap bonuses not implemented), pillbox (砲台小鬼/トーチカ), island (離島棲姫/中枢棲姫), northern (北端上陸姫), harbourSummer (港湾夏姫).
 // A2/B2 (landing-craft composite), A3/B3 (armored boat synergy) and B1 (flat rockets/mortars) are target-independent on en.
+// Army land units against installations: ARMY_UNIT_PRECAP (constants.js) -- the observed hard-target set if listed, otherwise
+// base x the per-copy factors; 1 when the attacker carries none.
+function armyUnitPreCapMult(atk, installType) {
+  const ids = [];
+  for (const e of atk.equips || []) if (e && ARMY_UNIT_PRECAP.perCopy[e.id] != null) ids.push(e.id);
+  if (!ids.length) return 1;
+  ids.sort((a, b) => a - b);
+  const hard = ARMY_UNIT_PRECAP.hard[ids.join(',')];
+  if (hard && hard[installType] != null) return hard[installType];
+  return ids.reduce((m, id) => m * ARMY_UNIT_PRECAP.perCopy[id], ARMY_UNIT_PRECAP.base);
+}
+
 function applyAntiInstallPreCap(basePower, atk, target, isNight = false) {
   if (!target || !target.isInstallation) return basePower;
   const installType = target.installType || 'soft';
@@ -2459,12 +2473,19 @@ function applyAntiInstallPreCap(basePower, atk, target, isNight = false) {
   let hasA201 = false, hasA202 = false, hasA203 = false, hasA204 = false;
   let hasA205 = false, hasA206 = false, hasA207 = false, hasA214 = false, hasA215 = false;
 
+  const dbPlanes = atk.planes || atk.slotPlanes || null; // (§92: the DB column counts bomber slots that still have planes)
+  let eqIdx = -1;
   for (const e of atk.equips) {
+    eqIdx++;
     if (!e) continue;
     const id = e.id;
     const lv = e.lv || 0;
     if (e.type2 === ETYPE.AP_SHELL) apCnt++;
-    if (e.type2 === ETYPE.DIVE_BOMBER) dbCnt++;
+    // (§92 KCNav check 2026-12-17: the hard-skin DB column counts only dive-bomber slots that still have planes. Carriers whose
+    //  only DBs cannot attack installations hit them (only once that slot is probably shot to 0 -- the targeting rule
+    //  canCarrierAttackInstallation is confirmed) and fit without the column: 84 / 87 hits consistent without, 57 / 87 with.
+    //  'Only anti-installation DBs' fits as well; the planes rule changes only the cases the data reaches.)
+    if (e.type2 === ETYPE.DIVE_BOMBER && (!dbPlanes || (dbPlanes[eqIdx] || 0) > 0)) dbCnt++;
     if (e.type2 === ETYPE.TYPE3_SHELL) t3Cnt++;
     else if (id === WG42_ID) wgCnt++;
     else if (id === TYPE4_ROCKET_ID) r4NormCnt++;
@@ -2547,11 +2568,12 @@ function applyAntiInstallPreCap(basePower, atk, target, isNight = false) {
     if (c3Cnt >= 2) a1 *= 1.3;
     // Group d (M4A1 / Chi-Ha Kai / Panzer III J): x1.1
     if (dCnt >= 1) a1 *= 1.1;
-    // Group e (DAY ONLY: AB Boat 408 / Armed Daihatsu 409 single x1.1; multiple >=2 with Ka-Tsu x1.1)
+    // Group e (DAY ONLY: AB Boat 408 / Armed Daihatsu 409 single x1.1; multiple x1.1 when count(408 / 409) >= 2 or count(Ka-Tsu
+    // 525 / 526) >= 2 -- one boat + one Ka-Tsu does not take it: §92 KCNav check 2026-12-17, 7-5 Q / 6-4 N pillbox / soft hits)
     if (!isNight) {
       const eCnt = abCnt + armCnt;
       if (eCnt >= 1) a1 *= 1.1;
-      if (eCnt + katsuCnt >= 2 && (eCnt >= 1 || katsuCnt >= 2)) a1 *= 1.1;
+      if (eCnt >= 2 || katsuCnt >= 2) a1 *= 1.1;
     }
     // Group f (Ka-Mi 167 single x1.5; multiple >=2 Ka-Mi OR any Ka-Tsu Kai 526 x1.2)
     if (kamiCnt >= 1) {
@@ -2589,7 +2611,7 @@ function applyAntiInstallPreCap(basePower, atk, target, isNight = false) {
     if (!isNight) {
       const eCnt = abCnt + armCnt;
       if (eCnt >= 1) a1 *= T.e[0];
-      if (eCnt + katsuCnt >= 2 && (eCnt >= 1 || katsuCnt >= 2)) a1 *= T.e[1];
+      if (eCnt >= 2 || katsuCnt >= 2) a1 *= T.e[1]; // (§92 KCNav check, as above)
     }
     if (kamiCnt >= 1) {
       a1 *= T.f[0];
@@ -2597,9 +2619,11 @@ function applyAntiInstallPreCap(basePower, atk, target, isNight = false) {
     }
     if (kamiCnt >= 2 || katsuKaiCnt >= 1) a1 *= T.f[1];
   }
+  a1 *= armyUnitPreCapMult(atk, installType); // (army land units: one fitted multiplier, constants.js ARMY_UNIT_PRECAP; 1 without them)
   {
     // 2. Formal sequential composite A2/B2: f15 ∘ ... ∘ f01(p * A1), where each f_k(x) = x * A2_k + B2_k
-    // (en.kancollewiki.net/Combat/Anti-Installation formal formula; covers Landing Craft & Amp Tanks; Army Infantry 496-499 not yet modeled).
+    // (en.kancollewiki.net/Combat/Anti-Installation formal formula; covers Landing Craft & Amp Tanks; the army land units 496-499 are
+    // one fitted multiplier instead -- armyUnitPreCapMult, §92 KCNav follow-up).
     p = p * a1;
     if (hasA201) p = p * 1.8 + 25;
     if (hasA202) p = p * 1.4 + 35;
@@ -2685,7 +2709,7 @@ function calcDepotPostCapMult(atk) {
   m *= pair(cc2, T.cc2) * pair(cc3, T.cc3);
   if (cd >= 1) m *= T.cd;
   if (ce >= 1) m *= T.ce;
-  if (ces >= 2) m *= T.ceStar;
+  if (ce >= 2 || katsuN >= 2) m *= T.ceStar; // (§92 KCNav check: count(Ce) >= 2 or count(Ka-Tsu) >= 2, not their sum -- depot hits 36 -> 1 impossible)
   if (kami >= 1) m *= T.cf;
   if (kami + 2 * katsuKai >= 2) m *= T.cfStar;
   for (let k = 0; k < Math.min(forces, T.forces.length); k++) m *= T.forces[k];
@@ -2738,6 +2762,45 @@ const CVCI_DEFS = {
 };
 
 // Day shelling firepower improvement of a surface (non-carrier-style) attacker.
+// Passive AP shell bonus against heavy targets (power / accuracy), shared by day shelling and the anti-installation picker
+// (optimizer/antiInstall.js aiValue, §92 KCNav follow-up). Branch order: main + sec + radar, main + sec, main + radar, main.
+const AP_HEAVY_TARGET_STYPES = new Set([STYPE.CA, STYPE.CAV, STYPE.BB, STYPE.FBB, STYPE.BBV, STYPE.XBB, STYPE.CV, STYPE.CVB]);
+function apShellMods(isHeavyTarget, mainCount, secCount, apCount, radarCount) {
+  if (!(isHeavyTarget && mainCount >= 1 && apCount >= 1)) return { pow: 1.0, acc: 1.0 };
+  if (secCount >= 1 && radarCount >= 1) return { pow: 1.15, acc: 1.30 };
+  if (secCount >= 1) return { pow: 1.15, acc: 1.20 };
+  if (radarCount >= 1) return { pow: 1.10, acc: 1.25 };
+  return { pow: 1.08, acc: 1.10 };
+}
+
+// Night improvement firepower (the night attack's base power, combat.js runNightBattle calcRawNightBase): secondary guns their own
+// table, submarine torpedoes 0.2·★ against surface targets only, √★ for main guns / torpedoes / AP / type 3 shells / searchlights /
+// lookouts / AAFD / rockets / midget subs / landing craft / amphibious tanks / command facilities / SCAMP / smoke. Shared with
+// the anti-installation picker (§92 KCNav follow-up: its night term used the day improvement).
+function calcNightImprovFp(atk, vsInstall) {
+  let improv = 0;
+  for (const e of atk.equips) {
+    const lv = e.lv || 0;
+    if (lv <= 0) continue;
+    if (e.type2 === ETYPE.SECONDARY_GUN) {
+      improv += calcSecondaryImprovFp(e);
+    } else if (e.type2 === ETYPE.SS_TORP) {
+      // Submarine torpedo 0.2*★ applies vs surface targets only (not installations)
+      if (!vsInstall) improv += 0.2 * lv;
+    } else if (
+      isMainGun(e) || e.type2 === ETYPE.TORPEDO
+      || e.type2 === ETYPE.AP_SHELL || e.type2 === ETYPE.TYPE3_SHELL
+      || isSearchlight(e) || e.type2 === ETYPE.LOOKOUT
+      || e.type2 === ETYPE.AAFD || e.type2 === ETYPE.ANTI_GROUND_ROCKET
+      || e.type2 === ETYPE.MIDGET_SUB || e.type2 === ETYPE.LANDING_CRAFT || e.type2 === ETYPE.AMP_TANK
+      || e.type2 === ETYPE.COMMAND_FACILITY || e.type2 === ETYPE.SCAMP || e.type2 === ETYPE.SMOKE_GENERATOR
+    ) {
+      improv += Math.sqrt(lv);
+    }
+  }
+  return improv;
+}
+
 function calcShellingImprovFp(atk) {
   let improv = 0;
   for (const e of atk.equips) {
@@ -2892,19 +2955,14 @@ function doDayShellAttack(atk, defenders, atkFleet, atkForm, defForm, engMod, ai
 
   // Passive AP shell damage & accuracy bonus against heavy targets (zh.kcwiki「命中与回避」/ en Damage Calculation)
   // Keep apPowMult separate so post-cap floor applies BEFORE postMult * apPowMult (then floor once for heavy targets).
-  const isHeavyTarget = [STYPE.CA, STYPE.CAV, STYPE.BB, STYPE.FBB, STYPE.BBV, STYPE.XBB, STYPE.CV, STYPE.CVB].includes(target.stype);
+  const isHeavyTarget = AP_HEAVY_TARGET_STYPES.has(target.stype);
   const mainCount = atk.equips.filter(isMainGun).length;
   const secCount = atk.equips.filter((e) => e.type2 === ETYPE.SECONDARY_GUN).length;
   const apCount = atk.equips.filter((e) => e.type2 === ETYPE.AP_SHELL).length;
   const radarCount = atk.equips.filter(isRadar).length;
-  let apPowMult = 1.0;
-  let apAccMult = 1.0;
-  if (isHeavyTarget && mainCount >= 1 && apCount >= 1) {
-    if (secCount >= 1 && radarCount >= 1) { apPowMult = 1.15; apAccMult = 1.30; }
-    else if (secCount >= 1) { apPowMult = 1.15; apAccMult = 1.20; }
-    else if (radarCount >= 1) { apPowMult = 1.10; apAccMult = 1.25; }
-    else { apPowMult = 1.08; apAccMult = 1.10; }
-  }
+  const apMods = apShellMods(isHeavyTarget, mainCount, secCount, apCount, radarCount);
+  const apPowMult = apMods.pow;
+  const apAccMult = apMods.acc;
 
   // Artillery Spotting / CVCI / Jet CVCI (order: 主主徹 → 主副徹 → 主副電 → 主副 → 连击; multiplicative accuracy!)
   const sideAirState = atk.isEnemy ? (6 - airState) : airState;
@@ -3597,26 +3655,7 @@ function runNightBattle(allyFleet, enemyFleet, allyForm, enemyForm, airState, is
         });
         return sb;
       }
-      let improv = 0;
-      for (const e of atk.equips) {
-        const lv = e.lv || 0;
-        if (lv <= 0) continue;
-        if (e.type2 === ETYPE.SECONDARY_GUN) {
-          improv += calcSecondaryImprovFp(e);
-        } else if (e.type2 === ETYPE.SS_TORP) {
-          // Submarine torpedo 0.2*★ applies vs surface targets only (not installations)
-          if (!vsInstall) improv += 0.2 * lv;
-        } else if (
-          isMainGun(e) || e.type2 === ETYPE.TORPEDO
-          || e.type2 === ETYPE.AP_SHELL || e.type2 === ETYPE.TYPE3_SHELL
-          || isSearchlight(e) || e.type2 === ETYPE.LOOKOUT
-          || e.type2 === ETYPE.AAFD || e.type2 === ETYPE.ANTI_GROUND_ROCKET
-          || e.type2 === ETYPE.MIDGET_SUB || e.type2 === ETYPE.LANDING_CRAFT || e.type2 === ETYPE.AMP_TANK
-          || e.type2 === ETYPE.COMMAND_FACILITY || e.type2 === ETYPE.SCAMP || e.type2 === ETYPE.SMOKE_GENERATOR
-        ) {
-          improv += Math.sqrt(lv);
-        }
-      }
+      const improv = calcNightImprovFp(atk, vsInstall);
       if (vsInstall) {
         const pre = applyAntiInstallPreCap(atk.baseFp + atk.eqFp + improv + nrPower, atk, tgt, true);
         return isTorpImmune(tgt) ? pre : pre + atk.baseTorp + atk.eqTorp;
@@ -4526,6 +4565,7 @@ module.exports = {
   ZERO_INIT_FP_TORP_IDS,
   CVCI_DEFS,
   calcShellingImprovFp,
+  calcNightImprovFp, apShellMods, AP_HEAVY_TARGET_STYPES, // (§92 KCNav follow-up: the anti-installation picker)
   isAswAircraft,
   isAswDamageAircraft,
   calcAswAircraftImprov,

@@ -36130,10 +36130,10 @@
   "installType": "soft",
   "range": 3,
   "slotPlanes": [
+   16,
+   16,
    12,
-   12,
-   12,
-   12
+   4
   ],
   "equips": [
    {

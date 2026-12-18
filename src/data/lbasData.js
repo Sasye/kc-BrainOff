@@ -13,7 +13,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { PROF_INTERNAL_MID, PROF_FIGHTER_BONUS, PROF_SPB_BONUS, FIGHTER_BOMBER_IDS } = require('../engine/constants');
+const { PROF_INTERNAL_MID, PROF_FIGHTER_BONUS, PROF_SPB_BONUS, FIGHTER_BOMBER_IDS, FB_NO_STAR_AP_IDS } = require('../engine/constants');
 
 const DATA_DIR = path.join(__dirname, '../../data');
 
@@ -251,6 +251,7 @@ function lbasAaStarBonus(plane) {
   // 零式艦戦64型 486 (fighter) / 487 (熟練爆戦): 0.3·★ (en Improvement fighter-power table, wikiwiki「改修工廠」; Wave 51)
   if (Number(plane.id) === 486 || Number(plane.id) === 487) return 0.3 * lv;
   if (t === 6 || t === 45 || t === 48 || t === 56) return 0.2 * lv;
+  if (FB_NO_STAR_AP_IDS.has(Number(plane.id))) return 0; // (§92 KCNav check: F4U-4 / F4U-7 / night fighter-bombers, as the fleet rule)
   if (FIGHTER_BOMBER_IDS.has(plane.id) || (t === 57 && (plane.aa || 0) > 0)) return 0.25 * lv;
   if (t === 47 || t === 53) return 0.5 * Math.sqrt(lv);
   return 0;
