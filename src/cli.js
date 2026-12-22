@@ -663,11 +663,11 @@ function printUsage() {
   console.log('    也可写带时区的 ISO (如 2026-11-20T21:00+09:00) 或毫秒时间戳 (≥1e11；8 位日期数字 / 秒时间戳会被拒绝)；');
   console.log('  --comp-source seed 强制使用内置种子表；环境变量 KC_COMP_ASOF / KC_COMP_SOURCE / KC_COMP_MODEL / KC_CACHE_DIR 可设默认值。');
   console.log('    仅全局模式 (--global 或 --obj costPerS) 生效，模板模式会忽略并提示:');
-  console.log('      [--budget 0.2..60 (搜索强度, 默认6.5; 全局寻优默认做到收敛并另做一遍独立搜索与精确终选, 本机通常 30 秒~6 分钟)] [--allow-vanguard] [--allow-damcon]');
+  console.log('      [--budget 0.2..60 (搜索强度, 默认6.5; 全局寻优默认按 CPU 核数同时做 1~3 遍独立搜索, 各自收敛并精确终选, 取最好的; 有独立显卡时约 20 秒~2 分钟, 只用 CPU 时约 30 秒~5 分钟)] [--allow-vanguard] [--allow-damcon]');
   console.log('      [--max-wall 秒 (墙钟上限；不给时做到收敛，只设安全上限 600 秒 × max(1, budget/6.5)，较慢的电脑按实测速度放宽、最多 1800 秒 × 同一倍数；2~3600，0 = 不设上限；超过 115 秒或 0 仅命令行可用)]');
   console.log('    --healthy 仅用未入渠/未远征/非中大破舰，与 --include-exp / --include-dock 互斥');
   console.log('  --keep-ex-slot 保留港区补强增设现有装备（不参与联合分配；默认：已开的补强增设与主格一起分配，现有增设装备可被替换/挪用）');
-  console.log('  --workers 0..64 寻优并行线程数（默认 min(12, CPU核数-2)；0/1 = 单线程；结果与单线程逐位一致，只影响速度）');
+  console.log('  --workers 0..64 全局寻优的工作线程数（路线普查、自动配装；默认 min(12, CPU核数-2)；0/1 = 单线程；只影响速度）。模拟由内核计算：环境变量 KCSIM_BACKEND=cpu 强制用 CPU，KCSIM_THREADS=N 设 CPU 线程数，KC_MULTI_START=1~4 设同时搜索的遍数');
   console.log('  --s-guard 【仅全局模式, --obj bossA】S 胜率非劣约束：每一步被接受时，配对 S 胜差的单侧 95% 下界须 ≥ -2pp（默认关闭：bossA 只看 A 胜，S 只在 A 打平时比较）');
   console.log('    模板模式忽略并提示（与 HTTP sGuard 列入 ignoredOptions 一致）；全局模式下目标不是 bossA 时报错');
   console.log('  --stage3 greedy|race|both 全局寻优第 3 阶段微调方式（默认 both：贪心与赛跑+组合确认都跑，第 4 阶段择优；costPerS 缺省 greedy，可用 --stage3 race/both 显式启用）');
@@ -707,7 +707,7 @@ function printUsage() {
   console.log('    --require-equip "LIGHT>=2,ASONAR>=2,FISH>=6@spread"   必带装备（@spread = 至少 min(N,舰数) 艘各带 1 件）');
   console.log('    --preset sanma[:2026] [--fish-gear N[@spread]] [--allow-dc] [--sanma-a-rank wiki|zh]   秋刀鱼预设（sim / opt）：');
   console.log('      目标 = 本图渔点 S 胜次数（A 胜可掉的点按 A），默认禁用爆雷（不违规，但加速渔场衰竭），--fish-gear N = --require-equip FISH>=N');
-  console.log('    --night-nodes H,I   这些道中节点也进夜战（sim / opt；渔点追 S 用）');
+  console.log('    --night-nodes H,I   这些道中节点也进夜战（sim / opt；渔点追 S 用；1-6 的 D / F / L、5-2 的 I 这类航空战点也可以，空袭点没有夜战）');
   console.log('  node src/cli.js pvp [fleetNum=1] [trials=5000] (--enemy "名@Lv[装备,...],..." | --enemy-json 文件 | --enemy-log latest|文件名)');
   console.log('      [--form 1..6] [--enemy-form auto|1..6] [--night on|off|both] [--full-hp] [--cond 49|snapshot] [--seed N]');
   console.log('    单场演习：不会真正沉没、对手满血/熟练度0/士气49、不发动损管、敌阵型按演习规则自动决定');

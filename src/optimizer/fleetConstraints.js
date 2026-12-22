@@ -594,6 +594,10 @@ function validateTaskAndRosterInputs(port, c = {}) {
   for (const f of ['paretoElite', 'paretoCvAir', 'paretoSurface']) {
     if (!isUnset(c[f]) && typeof c[f] !== 'boolean') throw bad(f, c[f], '应为 true / false');
   }
+  // (Wave 125, speed only -- the result is the same: auto-equip on the worker pool, Stage 3 replays from the last complete pass)
+  for (const f of ['parallelEquip', 'resumePasses']) {
+    if (!isUnset(c[f]) && typeof c[f] !== 'boolean') throw bad(f, c[f], '应为 true / false');
+  }
   // (Block 9 B: independent complete searches run at once, the best #1 is returned; default by the CPU count, globalOptimizer multiStartCount)
   if (!isUnset(c.multiStart) && !(Number.isInteger(c.multiStart) && c.multiStart >= 1 && c.multiStart <= 4)) throw bad('multiStart', c.multiStart, '应为 1~4 的整数');
   // (Block 9 B: the union polish halving rounds' trials and its sortie budget scaled together; default 4, globalOptimizer POLISH_SCALE)

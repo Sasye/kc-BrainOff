@@ -1316,7 +1316,7 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
   }
   if (segIn) {
     if (segIn.n !== segFrom || segFrom > trials) throw new Error(`runMonteCarlo: segment state of ${segIn.n} trials does not start trial ${segFrom}`);
-    ({ bossReached, bossAirBattles, offRoutes, retreats, bossS, bossA, bossB, bossFlagKill, sunkSorties, totalSunkShips, totalFuel, totalAmmo, totalRepFuel, totalRepSteel, totalRepMin, totalJetSteel, totalBaux, totalResCost, totalCompositeCost, totalBuckets, totalDamcon, totalSunkRefundFuel, totalSunkRefundAmmo, totalGainFuel, totalGainAmmo, totalGainSteel, totalGainBaux, totalGainVal, sumCompCostSq, sumCompCostS, totalBucketsTaiha, totalBucketsChuuha, totalNaturalChuuha, totalNaturalChuuhaMin, totalUnbucketedMin, totalBucketsShouhai, totalNaturalShips, totalBucketedMin, totalNaturalBuckets, touchSorties, touchBossSorties, kongouUsesTotal, kongouBossUses, kongouBossSorties, subSuppliesTotal, subFleetSorties, urUsedTotal, urSorties, sumNW, sumNW2, sumNK, sumNK2, sumNKRoute, sumNKBoss, sumCNW, sumCNK, totalSupportFuel, totalSupportAmmo, totalSupportBaux, unsupportedBossTrials, unsupportedBossNode } = segIn.v);
+    restoreTotals(segIn.v);
     const cp = (x) => JSON.parse(JSON.stringify(x));
     Object.assign(retreatByNode, cp(segIn.o.retreatByNode));
     Object.assign(pathCounts, cp(segIn.o.pathCounts));
@@ -1347,9 +1347,82 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
       for (const k of Object.keys(trialMetrics)) trialMetrics[k].set(segIn.tm[k].subarray(0, segFrom), 0);
     }
   }
+  // Wave 125: the loop's totals and collections as one object each -- the segment state, and what kernelSim.aggregateMain adds to.
+  function readTotals() {
+    return {
+      bossReached, bossAirBattles, offRoutes, retreats, bossS, bossA, bossB, bossFlagKill, sunkSorties,
+      totalSunkShips, totalFuel, totalAmmo, totalRepFuel, totalRepSteel, totalRepMin, totalJetSteel, totalBaux,
+      totalResCost, totalCompositeCost, totalBuckets, totalDamcon, totalSunkRefundFuel, totalSunkRefundAmmo,
+      totalGainFuel, totalGainAmmo, totalGainSteel, totalGainBaux, totalGainVal, sumCompCostSq, sumCompCostS,
+      totalBucketsTaiha, totalBucketsChuuha, totalNaturalChuuha, totalNaturalChuuhaMin, totalUnbucketedMin,
+      totalBucketsShouhai, totalNaturalShips, totalBucketedMin, totalNaturalBuckets, touchSorties,
+      touchBossSorties, kongouUsesTotal, kongouBossUses, kongouBossSorties, subSuppliesTotal, subFleetSorties,
+      urUsedTotal, urSorties, sumNW, sumNW2, sumNK, sumNK2, sumNKRoute, sumNKBoss, sumCNW, sumCNK,
+      totalSupportFuel, totalSupportAmmo, totalSupportBaux, unsupportedBossTrials, unsupportedBossNode
+    };
+  }
+  function restoreTotals(values) {
+    ({
+      bossReached, bossAirBattles, offRoutes, retreats, bossS, bossA, bossB, bossFlagKill, sunkSorties,
+      totalSunkShips, totalFuel, totalAmmo, totalRepFuel, totalRepSteel, totalRepMin, totalJetSteel, totalBaux,
+      totalResCost, totalCompositeCost, totalBuckets, totalDamcon, totalSunkRefundFuel, totalSunkRefundAmmo,
+      totalGainFuel, totalGainAmmo, totalGainSteel, totalGainBaux, totalGainVal, sumCompCostSq, sumCompCostS,
+      totalBucketsTaiha, totalBucketsChuuha, totalNaturalChuuha, totalNaturalChuuhaMin, totalUnbucketedMin,
+      totalBucketsShouhai, totalNaturalShips, totalBucketedMin, totalNaturalBuckets, touchSorties,
+      touchBossSorties, kongouUsesTotal, kongouBossUses, kongouBossSorties, subSuppliesTotal, subFleetSorties,
+      urUsedTotal, urSorties, sumNW, sumNW2, sumNK, sumNK2, sumNKRoute, sumNKBoss, sumCNW, sumCNK,
+      totalSupportFuel, totalSupportAmmo, totalSupportBaux, unsupportedBossTrials, unsupportedBossNode
+    } = values);
+  }
+  function readObjects() {
+    return {
+      retreatByNode, pathCounts, bossAirStates, empiricalLevelByNode, effNByNode, priorShareByNode, tauByNode,
+      bandExclByNode, touchByKind, nodeAgg, formAgg, killRoute, killBoss, nwByNode, reachAgg, taihaByShip,
+      sunkByShip
+    };
+  }
+  function addEmpirical(r) {
+    if (r.empiricalCompNodes) {
+      for (const nl of r.empiricalCompNodes) empiricalNodesSet.add(nl);
+    }
+    if (r.fallbackCompNodes) {
+      for (const nl of r.fallbackCompNodes) fallbackNodesSet.add(nl);
+    }
+    if (r.gaugeLeftCompNodes) for (const nl of r.gaugeLeftCompNodes) gaugeLeftNodesSet.add(nl);
+    if (r.empiricalCompLevels) {
+      for (const [nl, lv] of Object.entries(r.empiricalCompLevels)) {
+        const prev = empiricalLevelByNode[nl];
+        if (!prev || EMPIRICAL_WINDOW_LEVELS.indexOf(lv) > EMPIRICAL_WINDOW_LEVELS.indexOf(prev)) empiricalLevelByNode[nl] = lv;
+      }
+    }
+    if (r.empiricalCompEffN) {
+      for (const [nl, v] of Object.entries(r.empiricalCompEffN)) if (!(nl in effNByNode)) effNByNode[nl] = v;
+    }
+    if (r.empiricalCompPriorShare) {
+      for (const [nl, v] of Object.entries(r.empiricalCompPriorShare)) if (!(nl in priorShareByNode)) priorShareByNode[nl] = v;
+    }
+    if (r.empiricalCompTau) {
+      for (const [nl, v] of Object.entries(r.empiricalCompTau)) if (!(nl in tauByNode)) tauByNode[nl] = v;
+    }
+    if (r.empiricalCompBandExcluded) {
+      for (const [nl, v] of Object.entries(r.empiricalCompBandExcluded)) if (!(nl in bandExclByNode)) bandExclByNode[nl] = v;
+    }
+  }
   const trialSrc = options._trialSource;
-  for (let t = segFrom; t < trials; t++) {
-    const r = trialSrc(t);
+  // The comp notes of a node (source, window level, effective samples, prior share...) are fixed within a run and merging them is
+  // idempotent: the reader leaves out the nodes it has given in this pass (Wave 124 / 125; a bitmap, a source may be read again).
+  const seenNodes = { lo: 0, hi: 0 };
+  // Wave 125: main records are summed by the kernel bridge itself (no sortie objects); the loop below is for reports, sorties simulated
+  // here and readers of the caller's own.
+  if (mainRecordRun && trialSrc.aggregateMain && !lbasAgg && !supportAgg) {
+    const v = readTotals();
+    trialSrc.aggregateMain(segFrom, trials, {
+      v, o: readObjects(), tm: trialMetrics, timeRule: !!timeRuleRun,
+      splitRepair: !!(bucketRuleRun || timeRuleRun), addEmpirical, mt: mtC, rankValue: RANK_VALUE, tp: tpAgg,
+    });
+    restoreTotals(v);
+  } else for (let t = segFrom; t < trials; t++) {
+    const r = trialSrc(t, seenNodes);
     if (lbasAgg && r.lbas) lbasAgg.add(r.lbas);
     if (supportAgg && r.support) {
       supportAgg.add(r.support);
@@ -1390,31 +1463,7 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
       totalGainBaux += r.resourceGain.bauxite;
       totalGainVal += r.resourceGainValue || 0;
     }
-    if (r.empiricalCompNodes) {
-      for (const nl of r.empiricalCompNodes) empiricalNodesSet.add(nl);
-    }
-    if (r.fallbackCompNodes) {
-      for (const nl of r.fallbackCompNodes) fallbackNodesSet.add(nl);
-    }
-    if (r.gaugeLeftCompNodes) for (const nl of r.gaugeLeftCompNodes) gaugeLeftNodesSet.add(nl);
-    if (r.empiricalCompLevels) {
-      for (const [nl, lv] of Object.entries(r.empiricalCompLevels)) {
-        const prev = empiricalLevelByNode[nl];
-        if (!prev || EMPIRICAL_WINDOW_LEVELS.indexOf(lv) > EMPIRICAL_WINDOW_LEVELS.indexOf(prev)) empiricalLevelByNode[nl] = lv;
-      }
-    }
-    if (r.empiricalCompEffN) {
-      for (const [nl, v] of Object.entries(r.empiricalCompEffN)) if (!(nl in effNByNode)) effNByNode[nl] = v;
-    }
-    if (r.empiricalCompPriorShare) {
-      for (const [nl, v] of Object.entries(r.empiricalCompPriorShare)) if (!(nl in priorShareByNode)) priorShareByNode[nl] = v;
-    }
-    if (r.empiricalCompTau) {
-      for (const [nl, v] of Object.entries(r.empiricalCompTau)) if (!(nl in tauByNode)) tauByNode[nl] = v;
-    }
-    if (r.empiricalCompBandExcluded) {
-      for (const [nl, v] of Object.entries(r.empiricalCompBandExcluded)) if (!(nl in bandExclByNode)) bandExclByNode[nl] = v;
-    }
+    addEmpirical(r);
     if (r.touchFired) {
       touchSorties++;
       if (r.touchFired.atBoss) touchBossSorties++;
@@ -1535,8 +1584,8 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
   const segKeepOn = !!(options.segKeep || options.segStateOnly) && hasSeed && !lbasPrepRun && !supportPrepRun;
   const segState = segKeepOn ? {
     n: trials, from: segFrom,
-    v: { bossReached, bossAirBattles, offRoutes, retreats, bossS, bossA, bossB, bossFlagKill, sunkSorties, totalSunkShips, totalFuel, totalAmmo, totalRepFuel, totalRepSteel, totalRepMin, totalJetSteel, totalBaux, totalResCost, totalCompositeCost, totalBuckets, totalDamcon, totalSunkRefundFuel, totalSunkRefundAmmo, totalGainFuel, totalGainAmmo, totalGainSteel, totalGainBaux, totalGainVal, sumCompCostSq, sumCompCostS, totalBucketsTaiha, totalBucketsChuuha, totalNaturalChuuha, totalNaturalChuuhaMin, totalUnbucketedMin, totalBucketsShouhai, totalNaturalShips, totalBucketedMin, totalNaturalBuckets, touchSorties, touchBossSorties, kongouUsesTotal, kongouBossUses, kongouBossSorties, subSuppliesTotal, subFleetSorties, urUsedTotal, urSorties, sumNW, sumNW2, sumNK, sumNK2, sumNKRoute, sumNKBoss, sumCNW, sumCNK, totalSupportFuel, totalSupportAmmo, totalSupportBaux, unsupportedBossTrials, unsupportedBossNode },
-    o: { retreatByNode, pathCounts, bossAirStates, empiricalLevelByNode, effNByNode, priorShareByNode, tauByNode, bandExclByNode, touchByKind, nodeAgg, formAgg, killRoute, killBoss, nwByNode, reachAgg, taihaByShip, sunkByShip },
+    v: readTotals(),
+    o: readObjects(),
     s: { empiricalNodesSet: [...empiricalNodesSet], fallbackNodesSet: [...fallbackNodesSet], gaugeLeftNodesSet: [...gaugeLeftNodesSet] },
     tp: tpAgg ? { landed: tpAgg.landed, sRuns: tpAgg.sRuns, aRuns: tpAgg.aRuns, sum: tpAgg.sum, sum2: tpAgg.sum2, hist: [...tpAgg.hist], costBy: [...tpAgg.costBy], loadHist: [...tpAgg.loadHist] } : null,
     tm: trialMetrics ? (options.segStateOnly && segFrom && !segIn ? Object.fromEntries(Object.entries(trialMetrics).map(([k, a]) => [k, a.slice(segFrom)])) : trialMetrics) : null,

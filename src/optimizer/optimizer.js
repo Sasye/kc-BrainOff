@@ -9,7 +9,7 @@ const {
 } = require('../rules/constants');
 const { findTouchArrangements, describeTouchPlan, isPtImp, staticTouchSetups, touchValueOf } = require('../rules/specialAttacks');
 const KS = require('../sim/kernelSim'); // Block 9 B: every sortie runs on the native kernel
-const { calcSlotAirPower, calcFleetAirPower, calcFleetLoS33, cloneShipForSortie, nightPlaneKind, canOASW, isPtBoat } = require('../rules/combat');
+const { calcSlotAirPower, calcFleetAirPower, calcFleetLoS33, cloneShipForSortie, calcEffectiveSpeed, nightPlaneKind, canOASW, isPtBoat } = require('../rules/combat');
 const { filterNodeComps, resolveCompTableForOptions, resolveCompModel, compModelOptsFrom, NO_COMP_TABLE, resolveGaugeLeft, resolveTpLeft, mixedSubNodes } = require('../sim/sortie');
 // Wave 61: transport (TP) gauges -- TP tables / ladder for the TP objective's equipment step (gated on objective 'tp')
 const TR = require('../rules/transport');
@@ -20,7 +20,7 @@ const { makeRouteCtx, resolveRouteChoices, ROUTE_COUNTS_MEMO } = require('../dat
 // Block 9 B: the probing walks below call mapDef.route with one fleet many times; tagging the (never mutated) fleet array with
 // ROUTE_COUNTS_MEMO lets routeKit count its ship types once (the census mechanism, Wave 66) -- same values, no recount per step.
 const memoFleet = (fleet) => { fleet[ROUTE_COUNTS_MEMO] = new Map(); return fleet; };
-const { canEquipMaster, canEquipExSlotMaster, canEquipInSlot, hasSlotRestrictions, shipIdentityKey, matchesShipQuery } = require('../data/portLoader');
+const { canEquipMaster, canEquipExSlotMaster, canEquipInSlot, hasSlotRestrictions, slotAllows, legalEquipType, shipIdentityKey, matchesShipQuery } = require('../data/portLoader');
 const { calcEquipFitScoreBonus, CL_OVERWEIGHT_203_IDS } = require('../data/equipBonuses');
 const FC = require('./fleetConstraints');
 // Wave 27 (Phase B): resource weights / bucket threshold / --compare-sparkle
@@ -315,17 +315,31 @@ function airLevelTarget(level, maxEnemyFP) {
   if (level === 'none' || !(maxEnemyFP > 0)) return 0;
   return Math.ceil((Math.floor((maxEnemyFP * (level === 'parity' ? 2 : 1)) / 3) + 1) * 1.15);
 }
-// (geminireview3 §100: memoised. The walk is seeded and the routes read a ship's type / speed / master id and her gear only, so the
-// peak is a function of those; Stage 3 asks for the same fleets again in every replay of an elite's search -- 13 s of a 75 s
-// land-base run, 6-4 final. Per map definition OBJECT: tests derive maps with the same id.)
-const maxEnemyApCache = new WeakMap(); // mapDef -> Map(key -> peak)
+// The roster part of the key of every route estimate in this file (and of globalOptimizer seaCtxOfCand) = what the route rules can read
+// of the ships (routeKit.fleetCounts on cloneShipForSortie's ships): type, hull, effective speed, and the gear they count (radars,
+// drums, landing craft), the ex slot included. The speed comes from the function the clone uses, so a turbine in the ex slot or a ★7
+// boiler counts without being listed here. (Wave 125 / geminireview3 §105: keys that left something out let two copies of a hull with
+// other port gear share an entry, and each pool worker has its own caches: the value depended on the copy that worker had met first.)
+function routeSignature(ships) {
+  return ships.map((s) => {
+    const gear = s.exEquip ? [...(s.equips || []), s.exEquip] : (s.equips || []);
+    return `${s.stype}:${s.masterId || 0}:${calcEffectiveSpeed(s, gear)}:${gear.map((e) => (e ? `${e.id}/${e.type2}` : '')).join(',')}`;
+  }).join('|');
+}
+// The memos of the route estimates: one Map per map definition OBJECT, not per id -- tests and library callers derive maps with the
+// same id.
+function perMapMemo() {
+  const memos = new WeakMap();
+  return (mapDef) => { let m = memos.get(mapDef); if (!m) memos.set(mapDef, (m = new Map())); return m; };
+}
+// (geminireview3 §100: memoised. The walk is seeded, so the peak is a function of routeSignature; Stage 3 asks for the same fleets
+// again in every replay of an elite's search -- 13 s of a 75 s land-base run, 6-4 final.)
+const maxEnemyApMemo = perMapMemo();
 const MAX_ENEMY_AP_CACHE = 20000;
-const routeTraits = (s) => `${s.stype}:${s.speed}:${s.masterId || 0}:${(s.equips || []).map((e) => (e ? `${e.id}/${e.type2}/${e.lv || 0}` : '')).join(',')}:${s.exEquip ? `${s.exEquip.id}/${s.exEquip.lv || 0}` : ''}`;
 function routeMaxEnemyAirPower(baseShips, mapDef, hqLevel, gaugePhase = 'all', assumeHqSub = false, routeChoices = undefined, lbasFpScale = null, gaugeLeft = null) {
   const rc = mapDef.choices ? resolveRouteChoices(mapDef, routeChoices) : null;
-  let memo = maxEnemyApCache.get(mapDef);
-  if (!memo) maxEnemyApCache.set(mapDef, (memo = new Map()));
-  const key = `${hqLevel}|${gaugePhase}|${assumeHqSub ? 1 : 0}|${gaugeLeft ?? ''}|${rc ? JSON.stringify(rc) : ''}|${lbasFpScale ? JSON.stringify(lbasFpScale) : ''}|${baseShips.map(routeTraits).join('|')}`;
+  const memo = maxEnemyApMemo(mapDef);
+  const key = `${hqLevel}|${gaugePhase}|${assumeHqSub ? 1 : 0}|${gaugeLeft ?? ''}|${rc ? JSON.stringify(rc) : ''}|${lbasFpScale ? JSON.stringify(lbasFpScale) : ''}|${routeSignature(baseShips)}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
   const v = routeMaxEnemyAirPowerWalk(baseShips, mapDef, hqLevel, gaugePhase, assumeHqSub, rc, lbasFpScale, gaugeLeft);
@@ -379,10 +393,7 @@ function routeMaxEnemyAirPowerWalk(baseShips, mapDef, hqLevel, gaugePhase, assum
 const LOS_TARGET_WALKS = 200;
 const LOS_TARGET_TOL = 0.02;
 const LOS_TARGET_MAX = 150;
-const losTargetCache = new Map();
-function routeLoSSignature(fleet) {
-  return fleet.map((s) => `${s.stype}:${s.speed}:${s.masterId || 0}:${(s.equips || []).map((e) => (e ? `${e.id}/${e.type2}` : '')).join(',')}`).join('|');
-}
+const losTargetMemo = perMapMemo();
 // Wave 52 (geminireview §35 A): goalNodes (optional, objectives.losGoalNodesOf: the target nodes of a reach objective such as
 // 7-4 O) = goal mode: "reach" is the mean number of visits to those nodes per walk instead of the boss / goal reach, on any map
 // with a LoS check (losTarget 'route' or not), e.g. 7-4 M->O needs 47 while the boss route through M needs 45 / J 37. Without
@@ -390,11 +401,12 @@ function routeLoSSignature(fleet) {
 function routeLoSTarget(baseShips, mapDef, hqLevel, routeChoices = undefined, goalNodes = null) {
   const goal = Array.isArray(goalNodes) && goalNodes.length ? new Set(goalNodes) : null;
   if (!(mapDef && (mapDef.losTarget === 'route' || goal) && mapDef.losCn > 0 && mapDef.losReq > 0)) return mapDef ? mapDef.losReq : 0;
-  const fleet = memoFleet(baseShips.map((s) => cloneShipForSortie(s, false)));
   const rc = mapDef.choices ? resolveRouteChoices(mapDef, routeChoices) : null;
-  const key = `${mapDef.id}|${hqLevel}|${rc ? JSON.stringify(rc) : ''}|${routeLoSSignature(fleet)}${goal ? `|goal:${[...goal].sort().join(',')}` : ''}`;
-  const hit = losTargetCache.get(key);
+  const memo = losTargetMemo(mapDef);
+  const key = `${hqLevel}|${rc ? JSON.stringify(rc) : ''}|${routeSignature(baseShips)}${goal ? `|goal:${[...goal].sort().join(',')}` : ''}`;
+  const hit = memo.get(key);
   if (hit !== undefined) return hit;
+  const fleet = memoFleet(baseShips.map((s) => cloneShipForSortie(s, false)));
   const reachAt = (L) => {
     const stub = () => L;
     let reached = 0;
@@ -431,8 +443,8 @@ function routeLoSTarget(baseShips, mapDef, hqLevel, routeChoices = undefined, go
       }
     }
   }
-  if (losTargetCache.size >= 20000) losTargetCache.clear();
-  losTargetCache.set(key, target);
+  if (memo.size >= 20000) memo.clear();
+  memo.set(key, target);
   return target;
 }
 
@@ -442,15 +454,15 @@ function routeLoSTarget(baseShips, mapDef, hqLevel, routeChoices = undefined, go
 // AND surface ships, pure = share of submarine-only comps, air (Wave 45) = share of comps with enemy aircraft (EA.enemyHasAircraft).
 // Returns { mixed, pure, air } as shares of the visited battles (0..1); mixedBoss (Wave 91) = the part of `mixed` that is the
 // boss battle (boss S is decided there).
-// Cached by map / HQ / route choices / ship types + speeds + master ids (equipment-independent apart from the LoS stub; review:
-// fine for roster ships -- the master id fixes the hull, and gear-dependent route rules such as radar / drum counts only shift
-// which branch is taken, not whether the visited battles hold submarines, enough for this estimate).
-const subShareCache = new Map();
+// Cached by map / HQ / route choices / roster (routeSignature). The walks see the gear the ships carry in the port, not the gear a plan
+// gives them: gear-dependent rules such as radar / drum counts mostly shift which branch is taken, enough for this estimate.
+const subShareMemo = perMapMemo();
 function routeSubShares(baseShips, mapDef, hqLevel, routeChoices = undefined, gaugePhase = 'all', gaugeLeft = null, losStub = 999) {
   if (!mapDef || !mapDef.nodes || typeof mapDef.route !== 'function') return { mixed: 0, pure: 0 };
   const rc = mapDef.choices ? resolveRouteChoices(mapDef, routeChoices) : null;
-  const key = `${mapDef.id}|${hqLevel}|${gaugePhase}|${gaugeLeft != null ? gaugeLeft : ''}|${rc ? JSON.stringify(rc) : ''}|${baseShips.map((s) => `${s.stype}:${s.speed}:${s.masterId || 0}`).join(',')}${losStub !== 999 ? `|los${losStub}` : ''}`;
-  const hit = subShareCache.get(key);
+  const memo = subShareMemo(mapDef);
+  const key = `${hqLevel}|${gaugePhase}|${gaugeLeft != null ? gaugeLeft : ''}|${rc ? JSON.stringify(rc) : ''}|${routeSignature(baseShips)}${losStub !== 999 ? `|los${losStub}` : ''}`;
+  const hit = memo.get(key);
   if (hit) return hit;
   const fleet = memoFleet(baseShips.map((s) => cloneShipForSortie(s, false)));
   const nodeShare = new Map();
@@ -500,8 +512,8 @@ function routeSubShares(baseShips, mapDef, hqLevel, routeChoices = undefined, ga
   });
   // (Wave 59: airRounds = expected air-only rounds per sortie: air raids + two-round aerial battles (counted twice) met with planes)
   const out = battles > 0 ? { mixed: mixed / battles, pure: pure / battles, air: air / battles, airRounds: airRounds / 200, mixedBoss: mixedBoss / battles } : { mixed: 0, pure: 0, air: 0, airRounds: 0, mixedBoss: 0 };
-  if (subShareCache.size >= 20000) subShareCache.clear();
-  subShareCache.set(key, out);
+  if (memo.size >= 20000) memo.clear();
+  memo.set(key, out);
   return out;
 }
 
@@ -509,10 +521,12 @@ function routeSubShares(baseShips, mapDef, hqLevel, routeChoices = undefined, ga
 // torpedo / night phase) are fought in 輪形陣 by every candidate with >= 5 ships (the engine's ring rule; fewer ships: no entry) -- its
 // fleet AA modifier is the best of all formations and nothing else of the formation matters there. A profile's own node formation
 // wins (and Stage 3 'form' moves may still change it). Returns { node: 3 }.
-function airRaidNodeForms(mapDef, nShips) {
+// nightAir (objectives.nightAirNodesOf, §104): aerial battles this run follows with a night battle -- no air-only nodes: 輪形 costs 30% of the
+// night accuracy there, so they get no entry (the candidate's own formation, as at any battle node) and Stage 3 searches theirs.
+function airRaidNodeForms(mapDef, nShips, nightAir = null) {
   const out = {};
   if (!(nShips >= 5) || !mapDef || !mapDef.nodes) return out;
-  for (const [nk, nd] of Object.entries(mapDef.nodes)) if (nd && (nd.type === 'air_raid' || nd.type === 'aerial_battle')) out[nk] = 3;
+  for (const [nk, nd] of Object.entries(mapDef.nodes)) if (nd && (nd.type === 'air_raid' || (nd.type === 'aerial_battle' && !(nightAir && nightAir.includes(nk))))) out[nk] = 3;
   return out;
 }
 
@@ -625,16 +639,17 @@ function exRouteCtx(baseShips, mapDef, hqLevel, routeChoices = undefined, gaugeP
 // repeated over a grid: Math.random draws on a 0.001 grid (a second draw in the same call on a 0.02 grid), LoS values -999, 0..200,
 // 999 (a call reading both: LoS grid at a mid draw, draw grids at LoS -999 / 999) -- every distinct next node is kept. Fleet variants: the roster as given, its minimum speed raised to 10 / 15 / 20 (speed
 // gear only raises it), and for radar / drum / landing craft (the map's daihatsuWhitelist, else 68) the first k ships carrying a
-// stub item (k = 1..n, one kind at a time, at each speed). Cached by map / HQ / route choices / roster (type, speed, master id).
-const routeReachCache = new Map();
+// stub item (k = 1..n, one kind at a time, at each speed). Cached by map / HQ / route choices / roster (routeSignature).
+const routeReachMemo = perMapMemo();
 const REACH_RNG_GRID = Array.from({ length: 1000 }, (_, i) => (i + 0.5) / 1000);
 const REACH_RNG_GRID2 = Array.from({ length: 50 }, (_, i) => (i + 0.5) / 50);
 const REACH_LOS_GRID = [-999, ...Array.from({ length: 201 }, (_, i) => i), 999];
 function routeReachNodes(baseShips, mapDef, hqLevel, routeChoices = undefined) {
   if (!mapDef || !mapDef.nodes || typeof mapDef.route !== 'function') return new Set();
   const rc = mapDef.choices ? resolveRouteChoices(mapDef, routeChoices) : null;
-  const key = `${mapDef.id}|${hqLevel}|${rc ? JSON.stringify(rc) : ''}|${baseShips.map((s) => `${s.stype}:${s.speed}:${s.masterId || 0}`).join(',')}`;
-  const hit = routeReachCache.get(key);
+  const memo = routeReachMemo(mapDef);
+  const key = `${hqLevel}|${rc ? JSON.stringify(rc) : ''}|${routeSignature(baseShips)}`;
+  const hit = memo.get(key);
   if (hit) return hit;
   const base = baseShips.map((s) => cloneShipForSortie(s, false));
   const n = base.length;
@@ -696,8 +711,8 @@ function routeReachNodes(baseShips, mapDef, hqLevel, routeChoices = undefined) {
     }
     seen.clear();
   }
-  if (routeReachCache.size >= 5000) routeReachCache.clear();
-  routeReachCache.set(key, reach);
+  if (memo.size >= 5000) memo.clear();
+  memo.set(key, reach);
   return reach;
 }
 
@@ -815,6 +830,18 @@ function fillFifthAfterRepairEquipped(res, warehouse, mapDef, hqLevel, profile) 
 // three torpedoes (its torpedo cut-in) unless profile.ddNoTCI; the high-luck DA / TCI choices of the search look at these hulls
 const isHighLuckDD = (s) => !!s && (s.stype === STYPE.DD || s.stype === STYPE.DE) && (s.luck || 0) >= 40 && (s.slotCount || 0) >= 2;
 
+// Wave 125: warehouse -> hull -> indices of the items she can equip, in warehouse order (autoEquipFleet's takeBest scanned every item
+// for every pick). Which items are taken is not kept. A caller may change its array between two calls: ids and types are compared.
+const warehouseLegality = new WeakMap();
+function inventoryIndex(warehouse) {
+  let index = warehouseLegality.get(warehouse);
+  if (index && index.ids.length === warehouse.length &&
+      warehouse.every((e, i) => index.ids[i] === e.id && index.types[i] === e.type2)) return index.byHull;
+  index = { ids: warehouse.map(e => e.id), types: warehouse.map(e => e.type2), byHull: new Map() };
+  warehouseLegality.set(warehouse, index);
+  return index.byHull;
+}
+
 function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   // Wave 28: profile.requireEquip (parsed --require-equip rules) -> equip as usual, then repair the required gear at the very
   // end (after the LoS fallback, which may return the legacy flow's result)
@@ -843,6 +870,7 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   if (profile.reservedUids) for (const u of profile.reservedUids) if (pool[u]) pool[u]._used = true;
   // Wave 34: every item a takeBest hands out remembers its role (ship, pred, scoreFn) for the same-kind reassignment pass
   const roleOf = new Map();
+  const legalByHull = inventoryIndex(warehouse);
   // Wave 51: slotIdx = the main slot the caller writes (the per-slot table decides); without it, a ship with per-slot restrictions
   // only takes an item its held items + it can still be arranged with (EA.slotsFitAdd while a slot is empty, else EA.slotsFitWith:
   // one held item replaced) -- legalizeShip arranges the slots after the role greedy and at the end
@@ -853,12 +881,22 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
     const hasEmpty = fitMemo ? held.some((x) => !x) : false;
     const fits = (e) => {
       if (!fitMemo) return true;
-      let v = fitMemo.get(e.type2);
-      if (v === undefined) { v = hasEmpty ? EA.slotsFitAdd(ship, held, e) : EA.slotsFitWith(ship, held, e); fitMemo.set(e.type2, v); }
+      const t = legalEquipType(e); // (what slotAllows reads of an item)
+      let v = fitMemo.get(t);
+      if (v === undefined) { v = hasEmpty ? EA.slotsFitAdd(ship, held, e) : EA.slotsFitWith(ship, held, e); fitMemo.set(t, v); }
       return v;
     };
-    for (const e of pool) {
-      if (e._used || !canEquip(ship, e, slotIdx) || !pred(e) || !fits(e)) continue;
+    const hull = ship.masterId || 0;
+    let legal = legalByHull.get(hull);
+    if (!legal || legal.stype !== ship.stype) {
+      legal = { stype: ship.stype, indices: [] };
+      for (let i = 0; i < pool.length; i++) if (canEquipMaster(ship, pool[i])) legal.indices.push(i);
+      legalByHull.set(hull, legal);
+    }
+    const checkSlot = typeof slotIdx === 'number' && hasSlotRestrictions(ship);
+    for (const i of legal.indices) {
+      const e = pool[i];
+      if (e._used || (checkSlot && !slotAllows(ship, e, slotIdx)) || !pred(e) || !fits(e)) continue;
       const sc = scoreFn(e);
       if (Number.isFinite(sc) && sc > bestScore) { bestScore = sc; best = e; }
     }
@@ -3014,6 +3052,7 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
   const tpLeftT = tpLeftOfConstraints(mapDef, constraints);
   const tpOptT = tpLeftT != null ? { tpLeft: tpLeftT } : {};
   const nightNodes = Array.isArray(constraints.nightNodes) && constraints.nightNodes.length ? constraints.nightNodes.slice().sort() : null;
+  const nightAir = OBJ.nightAirNodesOf(mapDef, nightNodes); // (§104)
   // Phase D (E1): user branch choices (validated above) ride along with every Monte Carlo run and the route walks
   const routeChoicesC = !isUnset(constraints.routeChoices) ? resolveRouteChoices(mapDef, constraints.routeChoices) : null;
   const mtOpt = { ...(metricTargets ? { metricTargets } : {}), ...(nightNodes ? { nightNodes } : {}), ...(routeChoicesC ? { routeChoices: routeChoicesC } : {}) };
@@ -3647,7 +3686,7 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
         }
       }
       const bossNode = traits.bossNode;
-      const nodeFormations = { ...airRaidNodeForms(mapDef, equipped.length) }; // (Wave 49: 輪形 on air-raid nodes)
+      const nodeFormations = { ...airRaidNodeForms(mapDef, equipped.length, nightAir) }; // (Wave 49: 輪形 on air-raid nodes)
       if (prof.bossFormation && bossNode && !isPureASWMap) nodeFormations[bossNode] = prof.bossFormation;
       if (prof.nodeForms) for (const [n, f] of Object.entries(prof.nodeForms)) if (n !== bossNode) nodeFormations[n] = f; // Wave 43
       return { arch, prof, equipped, nodeFormations, opts: {
@@ -3716,7 +3755,7 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
       if (t.touch.kind === 'kongouTouch') continue;
       const si0 = screenItems.findIndex((x) => x.arch === t.srcArch);
       if (si0 < 0) continue;
-      const hs = touchHotspotNodes(mapDef, ENEMIES, screenRes[si0], { exclude: [traits.bossNode] });
+      const hs = touchHotspotNodes(mapDef, ENEMIES, screenRes[si0], { exclude: [traits.bossNode], nightAir });
       const hsProfs = touchHotspotProfilesFor(t.touch, profiles, hs);
       for (const prof of (tpObjT ? tpTemplateProfs(t.ships, hsProfs) : hsProfs)) {
         const it = buildScreenItem(t, prof);
@@ -4082,7 +4121,7 @@ function touchProfilesFor(arr, baseProfiles, bossNode, n = 2) {
 // dangerous first, no map cases. Left out: the boss and opts.exclude, nodes without a shelling turn (air raid / aerial battle:
 // combat.js runBattle skips the shelling there), pure-submarine pools (no surface target: specialAttacks.js rollFlagshipTouch
 // enemyHasSurface) and PT-only pools (rollFlagshipTouch isPtImp). opts: { limit = 2, minRetreat = 1.5 (%, as the Stage 3 form
-// op's hotspots), exclude = [] }. Pure: reads `ev` only ([] without a retreat). Used by the Stage 2 / template hotspot plans
+// op's hotspots), exclude = [], nightAir = null: aerial battles followed by a night battle, where a touch can fire at night (§104) }. Pure: reads `ev` only ([] without a retreat). Used by the Stage 2 / template hotspot plans
 // (touchHotspotProfilesFor) and the Stage 3 touch moves (globalOptimizer touchPlanMoves).
 const TOUCH_HOTSPOT_NODE_TYPES = new Set(['battle', 'night_start']);
 function touchHotspotNodes(mapDef, enemies, ev, opts = {}) {
@@ -4096,7 +4135,7 @@ function touchHotspotNodes(mapDef, enemies, ev, opts = {}) {
   for (const x of (ev && ev.retreatByNode) || []) {
     if (out.length >= limit || !(x.rate >= minRate)) break; // (sorted by rate, desc)
     const nd = mapDef && mapDef.nodes && mapDef.nodes[x.node];
-    if (!nd || exclude.has(x.node) || !TOUCH_HOTSPOT_NODE_TYPES.has(nd.type)) continue;
+    if (!nd || exclude.has(x.node) || !(TOUCH_HOTSPOT_NODE_TYPES.has(nd.type) || (opts.nightAir && opts.nightAir.includes(x.node)))) continue;
     const comps = nd.comps || [];
     if (!comps.length) continue;
     if (comps.every((c) => (c.ships || []).every(isSub))) continue;
@@ -4157,7 +4196,18 @@ function touchPlanInfo(ships, defaultFormation, nodeFormations, bossNode) {
   return describeTouchPlan(ships, { defaultFormation, nodeFormations, bossNode });
 }
 
+// Wave 125: autoEquipFleet as warehouse indices (what a pool worker sends back, mcPool.equipBatch): per ship { equips: index or
+// undefined per slot, ex: index or undefined, exEquipAdded: an ex item other than the port's own }
+function autoEquipIds(ships, map, inventory, hqLevel, profile) {
+  return autoEquipFleet(ships, map, inventory, hqLevel, { ...profile }).map(s => ({
+    equips: s.equips.map(e => e?._uid),
+    ex: s.exEquip?._uid,
+    exEquipAdded: !!s.exEquipAdded,
+  }));
+}
+
 module.exports = {
+  autoEquipIds,
   touchProfilesFor,
   touchHotspotNodes, touchHotspotProfilesFor, touchNodeFormsOf, touchPicks, // §92-1 / §92-3 (A1)
   touchGearGain, touchGearValue, touchRefitSlots, touchGearProfiles, // §92 A2
@@ -4188,6 +4238,7 @@ module.exports = {
   AIR_LEVELS, airLevelTarget, // Wave 84
   routeLoSTarget,
   routeSubShares, // Wave 42
+  routeSignature, perMapMemo, // Wave 125 / geminireview3 §105
   exRouteCtx, // Wave 45
   aaciRouteRelevant, AACI_AIR_SHARE_MIN, mapChecksLoS, // Wave 52
   aaciMultiRoute, AACI_MULTI, // Wave 59

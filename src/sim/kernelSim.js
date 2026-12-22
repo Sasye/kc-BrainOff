@@ -68,6 +68,11 @@ function load() {
     try { native = require(path.join(jsDir, 'native.js')); } catch (e) { throw kernelError(`原生模块加载失败（${e.message}）。需要 64 位 Windows、支持 AVX2 的 CPU`, e); }
     isolatedLoadEngine(kc);
     KC = kc; NATIVE = native; LAYOUT = native.layout();
+    // Initialise the GPU drivers now, while the JS heap is small (once per process, ~0.2 s; the first engine open does it anyway, a CPU
+    // engine's too). V8 scatters its heap over the low 4 TB of the address space: at some 400 ~ 800 MB of heap no free range is left that
+    // is large enough for the NVIDIA driver, cuInit fails with OUT_OF_MEMORY (whatever memory is free) and the engine silently fell back
+    // to the CPU (late-game ports, user feedback 2026-12-23).
+    try { native.devices(); } catch (_) { /* reported by the engine open */ }
     return { kc: KC, native: NATIVE };
   } catch (e) {
     loadError = e.code === 'KERNEL_UNAVAILABLE' ? e : kernelError(e.message, e);
@@ -112,7 +117,7 @@ let nextObjId = 1;
 const idOf = (x) => { if (!objIds.has(x)) objIds.set(x, nextObjId++); return objIds.get(x); };
 // (the map definition object itself counts by identity: a derived mapDef with the same id -- tests, library callers -- is another map)
 function optsKey(mapDef, o) {
-  return `${mapDef.id}#map${idOf(mapDef)}|` + JSON.stringify(o, (k, v) => ((k === 'empiricalCompWeights' || k === 'compModel' || k === 'compTable') && v && typeof v === 'object' ? `#obj${idOf(v)}` : v));
+  return `${mapDef.id}#map${idOf(mapDef)}|` + JSON.stringify(o, (k, v) => ((k === 'empiricalCompWeights' || k === 'compModel' || k === 'compTable') && v && typeof v === 'object' ? `#obj${idOf(v)}` : typeof v === 'number' && !Number.isFinite(v) ? `#${v}` : v)); // (JSON writes Infinity / NaN as null)
 }
 function mapCtxFor(mapDef, o) {
   const key = optsKey(mapDef, o);
@@ -485,6 +490,21 @@ function decodeContext(batch, li, shipDefs, mapDef, options) {
   return { empFields, nodeIds, isBossNode, spKind, meta, repairOf, gainOf, rw, legacyRule, curve, tpTab: meta.tpTab || null, tpDelivered: kc.tpDelivered };
 }
 
+// Resource nodes of a path: the summed gain and its weighted value (one per trial in sortieOf, one per path in aggregateMain)
+function pathGain(X, visited) {
+  let gain = { fuel: 0, ammo: 0, steel: 0, bauxite: 0 }, gainV = 0;
+  for (const v of visited) {
+    const g = X.gainOf[v];
+    if (!g) continue;
+    gain = { fuel: gain.fuel + (g.fuel || 0), ammo: gain.ammo + (g.ammo || 0), steel: gain.steel + (g.steel || 0), bauxite: gain.bauxite + (g.bauxite || 0) };
+  }
+  if (gain.fuel || gain.ammo || gain.steel || gain.bauxite) {
+    gainV = X.rw ? X.rw.fuel * gain.fuel + X.rw.ammo * gain.ammo + X.rw.steel * gain.steel + X.rw.bauxite * gain.bauxite
+      : gain.fuel + gain.ammo + gain.steel + gain.bauxite * 3;
+  }
+  return { gain, gainV };
+}
+
 // Returns t -> sortie object for trial t (records hold trials [trial0, trial0 + n) of loadout li, stride K_OUT).
 // report = true: rec holds report-mode records (stride K_OUT + K_REP); the report decoder (kc.reportDecoder) then supplies the
 // ordered path, every battle (sunk enemy types, formations, detection), 洋上補給, sunk refunds and the per-sortie LBAS / support
@@ -497,7 +517,9 @@ function trialSource(rec, batch, li, nTrials, trial0, shipDefs, mapDef, options,
   const base = li * nTrials * STRIDE;
   const nShips = shipDefs.length;
   const maxHp = shipDefs.map((d) => d.maxHp);
-  return function sortieOf(t) {
+  // (seenNodes, runMonteCarlo's loop: { lo, hi } = the nodes whose comp notes it has -- only new ones are decoded; without it, e.g. as
+  // a callback of map(), every trial carries the notes of all its nodes)
+  function sortieOf(t, seenNodes) {
     const p = base + (t - trial0) * STRIDE;
     const a = rec[p], b = rec[p + 1], c = rec[p + 2];
     const reachedBoss = !!(a & 1);
@@ -531,16 +553,7 @@ function trialSource(rec, batch, li, nTrials, trial0, shipDefs, mapDef, options,
     const airState = (w14 >>> 12) & 7;
     const bossResult = reachedBoss ? { rank: RANKS[rankIdx], enemyFlagSunk: !!(a & 8), didNight: !!(a & 128), airState: airState || null } : null;
     // resource nodes visited
-    let gain = { fuel: 0, ammo: 0, steel: 0, bauxite: 0 }, gainV = 0;
-    for (const v of visited) {
-      const g = X.gainOf[v];
-      if (!g) continue;
-      gain = { fuel: gain.fuel + (g.fuel || 0), ammo: gain.ammo + (g.ammo || 0), steel: gain.steel + (g.steel || 0), bauxite: gain.bauxite + (g.bauxite || 0) };
-    }
-    if (gain.fuel || gain.ammo || gain.steel || gain.bauxite) {
-      gainV = X.rw ? X.rw.fuel * gain.fuel + X.rw.ammo * gain.ammo + X.rw.steel * gain.steel + X.rw.bauxite * gain.bauxite
-        : gain.fuel + gain.ammo + gain.steel + gain.bauxite * 3;
-    }
+    const { gain, gainV } = pathGain(X, visited);
     const kd = w19 & 15;
     const r = {
       visited,
@@ -581,7 +594,15 @@ function trialSource(rec, batch, li, nTrials, trial0, shipDefs, mapDef, options,
       r.tpDelivered = landed && reachedBoss ? X.tpDelivered(r.tpLoad, rankIdx) : 0;
     }
     if (K > 27) { const q = rec[p + 27]; r._kt = { route: q & 1023, boss: (q >>> 10) & 31 }; } // (9d) metricTargets kills
-    const ef = X.empFields(v0, v1);
+    let ef;
+    if (seenNodes && typeof seenNodes === 'object') {
+      const new0 = v0 & ~seenNodes.lo, new1 = v1 & ~seenNodes.hi;
+      if (new0 || new1) {
+        seenNodes.lo |= v0;
+        seenNodes.hi |= v1;
+        ef = X.empFields(new0, new1);
+      }
+    } else ef = X.empFields(v0, v1);
     if (ef) Object.assign(r, ef);
     if (dec) {
       const d = dec(rec, p);
@@ -598,7 +619,184 @@ function trialSource(rec, batch, li, nTrials, trial0, shipDefs, mapDef, options,
       r.resourceGainValue = !any ? 0 : X.rw ? X.rw.fuel * g2.fuel + X.rw.ammo * g2.ammo + X.rw.steel * g2.steel + X.rw.bauxite * g2.bauxite : g2.fuel + g2.ammo + g2.steel + g2.bauxite * 3;
     }
     return r;
-  };
+  }
+  // Wave 125: the search's main record (35 words: the layout aggregateMain reads) can be summed without sortie objects; reports keep
+  // the decoder above. (rec is the whole batch: the reader must not outlive the evaluation, never cache it)
+  if (!report && K === 35) {
+    sortieOf.aggregateMain = (from, to, state) =>
+      aggregateMain(rec, base + (from - trial0) * K, from, to, X, maxHp, state);
+  }
+  return sortieOf;
+}
+
+// Wave 125 (from a user's fork of 1.1.0): runMonteCarlo's loop over the trials from .. to - 1, read straight from the main records
+// (kernel.h K_OUT) that start at rec[p] -- sortieOf + the loop there, without an object per sortie. state: the loop's totals (v) and
+// collections (o), the per-trial columns (tm), its bucket / time rules, addEmpirical, the target metrics (mt, with the value of each
+// rank) and the transport totals (tp) or null. The floating-point sums add the same terms in the same order, so the results are
+// identical (tests/verify_wave125_fork.js); node notes, path names and gains are per path.
+function aggregateMain(rec, p, from, to, X, maxHp, state) {
+  const { v, o, tm, timeRule, splitRepair, addEmpirical, mt, rankValue, tp } = state;
+  const { nodeIds, isBossNode, spKind, repairOf } = X;
+  const paths = new Map(), nodes = nodeIds.map(id => o.nodeAgg[id]);
+  const repairs = maxHp.map(() => []);
+  // target metrics: how many of the rank codes (1 = SS .. 7 = E, best first) count at each node; 0 = no target there
+  const wins = mt && nodeIds.map((id) => {
+    const req = mt.nodes[id] != null ? mt.nodes[id] : (mt.hasReach && mt.reach[id] ? null : mt.any);
+    return req == null ? 0 : RANKS.filter((r) => rankValue[r] >= req).length;
+  });
+  let seen0 = 0, seen1 = 0;
+  for (let t = from; t < to; t++, p += 35) {
+    const a = rec[p], b = rec[p + 1], c = rec[p + 2];
+    const reached = a & 1, rank = (a >>> 4) & 7, end = (a >>> 12) & 63;
+    const endNode = end === 63 ? 'START' : nodeIds[end];
+    const isS = reached && rank <= 1, isA = reached && rank <= 2;
+    const kill = reached && (a & 8), retreat = !reached && (a & 2) && endNode;
+    const air = (rec[p + 14] >>> 12) & 7;
+    if (reached) {
+      v.bossReached++;
+      if (isS) v.bossS++;
+      if (isA) v.bossA++;
+      if (rank <= 3) v.bossB++;
+      if (kill) v.bossFlagKill++;
+      if (air) { v.bossAirBattles++; o.bossAirStates[air]++; }
+    } else if (retreat) {
+      v.retreats++;
+      o.retreatByNode[endNode] = (o.retreatByNode[endNode] || 0) + 1;
+    } else if (a & 4) v.offRoutes++;
+
+    const resource = (rec[p + 11] | 0) / 64, cost = (rec[p + 12] | 0) / 64;
+    const buckets = rec[p + 13] & 15;
+    v.totalResCost += resource;
+    v.totalCompositeCost += cost;
+    v.sumCompCostSq += cost * cost;
+    if (isS) v.sumCompCostS += cost;
+    v.totalBuckets += buckets;
+    if (tm) {
+      tm.bossReach[t] = reached;
+      tm.bossS[t] = +isS;
+      tm.bossA[t] = +isA;
+      tm.bossFlagKill[t] = kill ? 1 : 0;
+      tm.resourceCost[t] = resource;
+      tm.compositeCost[t] = cost;
+      tm.buckets[t] = buckets;
+      tm.retreat[t] = retreat ? 1 : 0;
+    }
+    v.totalFuel += s16(rec[p + 9] & 65535);
+    v.totalAmmo += s16(rec[p + 9] >>> 16);
+    v.totalRepFuel += rec[p + 10] & 65535;
+    v.totalRepSteel += rec[p + 10] >>> 16;
+    v.totalJetSteel += rec[p + 18] & 4095;
+    v.totalBaux += (rec[p + 14] & 4095) * 5;
+    v.totalDamcon += (c >>> 27) & 15;
+
+    let sec = 0, unb = 0, ncSec = 0, bSec = 0, sunk = 0;
+    for (let i = 0; i < maxHp.length; i++) {
+      const hp = ((i < 4 ? b : c) >>> ((i & 3) * 8)) & 255;
+      if (!hp) { sunk++; o.sunkByShip[i]++; continue; }
+      if (4 * hp <= maxHp[i]) o.taihaByShip[i]++;
+      const m = repairs[i][hp] || (repairs[i][hp] = repairOf(i, hp));
+      sec += m.sec;
+      if (splitRepair) {
+        v.totalBucketsTaiha += m.bt;
+        v.totalBucketsChuuha += m.bc;
+        v.totalNaturalChuuha += m.nc;
+        unb += m.unb;
+        ncSec += m.ncSec;
+        if (timeRule) {
+          v.totalBucketsShouhai += m.bs;
+          v.totalNaturalShips += m.nat;
+          bSec += m.bSec;
+        }
+      }
+    }
+    if (sunk) { v.sunkSorties++; v.totalSunkShips += sunk; }
+    v.totalRepMin += sec / 60;
+    v.totalUnbucketedMin += unb / 60;
+    v.totalNaturalChuuhaMin += ncSec / 60;
+    if (timeRule) {
+      v.totalBucketedMin += bSec / 60;
+      v.totalNaturalBuckets += (rec[p + 13] >>> 4) / 1048576;
+    }
+
+    const w = rec[p + 19], kind = w & 15, supplies = (w >>> 14) & 15;
+    if (kind) {
+      const key = spKind[kind], node = nodeIds[(w >>> 4) & 63];
+      const tk = o.touchByKind[key] || (o.touchByKind[key] = { sorties: 0, boss: 0, nodes: {} });
+      tk.sorties++; v.touchSorties++;
+      if (w & 1024) { tk.boss++; v.touchBossSorties++; }
+      tk.nodes[node] = (tk.nodes[node] || 0) + 1;
+    }
+    if (supplies) { v.subSuppliesTotal += supplies; v.subFleetSorties++; }
+    const kongou = (w >>> 11) & 3;
+    if (kongou) {
+      v.kongouUsesTotal += kongou;
+      if (w & 8192) { v.kongouBossUses++; v.kongouBossSorties++; }
+    }
+
+    // The last rank at each node is stored in 3 bits, 10 ranks per word.
+    let nW = 0;
+    for (let k = 0; k < nodeIds.length; k += 10) {
+      let ranks = rec[p + 5 + k / 10];
+      for (let i = k; ranks && i < nodeIds.length; i++, ranks >>>= 3) {
+        const code = ranks & 7;
+        if (!code) continue;
+        const ag = nodes[i] || (nodes[i] = o.nodeAgg[nodeIds[i]] = { n: 0, s: 0, a: 0, boss: isBossNode[i] });
+        ag.n++;
+        if (code <= 2) ag.s++;
+        if (code <= 3) ag.a++;
+        if (wins && code <= wins[i]) { nW++; o.nwByNode[nodeIds[i]] = (o.nwByNode[nodeIds[i]] || 0) + 1; }
+      }
+    }
+    const lo = rec[p + 3], hi = rec[p + 4];
+    const key = hi ? lo + ':' + hi + ':' + end : lo + end * 4294967296;
+    let entry = paths.get(key);
+    if (!entry) {
+      const visited = [];
+      for (let i = 0; i < nodeIds.length; i++) {
+        if ((i < 32 ? lo >>> i : hi >>> (i - 32)) & 1) visited.push(nodeIds[i]);
+      }
+      const e = visited.indexOf(endNode);
+      if (end !== 63 && e >= 0 && e !== visited.length - 1) { visited.splice(e, 1); visited.push(endNode); }
+      paths.set(key, entry = { name: visited.join('-'), count: 0, ...pathGain(X, visited), reach: mt && mt.hasReach ? visited.filter((id) => mt.reach[id]) : null });
+      const ef = X.empFields(lo & ~seen0, hi & ~seen1);
+      if (ef) addEmpirical(ef);
+      seen0 |= lo; seen1 |= hi;
+    }
+    entry.count++;
+    if (entry.gainV || entry.gain.fuel || entry.gain.ammo || entry.gain.steel || entry.gain.bauxite) {
+      v.totalGainFuel += entry.gain.fuel;
+      v.totalGainAmmo += entry.gain.ammo;
+      v.totalGainSteel += entry.gain.steel;
+      v.totalGainBaux += entry.gain.bauxite;
+      v.totalGainVal += entry.gainV || 0;
+    }
+    if (mt) {
+      if (entry.reach) for (const id of entry.reach) {
+        nW++;
+        o.nwByNode[id] = (o.nwByNode[id] || 0) + 1;
+        if (!o.nodeAgg[id]) o.reachAgg[id] = (o.reachAgg[id] || 0) + 1;
+      }
+      const q = mt.hasKills ? rec[p + 27] : 0; // (the kernel counts the target kills: en route / at the boss)
+      const kr = mt.scope === 'boss' ? 0 : q & 1023, nK = kr + (mt.scope === 'route' ? 0 : (q >>> 10) & 31);
+      v.sumNW += nW; v.sumNW2 += nW * nW;
+      v.sumNK += nK; v.sumNK2 += nK * nK; v.sumNKRoute += kr; v.sumNKBoss += nK - kr;
+      v.sumCNW += cost * nW; v.sumCNK += cost * nK;
+      if (tm && tm.nodeWins) tm.nodeWins[t] = nW;
+      if (tm && tm.kills) tm.kills[t] = nK;
+    }
+    if (tp) {
+      const w17 = rec[p + 17], load = X.tpTab && (w17 & 1) ? X.tpTab[(w17 >>> 1) & 63] : null;
+      const d = (load != null && reached && X.tpDelivered(load, rank)) || 0;
+      tp.hist.set(d, (tp.hist.get(d) || 0) + 1);
+      tp.costBy.set(d, (tp.costBy.get(d) || 0) + cost);
+      tp.sum += d;
+      tp.sum2 += d * d;
+      if (load != null) { tp.landed++; tp.loadHist.set(load, (tp.loadHist.get(load) || 0) + 1); }
+      if (d > 0) { if (isS) tp.sRuns++; else tp.aRuns++; }
+      if (tm) tm.tp[t] = Math.min(65535, d);
+    }
+  }
+  for (const { name, count } of paths.values()) o.pathCounts[name] = (o.pathCounts[name] || 0) + count;
 }
 
 // runMonteCarlo with the sorties from the kernel. Same options and result as runMonteCarlo (see KNOWN GAPS).
@@ -644,7 +842,8 @@ function runManyKernel(items, mapDef, enemyMaster, kopts = {}) {
     if (o.segFrom || o.segInit || o.segStateOnly) throw new Error('runManyKernel: no trial segments here (use runMonteCarloKernel)');
     const shared = {};
     for (const [k, v] of Object.entries(o)) if (v !== undefined && !LOADOUT_OPT_KEYS.includes(k) && k !== 'collectTrials' && k !== 'empiricalCompWeights' && k !== 'compModel') shared[k] = v;
-    const key = JSON.stringify(shared);
+    const byId = (v) => (v && typeof v === 'object' ? `#obj${idOf(v)}` : String(v)); // (large shared tables: by identity, as optsKey)
+    const key = `${byId(o.empiricalCompWeights)}|${byId(o.compModel)}|${JSON.stringify(shared)}`;
     let g = groups.get(key);
     if (!g) groups.set(key, (g = { opts: o, seed: o.seed != null ? (o.seed >>> 0) : crypto.randomBytes(4).readUInt32LE(0), trials: o.trials || 2000, items: [] }));
     g.items.push({ idx, ships, o });

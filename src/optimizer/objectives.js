@@ -250,9 +250,17 @@ function nodeTargetNoun(mt) {
   const r = ns.filter((t) => isReachRank(t.minRank)).length;
   return !r ? '胜' : r === ns.length ? '到达' : '胜或到达';
 }
-// Wave 28 (P3-i): en-route nodes where an extra night battle is possible (plain 'battle' nodes; air raids / aerial battles have
-// no night phase and night_start nodes already are night battles)
-const nightEligibleNodesOf = (mapDef) => Object.entries((mapDef && mapDef.nodes) || {}).filter(([, n]) => n && n.type === 'battle').map(([k]) => k).sort();
+// Wave 28 (P3-i): en-route nodes where an extra night battle is possible: plain battles and two-round aerial battles (航空戦, 1-6 D / F / L,
+// 5-2 I: the night choice comes after the 2nd air round when an enemy is left, wikiwiki「戦闘について」; geminireview3 §104). Air raids
+// (長距離空襲戦) have no night phase, night_start nodes already are night battles.
+const NIGHT_ELIGIBLE_TYPES = new Set(['battle', 'aerial_battle']);
+const nightEligibleNodesOf = (mapDef) => Object.entries((mapDef && mapDef.nodes) || {}).filter(([, n]) => n && NIGHT_ELIGIBLE_TYPES.has(n.type)).map(([k]) => k).sort();
+// §104: the aerial-battle nodes among `nightNodes` (null: none). Only there is a formation a choice between night accuracy and fleet AA;
+// an aerial battle without a night battle is air phases only, like an air raid (optimizer.airRaidNodeForms).
+function nightAirNodesOf(mapDef, nightNodes) {
+  const out = (Array.isArray(nightNodes) ? nightNodes : []).filter((n) => { const nd = mapDef && mapDef.nodes && mapDef.nodes[n]; return !!nd && nd.type === 'aerial_battle'; });
+  return out.length ? [...new Set(out)].sort() : null;
+}
 function checkNightNodes(list, mapDef, label = '--night-nodes') {
   const ok = nightEligibleNodesOf(mapDef);
   const battle = battleNodesOf(mapDef);
@@ -260,7 +268,7 @@ function checkNightNodes(list, mapDef, label = '--night-nodes') {
     if (typeof n !== 'string' || !ok.includes(n)) {
       const t = mapDef && mapDef.nodes && typeof n === 'string' && mapDef.nodes[n] ? mapDef.nodes[n].type : null;
       const why = t === 'boss' ? '是 Boss 点（Boss 夜战由 --no-night / nightOnBoss 控制）'
-        : t === 'air_raid' || t === 'aerial_battle' ? '是空袭/航空战点（没有夜战阶段）'
+        : t === 'air_raid' ? '是空袭点（没有夜战阶段）'
           : t === 'night_start' ? '是夜战点（本来就是夜战）'
             : battle.includes(n) ? '不能追加夜战' : '不是战斗点';
       throw badInput(`${label}: ${mapDef.id} 的 ${JSON.stringify(n)} ${why}（可用道中战斗点: ${ok.join(', ') || '无'}）`);
@@ -584,7 +592,7 @@ module.exports = {
   targetWeightsFor,
   battleNodesOf,
   bossNodeOf,
-  nightEligibleNodesOf,
+  nightEligibleNodesOf, nightAirNodesOf,
   checkNightNodes,
   fmtCount,
 };

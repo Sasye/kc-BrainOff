@@ -390,7 +390,7 @@ function makeSkeletonChecker(pool, req) {
     const items = pool.filter((e) => r.pred(e));
     const kinds = [];
     const seen = new Set();
-    for (const e of items) { const k = `${e.id}`; if (!seen.has(k)) { seen.add(k); kinds.push(e); } }
+    for (const e of items) { const k = `${e.id}|${e.lv || 0}`; if (!seen.has(k)) { seen.add(k); kinds.push(e); } } // (★: the ex slot takes some items only improved)
     return { r, items, kinds, cache: new Map() };
   });
   const capable = (pr, ship) => {

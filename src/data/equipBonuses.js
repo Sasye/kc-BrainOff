@@ -508,9 +508,36 @@ function calcFitGunBonus(ship, isNight = false) {
   return { fpBonus, accBonus };
 }
 
-// Fast marginal score delta of equipping `eq` on `ship` (used by optimizer auto-equip scoring!)
+// Fast marginal score delta of equipping `eq` on `ship` (used by optimizer auto-equip scoring!), memoised: the optimizers ask for the
+// same hull and item thousands of times. What the score reads: the hull (master data; rootId / ctype / stype as the ship object gives
+// them), married or not (Lv 100+), and the item's id, ★, type2 and radar stats. Bonuses of several items together are not in here.
+const FIT_ITEMS = new Map(); // item id * 16 + ★ -> { i: its column in the hulls' tables, + the item fields the score reads }
+const FIT_HULLS = new Map(); // masterId * 2 + married -> { masterId, rootId, ctype, stype, v: scores by column (NaN = not computed yet) }
 function calcEquipFitScoreBonus(shipDef, eq) {
   if (!shipDef || !eq) return 0;
+  const star = eq.lv || 0;
+  if (shipDef.isEnemy || !Number.isInteger(eq.id) || !Number.isInteger(star) || star < 0 || star > 15) return equipFitScore(shipDef, eq); // (practice opponents, odd items)
+  const ik = eq.id * 16 + star;
+  let it = FIT_ITEMS.get(ik);
+  if (!it) FIT_ITEMS.set(ik, (it = { i: FIT_ITEMS.size, type2: eq.type2, los: eq.los, aa: eq.aa, acc: eq.acc }));
+  else if (it.type2 !== eq.type2 || it.los !== eq.los || it.aa !== eq.aa || it.acc !== eq.acc) return equipFitScore(shipDef, eq); // (another item under this id)
+  const hk = shipDef.masterId * 2 + ((shipDef.lv || 1) >= 100 ? 1 : 0);
+  let h = FIT_HULLS.get(hk);
+  if (!h || h.masterId !== shipDef.masterId || h.rootId !== shipDef.rootId || h.ctype !== shipDef.ctype || h.stype !== shipDef.stype) {
+    const meta = getShipMasterMeta(shipDef.masterId);
+    if (!meta || !meta.baseMaxHp) return equipFitScore(shipDef, eq); // (no master data: the ship's own max HP counts)
+    FIT_HULLS.set(hk, (h = { masterId: shipDef.masterId, rootId: shipDef.rootId, ctype: shipDef.ctype, stype: shipDef.stype, v: new Float64Array(256).fill(NaN) }));
+  }
+  if (it.i >= h.v.length) {
+    const v = new Float64Array(Math.max(2 * h.v.length, it.i + 1)).fill(NaN);
+    v.set(h.v);
+    h.v = v;
+  }
+  let s = h.v[it.i];
+  if (Number.isNaN(s)) s = h.v[it.i] = equipFitScore(shipDef, eq);
+  return s;
+}
+function equipFitScore(shipDef, eq) {
   const vb = calcVisibleEquipBonus(shipDef, [eq]);
   const fit = calcFitGunBonus({ ...shipDef, equips: [eq] }, false);
   // Firepower/Torp + Fit FP + Accuracy/Fit Acc + Evasion + AA/LoS marginal value

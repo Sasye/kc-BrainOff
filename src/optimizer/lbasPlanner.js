@@ -413,9 +413,11 @@ function cloneLbas(lb) {
 }
 const allPlaneIds = (lb) => (lb ? lb.squadrons.flatMap((s) => s.planeIds.filter((x) => x != null)) : []);
 
-// options.lbas (plain JSON, structured-clone safe) for runMonteCarlo; cached per signature
+// options.lbas (plain JSON, structured-clone safe) for runMonteCarlo; cached per signature + planes (two equal planes share a signature;
+// the plan shows which one)
 function toSimLbas(ctx, lb) {
-  const hit = ctx.simCache.get(lb.sig);
+  const key = `${lb.sig}|${lb.squadrons.map((q) => q.planeIds.join('.')).join('/')}`;
+  const hit = ctx.simCache.get(key);
   if (hit) return hit;
   const out = {
     squadrons: lb.squadrons.map((s, i) => ({
@@ -438,7 +440,7 @@ function toSimLbas(ctx, lb) {
     countPolicy: ctx.run.countPolicy,
   };
   if (ctx.simCache.size > 5000) ctx.simCache.clear();
-  ctx.simCache.set(lb.sig, out);
+  ctx.simCache.set(key, out);
   return out;
 }
 

@@ -1410,7 +1410,11 @@ function probeNightZuiun(E, probe) {
 //   2) 潜水舰队攻击：同样探测 rollSubFleetAttack——旗舰与 2 / 3 / 4 号舰的损伤的全部组合 × 5 种阵型 × 昼 / 夜，
 //      与内核的选舰规则（k_special_roll 的后半）逐个比较；各攻击舰的一发让引擎的 doSubFleetAttackShot 真的打一次，核对攻击力与命中率。
 // 结果按舰队的静态特征缓存（同一支舰队在一个进程里只探测一次）。
-const specialCache = new Map();
+// 1) 最后那步穷举核对（6 舰 5 档损伤 = 15,625 种组合 × 阵型 × 昼夜）另外按「编成 + 各方案的条件」记账，换装备时不重做：装备只改发动率与倍率，
+// 引擎的损伤条件不看装备；装备唯一能影响的「发动率是不是大于 0」（低等级金刚级）已经反映在方案表里，方案表也在键里。
+// 引擎以后要是加了看装备的损伤条件，键里得补上装备（tests/verify_wave124_bigport.js 给每种特攻各配几套装备做完整核对，会报出来）。
+// （用户反馈 2026-12-23：港区里有特攻旗舰时，寻优每换一件装备就重跑一遍，占整局寻优时间的一半）
+const specialCache = new Map(), specialChecked = new Set(), SPECIAL_MAX = 10000;   // （各最多这么多条，满了清空：只是重新探测 / 核对，结果不变）
 function compileSpecial(E, fleet, infos, opts, FP, base) {
   const { combat: C, constants: CT, special: SA, maps } = E; const I = C.__kc;
   const supRaw = opts.subFleetSupplies;
@@ -1418,7 +1422,7 @@ function compileSpecial(E, fleet, infos, opts, FP, base) {
   const sup = supRaw === true ? 255 : Math.min(254, Number(supRaw) || 0);   // （255 = 不限；一次出击最多十几战，254 与不限没有区别）
   const sig = JSON.stringify([sup > 0, fleet.map((x) => [x.masterId, x.stype, x.lv, x.luck, x.maxHp, x.ammoMax, x.baseTorp, x.baseFp, x.eqTorp, x.eqFp, x.eqAcc, (x.equips || []).map((e) => [e.id, e.lv || 0])])]);
   let R = specialCache.get(sig);
-  if (!R) { R = quiet(() => probeSpecial(E, fleet, sup > 0)); specialCache.set(sig, R); }
+  if (!R) { R = quiet(() => probeSpecial(E, fleet, sup > 0)); if (specialCache.size >= SPECIAL_MAX) specialCache.clear(); specialCache.set(sig, R); }
   // 参加的舰不能是空母（引擎的夜战一发对空母另有分支，内核没有做）；参加的潜艇 / 不能炮击的舰由引擎的条件自己排除
   for (const p of R.plans) for (const i of new Set([...p.atk, ...p.part])) if (infos[i].isCv || infos[i].ncv) throw unsupported(`${fleet[i].name}: 空母参加舰娘特殊攻击`);
   const b = base + K.L_SP;
@@ -1452,8 +1456,10 @@ function probeSpecial(E, fleet, withSub) {
   const SURF = [probeTarget(E, CT.STYPE.DD, 10)]; const surfTgt = () => SURF;   // （靶舰不会被这几个函数改动：只造一次）
   // 损伤 0~4 各取一个 HP（无伤 / 小破 / 中破 / 大破 / 击沉）
   const HPS = fleet.map((x) => [x.maxHp, Math.floor(x.maxHp * 0.75), Math.floor(x.maxHp / 2), Math.floor(x.maxHp / 4), 0]);
-  const hpOk = fleet.every((x, i) => HPS[i].every((hp, d) => C.dmgState({ ...x, hp }) === d));
-  const mk = (dv, ammo) => fleet.map((x, i) => ({ ...x, hp: HPS[i][dv ? dv[i] : 0], ammoPct: ammo ? ammo[i] : 100 }));
+  // 每艘舰的五种损伤状态各造一份，反复用（引擎的判定函数只读舰；冻结 = 万一以后改了舰，当场报错而不是悄悄串状态）；弹药不满的情形另造
+  const STATES = fleet.map((x, i) => HPS[i].map((hp) => Object.freeze({ ...x, hp, ammoPct: 100 })));
+  const hpOk = STATES.every((s) => s.every((x, d) => C.dmgState(x) === d));
+  const mk = (dv, ammo) => (ammo ? fleet.map((x, i) => ({ ...x, hp: HPS[i][dv ? dv[i] : 0], ammoPct: ammo[i] })) : STATES.map((s, i) => s[dv ? dv[i] : 0]));
   // 引擎在给定状态下会依次判定哪些方案：第 k 次让前 k 条都失败（随机数给一个比任何发动率都大的值）、下一条成功
   const listPlans = (F, G, phase, ns, dv, ammo, enemy) => {
     const out = [];
@@ -1524,14 +1530,19 @@ function probeSpecial(E, fleet, withSub) {
       return plans.filter((p) => ((p.forms >> F) & 1) && (p.phase & (night ? 2 : 1)) && dv.every((d, i) => d <= p.thr[i]) && (p.kind <= 7 ? surf >= 6 : surf >= 5)).map((p) => p.kind).join();
     };
     const forms = []; for (let F = 1; F <= 6; F++) if (plans.some((p) => (p.forms >> F) & 1)) forms.push(F);
-    const dv = new Array(n).fill(0);
-    const total = 5 ** n;
-    for (let code = 0; code < total; code++) {
-      let c = code; for (let i = 0; i < n; i++) { dv[i] = c % 5; c = (c - dv[i]) / 5; }
-      for (const F of forms) for (const ph of ['day', 'night']) {
-        const eng = listPlans(F, 1, ph, false, dv).map((x) => x.kind).join(), mine = mirror(F, ph === 'night', dv);
-        if (eng !== mine) throw unsupported(`特殊攻击的发动条件与内核的写法不一致（阵型 ${F}，${ph}，各舰损伤 ${dv.join('')}：引擎 [${eng}]，内核 [${mine}]）`);
+    const condKey = JSON.stringify([fleet.map((x) => [x.masterId, x.stype, x.lv, x.luck, x.maxHp]), plans.map((p) => [p.kind, p.forms, p.phase, p.thr])]);
+    if (!specialChecked.has(condKey)) {
+      const dv = new Array(n).fill(0);
+      const total = 5 ** n;
+      for (let code = 0; code < total; code++) {
+        let c = code; for (let i = 0; i < n; i++) { dv[i] = c % 5; c = (c - dv[i]) / 5; }
+        for (const F of forms) for (const ph of ['day', 'night']) {
+          const eng = listPlans(F, 1, ph, false, dv).map((x) => x.kind).join(), mine = mirror(F, ph === 'night', dv);
+          if (eng !== mine) throw unsupported(`特殊攻击的发动条件与内核的写法不一致（阵型 ${F}，${ph}，各舰损伤 ${dv.join('')}：引擎 [${eng}]，内核 [${mine}]）`);
+        }
       }
+      if (specialChecked.size >= SPECIAL_MAX) specialChecked.clear();
+      specialChecked.add(condKey);   // （不一致时已经抛出，不会记成核对过）
     }
     // 敌方的条件：清一色 PT 小鬼群时旗舰的 7 种不判定（金刚级照常）；没有水面舰时都不判定
     const pt = () => [C.cloneShipForSortie(maps.ENEMIES[1637], true)], subOnly = () => [probeTarget(E, CT.STYPE.SS, 10)];

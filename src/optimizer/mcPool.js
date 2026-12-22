@@ -5,6 +5,8 @@
 //   (src/optimizer/routeCensus.js censusChunk; spec.mapId names the map: mapDef objects carry route functions and cannot be
 //   structured-cloned, so workers look maps up by id).
 // - Wave 71b: { type: 'bench', iters, seed } = the optimizer's speed-calibration kernel (speedScale.benchKernel)
+// - Wave 125: { type: 'equip', mapId, hqLevel, requests: [{ ships, profile }] } = auto-equip runs (optimizer.autoEquipIds) on the item
+//   pool sent before ({ type: 'equipInventory', inventory }); only pool ids come back, in the order of the requests (equipBatch)
 // - runBatch(jobs) blocks the caller (Atomics.wait on a SharedArrayBuffer doorbell + receiveMessageOnPort), so the
 //   synchronous optimizers need no async refactor; results come back in job order and are bit-identical to in-thread runs.
 // - setContext() still sends one 'ctx' message per worker (the workers ignore its payload; tests use it as a round trip).
@@ -18,6 +20,11 @@ const sortie = require('../sim/sortie');
 
 const DEFAULT_MAX_WORKERS = 12; // i9-class desktop: in-process MC scaling flattens past ~12 threads (allocation-bound)
 const MAX_WORKERS = 64;
+// Wave 125: auto-equip jobs go to the first few workers only, and a worker's young generation stays small. A worker that has loaded the
+// optimizer and its data holds 200 ~ 270 MB, and more of them hardly end sooner (480 loadouts of a late-game port: in-thread 5.1 s, 4
+// workers 1.6 s, 12 workers 1.3 s); a search with 12 of them peaked at 2.6 GB, with these limits at 1.55 GB, in the same time.
+const EQUIP_WORKERS = 4;
+const WORKER_LIMITS = { maxYoungGenerationSizeMb: 16 };
 // The optimizers are synchronous, so worker 'error' / 'exit' events cannot fire while a batch blocks; a dead worker is
 // detected as a stall instead: no reply for STALL_MIN_MS (opts.stallMinMs).
 const STALL_MIN_MS = 15000;
@@ -43,7 +50,7 @@ class McPool {
     this.broken = false;
     for (let i = 0; i < n; i++) {
       const { port1, port2 } = new MessageChannel();
-      const w = new Worker(path.join(__dirname, 'mcWorker.js'), { workerData: { port: port2, sab: this.sab }, transferList: [port2] });
+      const w = new Worker(path.join(__dirname, 'mcWorker.js'), { workerData: { port: port2, sab: this.sab }, transferList: [port2], resourceLimits: WORKER_LIMITS });
       w.unref();
       w.on('error', () => { this.broken = true; });
       w.on('exit', (code) => { if (code !== 0 && !this.closed) this.broken = true; });
@@ -53,10 +60,11 @@ class McPool {
 
   get size() { return this.workers.length; }
 
-  _run(jobs) {
+  // (size: only the first `size` workers take jobs)
+  _run(jobs, size = this.workers.length) {
     if (this.broken || this.closed) throw new Error('mcPool unavailable');
     try {
-      return this._runUnsafe(jobs);
+      return this._runUnsafe(jobs, size);
     } catch (e) {
       // Any failure (post / clone error, failed job, stall) can leave replies in flight: never reuse the pool afterwards
       this.broken = true;
@@ -64,7 +72,7 @@ class McPool {
     }
   }
 
-  _runUnsafe(jobs) {
+  _runUnsafe(jobs, size) {
     const out = new Array(jobs.length);
     let next = 0, done = 0;
     const feed = (wi) => {
@@ -73,7 +81,7 @@ class McPool {
       this.workers[wi].busy = true;
       this.workers[wi].port.postMessage({ ...jobs[ji], id: ji });
     };
-    for (let wi = 0; wi < this.workers.length; wi++) feed(wi);
+    for (let wi = 0; wi < size; wi++) feed(wi);
     let lastProgress = Date.now();
     while (done < jobs.length) {
       const seen = Atomics.load(this.ctr, 0);
@@ -111,6 +119,24 @@ class McPool {
   // Run jobs; returns the job results in job order. Throws (and marks the pool broken) on any failure.
   runBatch(jobs) {
     return this._run(jobs);
+  }
+
+  // Wave 125: auto-equip runs for `requests` ({ ships, profile }), see optimizer.autoEquipIds. inventory = the item pool of the search:
+  // never changed while it runs, so every worker gets it once (_run hands its first `size` jobs to one worker each). A caller that
+  // changed it between two calls (items added or replaced, another ★ or proficiency) has it sent again (geminireview3 §105).
+  equipBatch(mapId, hqLevel, inventory, requests) {
+    const size = Math.min(this.workers.length, EQUIP_WORKERS);
+    const sent = this.inventory; // (per item: the object and its fields that do not follow from the item id)
+    if (!sent || sent.length !== inventory.length || !inventory.every((e, i) => { const x = sent[i]; return x.e === e && x.id === e.id && x.lv === e.lv && x.alv === e.alv; })) {
+      this._run(this.workers.slice(0, size).map(() => ({ type: 'equipInventory', inventory })), size);
+      this.inventory = inventory.map((e) => ({ e, id: e.id, lv: e.lv, alv: e.alv }));
+    }
+    // (two per job: a carrier fleet takes several times as long as the others)
+    const jobs = [];
+    for (let i = 0; i < requests.length; i += 2) {
+      jobs.push({ type: 'equip', mapId, hqLevel, requests: requests.slice(i, i + 2) });
+    }
+    return this._run(jobs, size).flat();
   }
 
   close() {

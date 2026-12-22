@@ -551,18 +551,19 @@ function seedWithNotice(asOf, reason, detail) {
   }
   // Seed carries per-battle observations (Wave 20 export) -> the cut-off still applies
   const key = `seed|${asOf}`;
-  if (tableMemo.has(key)) return tableMemo.get(key);
-  let tbl;
-  if (Array.isArray(seed.observations)) {
-    tbl = aggregateObservations(seed.observations, { asOf, source: 'seed' });
-    tbl.scannedMaxTs = tbl.scannedMaxTs != null ? Math.min(tbl.scannedMaxTs, seed.scannedMaxTs || Infinity) : null;
-    tbl.fingerprint.seedAsOf = seed.fingerprint.seedAsOf;
-  } else {
-    tbl = seed;
+  let tbl = tableMemo.get(key);
+  if (!tbl) {
+    if (Array.isArray(seed.observations)) {
+      tbl = aggregateObservations(seed.observations, { asOf, source: 'seed' });
+      tbl.scannedMaxTs = tbl.scannedMaxTs != null ? Math.min(tbl.scannedMaxTs, seed.scannedMaxTs || Infinity) : null;
+      tbl.fingerprint.seedAsOf = seed.fingerprint.seedAsOf;
+    } else {
+      tbl = seed;
+    }
+    tableMemo.set(key, tbl);
   }
-  if (reason) tbl.fingerprint.reason = reason;
+  if (reason) tbl.fingerprint.reason = reason; // (of this request: the notice names it)
   if (detail) tbl.fingerprint.reasonDetail = detail; else delete tbl.fingerprint.reasonDetail;
-  tableMemo.set(key, tbl);
   return tbl;
 }
 
@@ -699,7 +700,7 @@ const describeMemo = new WeakMap();
 function describeCompData(tbl, { checkLive = true, sync = true } = {}) {
   const fp = tbl && tbl.fingerprint;
   if (!fp) return { notice: null, fingerprint: null };
-  const memoKey = `${checkLive ? (sync ? 'live-sync' : 'live-async') : 'plain'}|${fp.reason || ''}`; // seed reason can change
+  const memoKey = `${checkLive ? (sync ? 'live-sync' : 'live-async') : 'plain'}|${fp.reason || ''}|${fp.reasonDetail ? `${fp.reasonDetail.code}|${fp.reasonDetail.dir}` : ''}`; // seed reason can change
   const stampOf = () => (checkLive ? liveCountStamp() : '');
   const memo = describeMemo.get(tbl);
   const hit = memo && memo[memoKey];

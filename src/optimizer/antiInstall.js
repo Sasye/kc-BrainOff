@@ -128,7 +128,7 @@ function expPen(P, A) {
 }
 const isMainGun = (e) => e.type2 === ETYPE.SMALL_GUN || e.type2 === ETYPE.MEDIUM_GUN || e.type2 === ETYPE.LARGE_GUN;
 const itemKey = (e) => (e ? `${e.id}.${e.lv || 0}` : '_');
-const shipKey = (s) => `${s.rosterId || 0}.${s.masterId || 0}.${s.baseFp != null ? s.baseFp : ''}.${s.stype || 0}`;
+const shipKey = (s) => `${s.rosterId || 0}.${s.masterId || 0}.${s.baseFp != null ? s.baseFp : ''}.${s.baseTorp != null ? s.baseTorp : ''}.${s.stype || 0}`;
 const valueMemo = new Map();
 const VALUE_MEMO_MAX = 200000;
 let valueCalls = 0;
@@ -136,7 +136,9 @@ let valueCalls = 0;
 function aiValue(ship, mainItems, exItem, targets, form = 1) {
   const list = targets && targets.list ? targets.list : [];
   if (!list.length) return 0;
-  const key = `${shipKey(ship)}|${mainItems.map(itemKey).filter((k) => k !== '_').sort().join(',')}|${itemKey(exItem)}|${targets.sig}|${form}`;
+  // (the items' order does not matter, except that a dive bomber counts only in a slot with planes: combat.js applyAntiInstallPreCap)
+  const bombers = mainItems.reduce((n, e, i) => n + (e && e.type2 === ETYPE.DIVE_BOMBER && (ship.slotPlanes || [])[i] > 0 ? 1 : 0), 0);
+  const key = `${shipKey(ship)}|${mainItems.map(itemKey).filter((k) => k !== '_').sort().join(',')}|${bombers}|${itemKey(exItem)}|${targets.sig}|${form}`;
   const hit = valueMemo.get(key);
   if (hit !== undefined) return hit;
   valueCalls++;

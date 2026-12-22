@@ -288,7 +288,8 @@ function resolveShipMasterId(sh, master) {
 // (noro6 kc-web shipValidation.ts hard-codes the same five restrictions.) The remapped type is used ONLY for legality
 // (canEquipMaster / slotAllows / canEquipExSlotMaster); eq.type2 (the raw api_type[2]) stays what every formula reads.
 const SPECIAL_EQUIP_TYPE = Object.freeze({ 128: 38, 142: 93, 151: 94, 281: 38, 460: 93, 465: 38, 467: 95, 561: 91 });
-const legalEquipType = (eq) => (eq ? SPECIAL_EQUIP_TYPE[eq.id] || eq.type2 : 0);
+const SPECIAL_TYPE_BY_ID = Uint8Array.from({ length: 1 + Math.max(...Object.keys(SPECIAL_EQUIP_TYPE).map(Number)) }, (_, id) => SPECIAL_EQUIP_TYPE[id] || 0);
+const legalEquipType = (eq) => (eq ? SPECIAL_TYPE_BY_ID[eq.id] || eq.type2 : 0);
 const hasOwnKey = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, String(k));
 // The ship's equippable type table { type: null | [allowed item ids] }: its api_mst_equip_ship entry when present (it replaces the
 // stype table), else the api_mst_stype table (every type with value 1, no item lists). null = unknown stype.
@@ -310,14 +311,40 @@ function shipEquipTypeTable(ship, master = loadShipMaster()) {
   return t;
 }
 
+// The same table for the optimizer's inner loops (a late-game port asks for ~1,500 items per slot): { kind[type] = 0 not equippable /
+// 1 every item of the type / 2 only the items of ids[type] }. Built once per hull with an api_mst_equip_ship entry, else per stype.
+function equipTypeLookup(ship) {
+  const master = loadShipMaster();
+  if (!master.equipLookup) master.equipLookup = { byHull: new Map(), byStype: new Map() };
+  const { byHull, byStype } = master.equipLookup;
+  let own = byHull.get(ship.masterId); // null = no entry of its own: the stype decides
+  if (own) return own;
+  if (own === undefined) {
+    const entry = ship.masterId ? master.shipEquipOverride[String(ship.masterId)] : null;
+    own = entry && entry.api_equip_type ? buildEquipLookup(entry.api_equip_type) : null;
+    byHull.set(ship.masterId, own);
+    if (own) return own;
+  }
+  let t = byStype.get(ship.stype);
+  if (!t) byStype.set(ship.stype, (t = buildEquipLookup(shipEquipTypeTable(ship, master))));
+  return t;
+}
+function buildEquipLookup(table) {
+  const types = Object.keys(table || {}).map(Number);
+  const kind = new Uint8Array(1 + Math.max(0, ...types)), ids = [];
+  for (const t of types) {
+    const list = table[t];
+    if (Array.isArray(list)) { kind[t] = 2; ids[t] = new Set(list); } else kind[t] = 1;
+  }
+  return { kind, ids };
+}
+
 // Official KanColle equipment compatibility check directly from api_start2.json
 function canEquipMaster(ship, eq) {
   if (!ship || !eq || !eq.type2) return false;
-  const table = shipEquipTypeTable(ship);
-  const tKey = String(legalEquipType(eq));
-  if (!hasOwnKey(table, tKey)) return false;
-  const allowedIds = table[tKey];
-  return Array.isArray(allowedIds) ? allowedIds.includes(eq.id) : true;
+  const { kind, ids } = equipTypeLookup(ship);
+  const t = legalEquipType(eq), k = kind[t];
+  return k === 1 || (k === 2 && ids[t].has(eq.id));
 }
 
 // Wave 51 (audit20 H1): per-slot equipment restrictions. api_start2 has no per-slot data (the client hard-codes it), so the
