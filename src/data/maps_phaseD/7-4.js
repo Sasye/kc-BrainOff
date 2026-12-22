@@ -29,7 +29,7 @@
 
 const { fleetCounts, prob, routeCtx, LANDING_CRAFT_RESOURCE_IDS } = require('../routeKit');
 const { withKcnav } = require('./_kcnav');
-const { STYPE } = require('../../engine/constants');
+const { STYPE } = require('../../rules/constants');
 
 const SRC_WW = 'https://wikiwiki.jp/kancolle/%E5%8D%97%E8%A5%BF%E6%B5%B7%E5%9F%9F/7-4';
 

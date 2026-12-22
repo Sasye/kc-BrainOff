@@ -241,6 +241,7 @@
       if (val('optPhase') !== 'pre' || val('optGaugeLeft') || val('optTpLeft')) adv++;
       if (val('optSeed') || val('optCompAsOf')) adv++;
       if (val('optBudget') !== '6.5') adv++;
+      if (val('optMultiStart')) adv++;
       if (val('optBanEquip') || val('optRequireEquip')) adv++;
       if (chk('optSanma') || chk('optSGuard') || chk('optVanguard') || chk('optDamcon') || chk('optNoEmpirical') || chk('optAssumeHqSub')) adv++;
       setBadge('optAccCnt_adv', adv);
@@ -442,6 +443,635 @@
       boToast(e.message || String(e), true);
     }
   }
+
+  /* -------------------- 8B. GPU ACCELERATION & NATIVE ENGINE DRAWER -------------------- */
+  let cachedGpuStatus = null;
+  let gpuDraft = null;
+  let gpuProbeBusy = false;
+  let gpuQualBusy = false;
+  let gpuLastProbe = null;
+  let gpuLastProbeError = null;
+  let gpuAdvOpen = false;
+
+  function cloneGpuDraft(cfg) {
+    const c = cfg || {};
+    return {
+      backend: c.backend || 'auto',
+      allowIntegrated: !!c.allowIntegrated,
+      threads: c.threads != null ? String(c.threads) : '',
+      fallback: c.fallback !== false,
+      qualify: c.qualify || 'all',
+      qualMode: c.qualMode || 'auto',
+      timeoutBaseMs: c.timeoutBaseMs != null ? String(c.timeoutBaseMs) : '',
+      timeoutPerSortieUs: c.timeoutPerSortieUs != null ? String(c.timeoutPerSortieUs) : '',
+      exclude: Array.isArray(c.exclude) ? c.exclude.join(', ') : '',
+    };
+  }
+
+  function isGpuDraftDirty() {
+    if (!gpuDraft || !cachedGpuStatus || !cachedGpuStatus.config) return false;
+    const saved = cloneGpuDraft(cachedGpuStatus.config);
+    return Object.keys(saved).some((k) => String(gpuDraft[k]) !== String(saved[k]));
+  }
+
+  function detectVendorClient(text) {
+    const s = String(text || '').toLowerCase();
+    if (/\bintel\b|iris|uhd|arc\b|core\(tm\)|xeon|pentium|celeron/.test(s)) return 'intel';
+    if (/\bamd\b|ryzen|radeon|epyc|athlon|threadripper|\bati\b|advanced micro/.test(s)) return 'amd';
+    if (/nvidia|geforce|\brtx\b|\bgtx\b|quadro|tesla|cuda/.test(s)) return 'nvidia';
+    return 'other';
+  }
+
+  function vendorTone(vendor) {
+    if (vendor === 'intel') return 'blue';
+    if (vendor === 'amd') return 'red';
+    return 'brown';
+  }
+
+  function resolveEngineTone(item, st) {
+    if (!item) return 'brown';
+    const devs = (st && Array.isArray(st.devices)) ? st.devices : [];
+    const cpuVendor = (st && st.cpuVendor) || 'other';
+    if (item.fallbackActive) return vendorTone(cpuVendor);
+    const kind = item.kind || '';
+    if (kind === 'cuda') return 'green';
+    if (kind === 'cpu') return vendorTone(item.vendor || cpuVendor);
+    if (kind === 'cl') {
+      const lowB = String(item.backend || '').toLowerCase();
+      const matched = devs.find((x) => String(x.backend || '').toLowerCase() === lowB)
+        || devs.find((x) => x.kind === 'cl' && item.name && x.name === item.name);
+      const isIgpu = item.integrated != null ? !!item.integrated : !!(matched && matched.integrated);
+      if (isIgpu) {
+        const v = item.vendor || (matched && matched.vendor) || detectVendorClient(item.name || item.backend);
+        return vendorTone(v);
+      }
+      return 'brown';
+    }
+    return 'brown';
+  }
+
+  function shortBackendBadge(item, st) {
+    if (!item) return 'AUTO';
+    if (item.fallbackActive) return 'CPU*';
+    if (item.kind === 'cuda') return 'CUDA';
+    if (item.kind === 'cpu') return 'CPU';
+    if (item.kind === 'cl') {
+      const devs = (st && Array.isArray(st.devices)) ? st.devices : [];
+      const lowB = String(item.backend || '').toLowerCase();
+      const matched = devs.find((x) => String(x.backend || '').toLowerCase() === lowB)
+        || devs.find((x) => x.kind === 'cl' && item.name && x.name === item.name);
+      const isIgpu = item.integrated != null ? !!item.integrated : !!(matched && matched.integrated);
+      return isIgpu ? 'iGPU' : 'OpenCL';
+    }
+    const b = String(item.backend || '').toLowerCase();
+    if (b.startsWith('cuda')) return 'CUDA';
+    if (b.startsWith('cl:')) return 'OpenCL';
+    if (b.startsWith('cpu')) return 'CPU';
+    return 'AUTO';
+  }
+
+  function localizeGpuName(name) {
+    const s = String(name || '');
+    const lang = I18N().getLang ? I18N().getLang() : 'zh';
+    if (lang === 'ja') return s.replace(/(\d+)\s*线程/g, '$1 スレッド');
+    if (lang === 'en') return s.replace(/(\d+)\s*线程/g, '$1 Threads');
+    return s;
+  }
+
+  function localizeGpuDriver(drv) {
+    const s = String(drv || '');
+    const lang = I18N().getLang ? I18N().getLang() : 'zh';
+    if (lang === 'en') return s.replace(/（/g, ' (').replace(/）/g, ')');
+    return s;
+  }
+
+  function localizeGpuStatusWord(w) {
+    const s = String(w || '').toLowerCase();
+    const lang = I18N().getLang ? I18N().getLang() : 'zh';
+    const m = {
+      passed: { zh: '通过', ja: '合格', en: 'Passed' },
+      failed: { zh: '未通过', ja: '不合格', en: 'Failed' },
+      skipped: { zh: '已跳过', ja: 'スキップ', en: 'Skipped' },
+      error: { zh: '出错', ja: 'エラー', en: 'Error' },
+      busy: { zh: '占用中', ja: '使用中', en: 'Busy' },
+    };
+    return (m[s] && m[s][lang]) || w || '-';
+  }
+
+  function localizeGpuReason(reason) {
+    const s = String(reason || '');
+    const lang = I18N().getLang ? I18N().getLang() : 'zh';
+    if (lang === 'zh' || !s) return s;
+    if (s.includes('排在已选中的后端之后')) return lang === 'ja' ? '選択済デバイスの後順のため未試行' : 'Not tried (after selected device)';
+    if (s.includes('核显默认不用')) return lang === 'ja' ? '内蔵 GPU は既定で無効' : 'iGPU disabled by default';
+    if (s.includes('被 exclude 排除')) return lang === 'ja' ? '除外キーワードに一致' : 'Skipped by exclude rule';
+    return s;
+  }
+
+  function shortDeviceLabel(name, kind, threads) {
+    if (!name) return kind === 'cpu' ? `CPU ${threads || ''}T` : 'AUTO';
+    return localizeGpuName(name)
+      .replace(/^CUDA\s+/i, 'CUDA · ')
+      .replace(/^OpenCL\s+/i, 'CL · ')
+      .replace(/NVIDIA GeForce\s+/i, '')
+      .replace(/Intel\(R\)\s+/i, 'Intel ');
+  }
+
+  function renderGpuIndicators() {
+    const t = I18N().t;
+    const topDot = document.getElementById('topGpuDot');
+    const topTag = document.getElementById('topGpuTag');
+    const sideTag = document.getElementById('sideGpuTag');
+    const sideDot = document.getElementById('sideGpuDot');
+    const sideSt = document.getElementById('sideGpuStatus');
+
+    const st = cachedGpuStatus;
+    if (!st) return;
+    if (!st.available) {
+      if (topDot) topDot.className = 'status-dot err';
+      if (sideDot) sideDot.className = 'status-dot err';
+      if (topTag) { topTag.className = 'mono gpu-text-red'; topTag.textContent = 'ERR'; }
+      if (sideTag) { sideTag.className = 'nav-count mono gpu-tone-red'; sideTag.textContent = 'ERR'; }
+      if (sideSt) sideSt.textContent = t('gpuUnavailableShort');
+      return;
+    }
+
+    const active = (st.lastEngine && !st.lastEngine.stale) ? st.lastEngine : st.predicted;
+    const kind = active ? active.kind : 'cpu';
+    const isFallback = !!(active && active.fallbackActive);
+    const tone = resolveEngineTone(active, st);
+    const badge = shortBackendBadge(active, st);
+    const dotCls = `status-dot tone-${tone}`;
+
+    if (topDot) topDot.className = dotCls;
+    if (sideDot) sideDot.className = dotCls;
+    if (topTag) { topTag.className = `mono gpu-text-${tone}`; topTag.textContent = badge; }
+    if (sideTag) { sideTag.className = `nav-count mono gpu-tone-${tone}`; sideTag.textContent = badge; }
+    if (sideSt) {
+      sideSt.textContent = isFallback
+        ? t('gpuSideFallback')
+        : shortDeviceLabel(active && active.name, kind, active && active.threads);
+    }
+  }
+
+  async function boRefreshGpuStatus() {
+    try {
+      const r = await fetch('/api/gpu');
+      if (!r.ok) return null;
+      const d = await r.json();
+      const wasDirty = isGpuDraftDirty();
+      cachedGpuStatus = d;
+      if (!gpuDraft || !wasDirty) gpuDraft = cloneGpuDraft(d.config);
+      renderGpuIndicators();
+      return d;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function boNotifyEngineInfo(info) {
+    if (!info || typeof info !== 'object') return;
+    if (cachedGpuStatus) {
+      cachedGpuStatus.lastEngine = { ...info, stale: false };
+      renderGpuIndicators();
+      if (!document.getElementById('boGpuDrawer')?.classList.contains('hidden')) {
+        renderGpuDrawerBody();
+      }
+    } else {
+      boRefreshGpuStatus();
+    }
+  }
+
+  async function boOpenGpuDrawer(show) {
+    const bd = document.getElementById('boGpuDrawer');
+    if (!bd) return;
+    bd.classList.toggle('hidden', !show);
+    if (!show) return;
+    if (!cachedGpuStatus) {
+      const body = document.getElementById('boGpuDrawerBody');
+      if (body) body.innerHTML = `<div style="padding:24px;text-align:center;color:var(--text-2);">${escHtml(I18N().t('gpuLoading'))}</div>`;
+    }
+    await boRefreshGpuStatus();
+    if (cachedGpuStatus) gpuDraft = cloneGpuDraft(cachedGpuStatus.config);
+    renderGpuDrawerBody();
+  }
+
+  function readGpuDraftPayload() {
+    const d = gpuDraft || cloneGpuDraft(cachedGpuStatus && cachedGpuStatus.config);
+    const parseOptNum = (v) => {
+      const s = String(v == null ? '' : v).trim();
+      return s === '' ? null : Number(s);
+    };
+    return {
+      backend: String(d.backend || 'auto').trim(),
+      allowIntegrated: !!d.allowIntegrated,
+      threads: parseOptNum(d.threads),
+      fallback: !!d.fallback,
+      qualify: d.qualify || 'all',
+      qualMode: d.qualMode || 'auto',
+      timeoutBaseMs: parseOptNum(d.timeoutBaseMs),
+      timeoutPerSortieUs: parseOptNum(d.timeoutPerSortieUs),
+      exclude: String(d.exclude || '').split(/[,，]+/).map((s) => s.trim()).filter(Boolean),
+    };
+  }
+
+  function boGpuFieldChange(field, value) {
+    if (!gpuDraft) gpuDraft = cloneGpuDraft(cachedGpuStatus && cachedGpuStatus.config);
+    gpuDraft[field] = value;
+    renderGpuDrawerBody();
+  }
+
+  function boGpuInputChange(field, value) {
+    if (!gpuDraft) gpuDraft = cloneGpuDraft(cachedGpuStatus && cachedGpuStatus.config);
+    gpuDraft[field] = value;
+    const badge = document.getElementById('gpuUnsavedBadge');
+    if (badge) badge.classList.toggle('hidden', !isGpuDraftDirty());
+  }
+
+  function boPickGpuDevice(backendSpec) {
+    if (!gpuDraft) gpuDraft = cloneGpuDraft(cachedGpuStatus && cachedGpuStatus.config);
+    gpuDraft.backend = backendSpec === 'cpu' || /^cpu:/i.test(String(backendSpec)) ? 'cpu' : String(backendSpec || 'auto');
+    renderGpuDrawerBody();
+  }
+
+  async function boSaveGpuConfig() {
+    const t = I18N().t;
+    try {
+      const payload = readGpuDraftPayload();
+      const r = await fetch('/api/gpu/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const d = await r.json();
+      if (!r.ok || d.error) throw new Error(d.error || 'HTTP ' + r.status);
+      cachedGpuStatus = d;
+      gpuDraft = cloneGpuDraft(d.config);
+      renderGpuIndicators();
+      renderGpuDrawerBody();
+      boToast(t('gpuToastSaved'));
+    } catch (e) {
+      boToast(e.message || String(e), true);
+    }
+  }
+
+  async function boResetGpuConfig() {
+    const t = I18N().t;
+    try {
+      const r = await fetch('/api/gpu/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reset: true }),
+      });
+      const d = await r.json();
+      if (!r.ok || d.error) throw new Error(d.error || 'HTTP ' + r.status);
+      cachedGpuStatus = d;
+      gpuDraft = cloneGpuDraft(d.config);
+      gpuLastProbe = null;
+      gpuLastProbeError = null;
+      renderGpuIndicators();
+      renderGpuDrawerBody();
+      boToast(t('gpuToastReset'));
+    } catch (e) {
+      boToast(e.message || String(e), true);
+    }
+  }
+
+  async function boProbeGpuEngine() {
+    if (gpuProbeBusy) return;
+    const t = I18N().t;
+    gpuProbeBusy = true;
+    gpuLastProbeError = null;
+    renderGpuDrawerBody();
+    try {
+      const payload = { config: readGpuDraftPayload() };
+      const r = await fetch('/api/gpu/probe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const d = await r.json();
+      if (!r.ok || d.error) throw new Error(d.error || 'HTTP ' + r.status);
+      gpuLastProbe = { ...(d.probe || {}), elapsedMs: d.elapsedMs };
+      if (d.status) {
+        cachedGpuStatus = d.status;
+        renderGpuIndicators();
+      }
+      boToast(t('gpuToastProbeOk', gpuLastProbe.name || gpuLastProbe.backend || '-'));
+    } catch (e) {
+      gpuLastProbe = null;
+      gpuLastProbeError = e.message || String(e);
+      boToast(gpuLastProbeError, true);
+    } finally {
+      gpuProbeBusy = false;
+      renderGpuDrawerBody();
+    }
+  }
+
+  async function boRebuildQualSet() {
+    if (gpuQualBusy) return;
+    const t = I18N().t;
+    gpuQualBusy = true;
+    renderGpuDrawerBody();
+    try {
+      const r = await fetch('/api/gpu/qual-reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const d = await r.json();
+      if (!r.ok || d.error) throw new Error(d.error || 'HTTP ' + r.status);
+      if (d.status) {
+        cachedGpuStatus = d.status;
+        renderGpuIndicators();
+      }
+      const res = d.result || {};
+      boToast(res.status === 'none'
+        ? t('gpuToastQualNone')
+        : t('gpuToastQualBuilt', res.batches || 0, res.loadouts || 0, res.ms || 0));
+    } catch (e) {
+      boToast(e.message || String(e), true);
+    } finally {
+      gpuQualBusy = false;
+      renderGpuDrawerBody();
+    }
+  }
+
+  async function boClearGpuQualCache() {
+    const t = I18N().t;
+    try {
+      const r = await fetch('/api/gpu/qual-cache-clear', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const d = await r.json();
+      if (!r.ok || d.error) throw new Error(d.error || 'HTTP ' + r.status);
+      if (d.status) {
+        cachedGpuStatus = d.status;
+        renderGpuIndicators();
+      }
+      renderGpuDrawerBody();
+      boToast(t('gpuToastCacheCleared'));
+    } catch (e) {
+      boToast(e.message || String(e), true);
+    }
+  }
+
+  function renderGpuDrawerBody() {
+    const body = document.getElementById('boGpuDrawerBody');
+    if (!body) return;
+    const t = I18N().t;
+    const st = cachedGpuStatus;
+
+    const hdrHtml = `
+      <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;border-bottom:1px solid var(--border);">
+        <div style="font-size:14.5px;font-weight:800;">${escHtml(t('gpuDrawerTitle'))}</div>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn-sec btn-sm" onclick="boOpenGpuDrawer(true)">${escHtml(t('poiRefresh'))}</button>
+          <button type="button" class="btn-sec btn-icon" style="width:26px;height:26px;" onclick="boOpenGpuDrawer(false)">×</button>
+        </div>
+      </div>`;
+
+    if (!st) {
+      body.innerHTML = hdrHtml + `<div class="banner banner-warn">${escHtml(t('gpuLoadFailed'))}</div>`;
+      return;
+    }
+
+    if (!st.available) {
+      body.innerHTML = hdrHtml + `
+        <div class="banner banner-err">
+          <div><b>${escHtml(t('gpuUnavailableTitle'))}</b></div>
+          <div style="margin-top:4px;">${escHtml(st.error || '-')}</div>
+        </div>`;
+      return;
+    }
+
+    const d = gpuDraft || cloneGpuDraft(st.config);
+    const dirty = isGpuDraftDirty();
+    const active = (st.lastEngine && !st.lastEngine.stale) ? st.lastEngine : st.predicted;
+    const isVerified = !!(st.lastEngine && !st.lastEngine.stale);
+    const defThreads = (st.layout && st.layout.defaultThreads) || 4;
+    const devices = Array.isArray(st.devices) ? st.devices : [];
+
+    // Status summary strip
+    const activeTone = resolveEngineTone(active, st);
+    const activeTagCls = `gpu-tag gpu-tone-${activeTone}`;
+    const summaryHtml = `
+      <div class="gpu-summary">
+        <div class="gpu-sum-row">
+          <span class="gpu-sum-k">${escHtml(isVerified ? t('gpuCurActive') : t('gpuCurPredicted'))}</span>
+          <span class="${activeTagCls} mono">${escHtml(active ? (localizeGpuName(active.name) || active.backend) : '-')}</span>
+        </div>
+        <div class="gpu-sum-meta mono">
+          <span>${escHtml(t('gpuKernelSha'))}: ${escHtml(st.kernelSha || '-')}</span>
+          <span>${escHtml(t('gpuLogicalCpus', st.logicalCpus || '?'))}</span>
+          <span>${escHtml(t('gpuDefaultThreads', defThreads))}</span>
+        </div>
+        ${st.lastEngine && st.lastEngine.fallbackActive
+          ? `<div class="banner banner-warn" style="margin:6px 0 0;padding:6px 9px;font-size:11.5px;">${escHtml(t('gpuFallbackNotice', st.lastEngine.lastFallbackReason || '-'))}</div>`
+          : ''}
+      </div>`;
+
+    // Detected hardware list
+    const qualPill = (dev) => {
+      if (!dev.gpu) return `<span class="gpu-qtag muted">—</span>`;
+      if (dev.qualStatus === 'passed') return `<span class="gpu-qtag ok">${escHtml(t('gpuQualPassed'))}</span>`;
+      if (dev.qualStatus === 'failed') return `<span class="gpu-qtag err" title="${escHtml(dev.qualWhy || '')}">${escHtml(t('gpuQualFailed'))}</span>`;
+      return `<span class="gpu-qtag warn">${escHtml(t('gpuQualUntested'))}</span>`;
+    };
+    const hwBadge = (dev) => {
+      if (!dev.gpu) {
+        const ct = vendorTone(dev.vendor || st.cpuVendor);
+        return `<span class="gpu-ktag gpu-tone-${ct}">CPU</span>`;
+      }
+      const k = dev.kind === 'cuda' ? 'CUDA' : 'OpenCL';
+      const kTone = dev.kind === 'cuda' ? 'green' : 'brown';
+      const tp = dev.integrated ? t('gpuTypeIgpu') : t('gpuTypeDgpu');
+      const tpCls = dev.integrated
+        ? `gpu-tone-${vendorTone(dev.vendor || detectVendorClient(dev.name))}`
+        : 'dgpu';
+      return `<span class="gpu-ktag gpu-tone-${kTone}">${escHtml(k)}</span><span class="gpu-ktag ${tpCls}">${escHtml(tp)}</span>`;
+    };
+    const isDevSelected = (dev) => {
+      if (d.backend === 'auto') return false;
+      if (!dev.gpu) return d.backend === 'cpu' || /^cpu:/i.test(d.backend);
+      return d.backend.toLowerCase() === String(dev.backend || '').toLowerCase();
+    };
+    const devRowsHtml = devices.map((dev) => {
+      const sel = isDevSelected(dev);
+      const clickVal = dev.gpu ? dev.backend : 'cpu';
+      return `
+        <div class="gpu-dev-row ${sel ? 'selected' : ''}" onclick="boPickGpuDevice('${escHtml(clickVal)}')" title="${escHtml(t('gpuClickToSelect'))}">
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+              ${hwBadge(dev)}
+              <b style="font-size:12px;">${escHtml(localizeGpuName(dev.name))}</b>
+            </div>
+            ${dev.driver ? `<div class="mono" style="font-size:10.5px;color:var(--text-3);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(localizeGpuDriver(dev.driver))}</div>` : ''}
+          </div>
+          <div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex-shrink:0;">
+            ${qualPill(dev)}
+            ${sel ? `<span class="mono" style="font-size:10px;color:var(--accent);font-weight:700;">${escHtml(t('gpuSelectedTag'))}</span>` : ''}
+          </div>
+        </div>`;
+    }).join('');
+
+    // Backend select options
+    const gpuDevs = devices.filter((x) => x.gpu);
+    const knownVals = new Set(['auto', 'cpu', ...gpuDevs.map((x) => x.backend)]);
+    const backendOptsHtml = [
+      `<option value="auto"${d.backend === 'auto' ? ' selected' : ''}>${escHtml(t('gpuOptAuto'))}</option>`,
+      ...gpuDevs.map((dev) => {
+        const tag = dev.integrated ? t('gpuTypeIgpu') : t('gpuTypeDgpu');
+        return `<option value="${escHtml(dev.backend)}"${d.backend === dev.backend ? ' selected' : ''}>${escHtml(dev.name)} (${escHtml(tag)})</option>`;
+      }),
+      `<option value="cpu"${d.backend === 'cpu' ? ' selected' : ''}>${escHtml(t('gpuOptCpuOnly'))}</option>`,
+      ...(!knownVals.has(d.backend) ? [`<option value="${escHtml(d.backend)}" selected>${escHtml(d.backend)}</option>`] : []),
+    ].join('');
+
+    const isAutoMode = d.backend === 'auto';
+
+    // Qualification Set status
+    const qs = st.qualSet || {};
+    const qualSetHtml = qs.building || gpuQualBusy
+      ? `<div class="gpu-qual-row"><span class="spinner"></span><span style="font-size:12px;color:var(--accent);">${escHtml(t('gpuQualBuilding'))}</span></div>`
+      : qs.ok
+        ? `<div class="gpu-qual-row"><span class="gpu-qtag ok">${escHtml(t('gpuQualSetReady'))}</span><span class="mono" style="font-size:11.5px;color:var(--text-2);">${escHtml(t('gpuQualSetStats', qs.batches, Number(qs.sorties || 0).toLocaleString()))}</span></div>`
+        : `<div class="gpu-qual-row"><span class="gpu-qtag warn">${escHtml(t('gpuQualSetMissing'))}</span><span style="font-size:11.5px;color:var(--text-2);">${escHtml(qs.why || t('gpuQualSetMissingHint'))}</span></div>`;
+
+    // Probe result card
+    let probeHtml = '';
+    if (gpuProbeBusy) {
+      probeHtml = `<div class="run-status-bar running" style="margin-top:8px;"><span class="spinner"></span><span>${escHtml(t('gpuProbing'))}</span></div>`;
+    } else if (gpuLastProbeError) {
+      probeHtml = `<div class="banner banner-err" style="margin-top:8px;margin-bottom:0;font-size:12px;">${escHtml(t('gpuProbeErr', gpuLastProbeError))}</div>`;
+    } else if (gpuLastProbe) {
+      const pr = gpuLastProbe;
+      const qualTxt = pr.qualification
+        ? `${localizeGpuStatusWord(pr.qualification.status)}${pr.qualification.cached ? ' (' + t('gpuCached') + ')' : ''}${pr.qualification.ms ? ' ' + pr.qualification.ms + 'ms' : ''}`
+        : t('gpuNotRequired');
+      const triedRows = (pr.tried || []).map((trItem) => `
+        <div class="gpu-tried-row ${trItem.chosen ? 'chosen' : ''}">
+          <span class="mono" style="font-weight:700;">${trItem.chosen ? '✓' : '·'} ${escHtml(localizeGpuName(trItem.name || trItem.backend))}</span>
+          <span style="color:var(--text-2);font-size:11px;">${escHtml(trItem.chosen ? `${t('gpuChosen')} (${trItem.openMs}ms)` : (localizeGpuReason(trItem.reason) || '-'))}</span>
+        </div>`).join('');
+      probeHtml = `
+        <div class="gpu-probe-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">
+            <b style="font-size:12px;color:var(--ok);">${escHtml(t('gpuProbePassTitle'))}</b>
+            <span class="mono" style="font-size:11px;color:var(--text-2);">${escHtml(pr.openMs)}ms · 64 ${escHtml(t('gpuProbeSampleRun'))} ${escHtml(pr.sampleRunMs)}ms</span>
+          </div>
+          <div class="mono" style="font-size:12px;font-weight:700;margin-bottom:4px;">${escHtml(localizeGpuName(pr.name || pr.backend))}</div>
+          <div style="font-size:11.5px;color:var(--text-2);display:flex;flex-wrap:wrap;gap:8px;">
+            <span>${escHtml(t('gpuSelfTestLbl'))}: <b>${escHtml(localizeGpuStatusWord(pr.selfTestStatus))}</b></span>
+            <span>${escHtml(t('gpuQualLbl'))}: <b>${escHtml(qualTxt)}</b></span>
+            ${pr.cache ? `<span>OpenCL Cache: <b>${escHtml(pr.cache.status)}</b></span>` : ''}
+          </div>
+          ${triedRows ? `<details class="details-block" style="margin-top:6px;"><summary>${escHtml(t('gpuTriedSummary', pr.tried.length))}</summary><div style="margin-top:5px;display:flex;flex-direction:column;gap:3px;">${triedRows}</div></details>` : ''}
+        </div>`;
+    }
+
+    body.innerHTML = `
+      ${hdrHtml}
+      ${summaryHtml}
+
+      <div class="gpu-sec">
+        <div class="gpu-sec-title">
+          <span>${escHtml(t('gpuSecDevices'))}</span>
+          ${d.backend !== 'auto' ? `<button type="button" class="acc-bulk-btn" onclick="boPickGpuDevice('auto')">${escHtml(t('gpuBackToAuto'))}</button>` : ''}
+        </div>
+        <div class="gpu-dev-list">${devRowsHtml}</div>
+      </div>
+
+      <div class="gpu-sec">
+        <div class="gpu-sec-title">
+          <span>${escHtml(t('gpuSecSettings'))}</span>
+          <span id="gpuUnsavedBadge" class="mono${dirty ? '' : ' hidden'}" style="font-size:10.5px;color:var(--accent);font-weight:700;">${escHtml(t('gpuUnsavedTag'))}</span>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:9px;">
+          <div class="field">
+            <label for="gpuBackendSel">${escHtml(t('gpuLblBackend'))}</label>
+            <select id="gpuBackendSel" onchange="boGpuFieldChange('backend', this.value)">${backendOptsHtml}</select>
+          </div>
+          <div class="field">
+            <label for="gpuThreadsInp">${escHtml(t('gpuLblThreads'))}</label>
+            <input id="gpuThreadsInp" class="mono" type="number" min="1" max="256" value="${escHtml(d.threads)}" placeholder="${escHtml(t('gpuPhThreads', defThreads, st.logicalCpus || '?'))}" oninput="boGpuInputChange('threads', this.value)" />
+            <div style="font-size:11px;color:var(--text-3);">${escHtml(t('gpuHintThreads'))}</div>
+          </div>
+          <label class="check" style="padding:2px 0;${isAutoMode ? '' : 'opacity:0.55;'}">
+            <input type="checkbox" id="gpuAllowIgpuChk" ${d.allowIntegrated ? 'checked' : ''} ${isAutoMode ? '' : 'disabled'} onchange="boGpuFieldChange('allowIntegrated', this.checked)" />
+            <span>${escHtml(t('gpuLblAllowIgpu'))}</span>
+          </label>
+          <div style="font-size:11px;color:var(--text-3);margin-top:-6px;padding-left:20px;">${escHtml(t('gpuHintAllowIgpu'))}</div>
+          <label class="check" style="padding:2px 0;">
+            <input type="checkbox" id="gpuFallbackChk" ${d.fallback ? 'checked' : ''} onchange="boGpuFieldChange('fallback', this.checked)" />
+            <span>${escHtml(t('gpuLblFallback'))}</span>
+          </label>
+
+          <details class="details-block" style="margin-top:2px;" ${gpuAdvOpen ? 'open' : ''} ontoggle="boSetGpuAdvOpen(this.open)">
+            <summary>${escHtml(t('gpuSecAdvanced'))}</summary>
+            <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+              <div class="grid-2" style="grid-template-columns:1fr 1fr;gap:8px;">
+                <div class="field">
+                  <label for="gpuQualifySel">${escHtml(t('gpuLblQualify'))}</label>
+                  <select id="gpuQualifySel" onchange="boGpuFieldChange('qualify', this.value)">
+                    <option value="all"${d.qualify === 'all' ? ' selected' : ''}>${escHtml(t('gpuQualifyAll'))}</option>
+                    <option value="igpu"${d.qualify === 'igpu' ? ' selected' : ''}>${escHtml(t('gpuQualifyIgpu'))}</option>
+                    <option value="none"${d.qualify === 'none' ? ' selected' : ''}>${escHtml(t('gpuQualifyNone'))}</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="gpuQualModeSel">${escHtml(t('gpuLblQualMode'))}</label>
+                  <select id="gpuQualModeSel" onchange="boGpuFieldChange('qualMode', this.value)">
+                    <option value="auto"${d.qualMode === 'auto' ? ' selected' : ''}>${escHtml(t('gpuQualModeAuto'))}</option>
+                    <option value="cached-only"${d.qualMode === 'cached-only' ? ' selected' : ''}>${escHtml(t('gpuQualModeCached'))}</option>
+                    <option value="rerun"${d.qualMode === 'rerun' ? ' selected' : ''}>${escHtml(t('gpuQualModeRerun'))}</option>
+                  </select>
+                </div>
+              </div>
+              <div class="grid-2" style="grid-template-columns:1fr 1fr;gap:8px;">
+                <div class="field">
+                  <label for="gpuToBaseInp">${escHtml(t('gpuLblTimeoutBase'))}</label>
+                  <input id="gpuToBaseInp" class="mono" type="number" min="0" max="86400000" value="${escHtml(d.timeoutBaseMs)}" placeholder="20000" oninput="boGpuInputChange('timeoutBaseMs', this.value)" />
+                </div>
+                <div class="field">
+                  <label for="gpuToPerInp">${escHtml(t('gpuLblTimeoutPer'))}</label>
+                  <input id="gpuToPerInp" class="mono" type="number" min="0" max="1000000" value="${escHtml(d.timeoutPerSortieUs)}" placeholder="100" oninput="boGpuInputChange('timeoutPerSortieUs', this.value)" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="gpuExcludeInp">${escHtml(t('gpuLblExclude'))}</label>
+                <input id="gpuExcludeInp" type="text" value="${escHtml(d.exclude)}" placeholder="${escHtml(t('gpuPhExclude'))}" oninput="boGpuInputChange('exclude', this.value)" />
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px;border-top:1px solid var(--border-subtle);">
+                <span class="mono" style="font-size:11px;color:var(--text-3);">${escHtml(t('gpuCacheCount', st.qualCacheEntries || 0))}</span>
+                <button type="button" class="btn-sec btn-sm" onclick="boClearGpuQualCache()">${escHtml(t('gpuBtnClearCache'))}</button>
+              </div>
+            </div>
+          </details>
+
+          <div style="display:flex;gap:8px;margin-top:4px;">
+            <button type="button" class="btn" style="flex:1;" onclick="boSaveGpuConfig()">${escHtml(t('gpuBtnSave'))}</button>
+            <button type="button" class="btn-sec" onclick="boResetGpuConfig()">${escHtml(t('gpuBtnReset'))}</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="gpu-sec">
+        <div class="gpu-sec-title"><span>${escHtml(t('gpuSecQualAndTest'))}</span></div>
+        ${qualSetHtml}
+        <div style="font-size:11px;color:var(--text-3);margin:5px 0 8px;">${escHtml(t('gpuQualExplain'))}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn-sec btn-accent" style="flex:1;" ${gpuProbeBusy ? 'disabled' : ''} onclick="boProbeGpuEngine()">${escHtml(t('gpuBtnProbe'))}</button>
+          <button type="button" class="btn-sec" style="flex:1;" ${gpuQualBusy || qs.building ? 'disabled' : ''} onclick="boRebuildQualSet()">${escHtml(qs.ok ? t('gpuBtnRebuildQual') : t('gpuBtnBuildQual'))}</button>
+        </div>
+        ${probeHtml}
+      </div>
+    `;
+  }
+
+  function boSetGpuAdvOpen(v) { gpuAdvOpen = !!v; }
 
   /* -------------------- 9. SEARCHABLE SHIP & EQUIP PICKERS -------------------- */
   const PICKER = { mode: null, slotIdx: 0, eqIdx: 0, q: '', cat: 'ALL' };
@@ -681,6 +1311,10 @@
       global.renderSupportPanel('opt');
       global.renderSupportPanel('sim');
     }
+    if (typeof global.refreshSupportPushUi === 'function') {
+      global.refreshSupportPushUi('opt');
+      global.refreshSupportPushUi('sim');
+    }
     if (typeof global.renderLbasPanel === 'function' && global.MAPS_BY_ID && Object.keys(global.MAPS_BY_ID).length) {
       global.renderLbasPanel('opt');
       global.renderLbasPanel('sim');
@@ -692,12 +1326,15 @@
     if (typeof global.renderLastOptData === 'function') global.renderLastOptData();
     if (typeof global.renderLastSimData === 'function') global.renderLastSimData();
     if (!document.getElementById('boPlanDrawer')?.classList.contains('hidden')) renderPlanDrawerBody();
+    renderGpuIndicators();
+    if (!document.getElementById('boGpuDrawer')?.classList.contains('hidden')) renderGpuDrawerBody();
     if (PICKER.mode) openPickerShell();
   };
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (PICKER.mode) boClosePicker();
+      else if (!document.getElementById('boGpuDrawer')?.classList.contains('hidden')) boOpenGpuDrawer(false);
       else if (!document.getElementById('boPlanDrawer')?.classList.contains('hidden')) boOpenPlanDrawer(false);
     }
   });
@@ -721,6 +1358,7 @@
     applyTheme(document.documentElement.getAttribute('data-theme') || detectInitialTheme());
     I18N().applyDomTranslations();
     boRefreshPlanCount();
+    boRefreshGpuStatus();
   });
 
   // Export globals
@@ -743,6 +1381,18 @@
   global.boSelectPoiPlan = boSelectPoiPlan;
   global.boRemovePoiPlan = boRemovePoiPlan;
   global.boClearPoiPlans = boClearPoiPlans;
+  global.boRefreshGpuStatus = boRefreshGpuStatus;
+  global.boNotifyEngineInfo = boNotifyEngineInfo;
+  global.boOpenGpuDrawer = boOpenGpuDrawer;
+  global.boGpuFieldChange = boGpuFieldChange;
+  global.boGpuInputChange = boGpuInputChange;
+  global.boPickGpuDevice = boPickGpuDevice;
+  global.boSaveGpuConfig = boSaveGpuConfig;
+  global.boResetGpuConfig = boResetGpuConfig;
+  global.boProbeGpuEngine = boProbeGpuEngine;
+  global.boRebuildQualSet = boRebuildQualSet;
+  global.boClearGpuQualCache = boClearGpuQualCache;
+  global.boSetGpuAdvOpen = boSetGpuAdvOpen;
   global.boOpenShipPicker = boOpenShipPicker;
   global.boOpenEquipPicker = boOpenEquipPicker;
   global.boClosePicker = boClosePicker;

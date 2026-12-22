@@ -4547,7 +4547,7 @@ function simulateBattleVsCombined(allyFleet, mainFleet, escortFleet, options = {
 
 module.exports = {
   DETECTION, detectionFailProb, fleetDetectionLoS, // Wave 59
-  // Phase L (LBAS, design_lbas §2.2): read-only helpers for src/engine/lbas.js (same functions the fleet code uses, so the
+  // Phase L (LBAS, design_lbas §2.2): read-only helpers for src/rules/lbas.js (same functions the fleet code uses, so the
   // LBAS formulas share the RNG helpers, the soft cap and the plane-type set).
   isAnyPlane,
   isAirCombatPlane, // Wave 104 (support.js: the planes of a support fleet's Stage 1)

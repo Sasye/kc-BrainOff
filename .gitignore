@@ -2,3 +2,6 @@ node_modules/
 *.tgz
 .DS_Store
 Thumbs.db
+# native kernel build outputs (built by CI)
+src/kcsim/out/
+src/kcsim/kernel/qual_set.bin

@@ -8,7 +8,7 @@
 //     so a refresh only gunzips new / changed files;
 //   * observations are aggregated in memory into the same table shape as data/empirical_comp_weights.json
 //     ({ maps: { mapId: { node: { total, hqMin, hqMax, byHq: { hq: { shipsCsv: n } } } } }, hqRange, nBattles, ... })
-//     which src/engine/sortie.js applyEmpiricalCompWeights consumes;
+//     which src/sim/sortie.js applyEmpiricalCompWeights consumes;
 //   * a cut-off time (asOf, ms) keeps results reproducible: only observations with ts <= asOf are aggregated;
 //   * without a readable poi directory (or with source = 'seed') the bundled seed table data/empirical_comp_weights.json is used.
 //
@@ -395,7 +395,7 @@ function aggregateObservations(observations, { asOf = null, scannedTs = null, so
     dateRange: nBattles > 0 && Number.isFinite(minTs) ? [iso(minTs).slice(0, 10), iso(maxTs).slice(0, 10)] : null,
     scannedMaxDate: scannedMaxTs > 0 ? iso(scannedMaxTs).slice(0, 10) : null,
     scannedMaxTs: scannedMaxTs > 0 ? scannedMaxTs : null,
-    // Legacy hard-window model parameters (model 'window'; see src/engine/sortie.js applyEmpiricalCompWeights)
+    // Legacy hard-window model parameters (model 'window'; see src/sim/sortie.js applyEmpiricalCompWeights)
     alpha: 0.5,
     hqWindow: [-10, 5],
     minSamples: 10,

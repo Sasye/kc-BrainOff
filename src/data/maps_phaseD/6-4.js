@@ -30,7 +30,7 @@
 //   START, 長門改二 + 陸奥改二: the pair is excepted from 「戦艦級2隻」 (ww since 2019-02-27; KCNav BB BB CL DD DD DD fast -> B 553/553).
 
 const { fleetCounts } = require('../routeKit');
-const { STYPE } = require('../../engine/constants');
+const { STYPE } = require('../../rules/constants');
 
 const SRC_WW = 'https://wikiwiki.jp/kancolle/%E4%B8%AD%E9%83%A8%E6%B5%B7%E5%9F%9F/6-4';
 const ROUTE_SHIPS = ['秋津洲', '如月', '長門改二', '陸奥改二'];
@@ -90,7 +90,7 @@ function route(cur, fleet) {
 
 // ---- Enemy comps: KCNav weights by gauge phase x HQ band (mapspec 6-4 「Recommended weights」; data/kcnav/6-4.json) -----------
 // Phases: pre = gauge levels 5..2 left, final = level 1 (最終形態), post = cleared. Shares in % of each phase pool, KCNav
-// enemycomps 2020-04-01~2026-11-30 (scripts/verify_wave32_6-4.js recomputes every number below from data/kcnav/6-4.json).
+// enemycomps 2020-04-01~2026-11-30 (tests/verify_wave32_6-4.js recomputes every number below from data/kcnav/6-4.json).
 // HQ bands (weightByHq maxHq 100 / 110 / 119 / 120), ONE rule for every node and phase: a KCNav HQ band is used on its own when it
 //   holds n >= 25 battles; a smaller band takes the shares of the nearest band with n >= 25 (ties -> the lower HQ band) ("?").
 //   pre bands exist for A B C E I J K M N, final-form bands for J K N (all other pools: all-HQ shares). A comp at 0% in an own band

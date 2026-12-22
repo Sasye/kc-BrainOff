@@ -6,22 +6,25 @@ const {
   ANTI_INSTALL_DB_IDS, WG42_ID, TYPE4_ROCKET_ID, TYPE4_ROCKET_CONC_ID,
   MORTAR_ID, MORTAR_CONC_ID, TOKU_DAIHATSU_IDS, DAIHATSU_TANK_IDS,
   DAIHATSU_11TH_REG_ID, DAIHATSU_M4A1_ID, DAIHATSU_TYPE1_ID, AMP_TANK_IDS, FORMATIONS,
-} = require('../engine/constants');
-const { findTouchArrangements, describeTouchPlan, isPtImp, staticTouchSetups, touchValueOf } = require('../engine/specialAttacks');
-const { createMcPool, defaultWorkerCount } = require('../engine/mcPool');
-const { calcSlotAirPower, calcFleetAirPower, calcFleetLoS33, cloneShipForSortie, nightPlaneKind, canOASW, isPtBoat } = require('../engine/combat');
-const { runMonteCarlo, filterNodeComps, resolveCompTableForOptions, resolveCompModel, compModelOptsFrom, NO_COMP_TABLE, resolveGaugeLeft, resolveTpLeft, mixedSubNodes } = require('../engine/sortie');
+} = require('../rules/constants');
+const { findTouchArrangements, describeTouchPlan, isPtImp, staticTouchSetups, touchValueOf } = require('../rules/specialAttacks');
+const KS = require('../sim/kernelSim'); // Block 9 B: every sortie runs on the native kernel
+const { calcSlotAirPower, calcFleetAirPower, calcFleetLoS33, cloneShipForSortie, nightPlaneKind, canOASW, isPtBoat } = require('../rules/combat');
+const { filterNodeComps, resolveCompTableForOptions, resolveCompModel, compModelOptsFrom, NO_COMP_TABLE, resolveGaugeLeft, resolveTpLeft, mixedSubNodes } = require('../sim/sortie');
 // Wave 61: transport (TP) gauges -- TP tables / ladder for the TP objective's equipment step (gated on objective 'tp')
-const TR = require('../engine/transport');
-const { pairedCompare, buildVsTop1, mulberry32, withRng } = require('../engine/rng');
+const TR = require('../rules/transport');
+const { pairedCompare, buildVsTop1, mulberry32, withRng } = require('../rules/rng');
 const { MAPS, ENEMIES } = require('../data/maps');
 // Phase D (E1 / E2): route context for the pure route walks + branch-choice validation
-const { makeRouteCtx, resolveRouteChoices } = require('../data/routeKit');
+const { makeRouteCtx, resolveRouteChoices, ROUTE_COUNTS_MEMO } = require('../data/routeKit');
+// Block 9 B: the probing walks below call mapDef.route with one fleet many times; tagging the (never mutated) fleet array with
+// ROUTE_COUNTS_MEMO lets routeKit count its ship types once (the census mechanism, Wave 66) -- same values, no recount per step.
+const memoFleet = (fleet) => { fleet[ROUTE_COUNTS_MEMO] = new Map(); return fleet; };
 const { canEquipMaster, canEquipExSlotMaster, canEquipInSlot, hasSlotRestrictions, shipIdentityKey, matchesShipQuery } = require('../data/portLoader');
 const { calcEquipFitScoreBonus, CL_OVERWEIGHT_203_IDS } = require('../data/equipBonuses');
 const FC = require('./fleetConstraints');
 // Wave 27 (Phase B): resource weights / bucket threshold / --compare-sparkle
-const CM = require('../engine/costModel');
+const CM = require('../sim/costModel');
 // Wave 28 (Phase C): shared objectives (nodeS / kills count objectives) and equipment rules
 const OBJ = require('./objectives');
 const ER = require('./equipRules');
@@ -53,7 +56,7 @@ const isAircraftEq = (e) => !!e && (
 // Carrier night air attack (CNAA) gear: 夜間作戦航空要員 (258) / +熟練甲板員 (259); intrinsic night carriers need no NOAP
 // (545 Saratoga Mk.II / 599 赤城改二戊 / 610 加賀改二戊 / 883 龍鳳改二戊 / 1036 Independence改 / 1008 しまね丸改, same list as combat.js).
 const NOAP_IDS = new Set([258, 259]);
-const INTRINSIC_NIGHT_CARRIER_IDS = new Set([545, 599, 610, 883, 1036, 1008]);
+const INTRINSIC_NIGHT_CARRIER_IDS = EA.INTRINSIC_NIGHT_CARRIER_IDS;
 const isNoapEq = (e) => !!e && NOAP_IDS.has(e.id);
 const NIGHT_PLANE_KINDS = new Set(['NF', 'NTB', 'NDB']);
 const isNightPlaneEq = (e) => !!e && NIGHT_PLANE_KINDS.has(nightPlaneKind(e));
@@ -312,9 +315,26 @@ function airLevelTarget(level, maxEnemyFP) {
   if (level === 'none' || !(maxEnemyFP > 0)) return 0;
   return Math.ceil((Math.floor((maxEnemyFP * (level === 'parity' ? 2 : 1)) / 3) + 1) * 1.15);
 }
+// (geminireview3 §100: memoised. The walk is seeded and the routes read a ship's type / speed / master id and her gear only, so the
+// peak is a function of those; Stage 3 asks for the same fleets again in every replay of an elite's search -- 13 s of a 75 s
+// land-base run, 6-4 final. Per map definition OBJECT: tests derive maps with the same id.)
+const maxEnemyApCache = new WeakMap(); // mapDef -> Map(key -> peak)
+const MAX_ENEMY_AP_CACHE = 20000;
+const routeTraits = (s) => `${s.stype}:${s.speed}:${s.masterId || 0}:${(s.equips || []).map((e) => (e ? `${e.id}/${e.type2}/${e.lv || 0}` : '')).join(',')}:${s.exEquip ? `${s.exEquip.id}/${s.exEquip.lv || 0}` : ''}`;
 function routeMaxEnemyAirPower(baseShips, mapDef, hqLevel, gaugePhase = 'all', assumeHqSub = false, routeChoices = undefined, lbasFpScale = null, gaugeLeft = null) {
-  const dummyFleet = baseShips.map((s) => cloneShipForSortie(s, false));
   const rc = mapDef.choices ? resolveRouteChoices(mapDef, routeChoices) : null;
+  let memo = maxEnemyApCache.get(mapDef);
+  if (!memo) maxEnemyApCache.set(mapDef, (memo = new Map()));
+  const key = `${hqLevel}|${gaugePhase}|${assumeHqSub ? 1 : 0}|${gaugeLeft ?? ''}|${rc ? JSON.stringify(rc) : ''}|${lbasFpScale ? JSON.stringify(lbasFpScale) : ''}|${baseShips.map(routeTraits).join('|')}`;
+  const hit = memo.get(key);
+  if (hit !== undefined) return hit;
+  const v = routeMaxEnemyAirPowerWalk(baseShips, mapDef, hqLevel, gaugePhase, assumeHqSub, rc, lbasFpScale, gaugeLeft);
+  if (memo.size >= MAX_ENEMY_AP_CACHE) memo.clear();
+  memo.set(key, v);
+  return v;
+}
+function routeMaxEnemyAirPowerWalk(baseShips, mapDef, hqLevel, gaugePhase, assumeHqSub, rc, lbasFpScale, gaugeLeft) {
+  const dummyFleet = memoFleet(baseShips.map((s) => cloneShipForSortie(s, false)));
   const visitedNodes = new Set();
   // Assume LoS checks pass (Step 4 LoS top-up will equip radars/recons after fighter allocation)
   const optimisticLoS = () => 999;
@@ -370,7 +390,7 @@ function routeLoSSignature(fleet) {
 function routeLoSTarget(baseShips, mapDef, hqLevel, routeChoices = undefined, goalNodes = null) {
   const goal = Array.isArray(goalNodes) && goalNodes.length ? new Set(goalNodes) : null;
   if (!(mapDef && (mapDef.losTarget === 'route' || goal) && mapDef.losCn > 0 && mapDef.losReq > 0)) return mapDef ? mapDef.losReq : 0;
-  const fleet = baseShips.map((s) => cloneShipForSortie(s, false));
+  const fleet = memoFleet(baseShips.map((s) => cloneShipForSortie(s, false)));
   const rc = mapDef.choices ? resolveRouteChoices(mapDef, routeChoices) : null;
   const key = `${mapDef.id}|${hqLevel}|${rc ? JSON.stringify(rc) : ''}|${routeLoSSignature(fleet)}${goal ? `|goal:${[...goal].sort().join(',')}` : ''}`;
   const hit = losTargetCache.get(key);
@@ -432,7 +452,7 @@ function routeSubShares(baseShips, mapDef, hqLevel, routeChoices = undefined, ga
   const key = `${mapDef.id}|${hqLevel}|${gaugePhase}|${gaugeLeft != null ? gaugeLeft : ''}|${rc ? JSON.stringify(rc) : ''}|${baseShips.map((s) => `${s.stype}:${s.speed}:${s.masterId || 0}`).join(',')}${losStub !== 999 ? `|los${losStub}` : ''}`;
   const hit = subShareCache.get(key);
   if (hit) return hit;
-  const fleet = baseShips.map((s) => cloneShipForSortie(s, false));
+  const fleet = memoFleet(baseShips.map((s) => cloneShipForSortie(s, false)));
   const nodeShare = new Map();
   const shareOf = (nk) => {
     if (nodeShare.has(nk)) return nodeShare.get(nk);
@@ -629,9 +649,9 @@ function routeReachNodes(baseShips, mapDef, hqLevel, routeChoices = undefined) {
   const variants = [];
   for (const sp of speeds) {
     const withSpeed = base.map((s) => (sp != null && (s.speed || 0) < sp ? { ...s, speed: sp } : s));
-    variants.push(withSpeed);
+    variants.push(memoFleet(withSpeed));
     for (const stub of STUBS) {
-      for (let k = 1; k <= n; k++) variants.push(withSpeed.map((s, i) => (i < k ? { ...s, equips: [...(s.equips || []), stub] } : s)));
+      for (let k = 1; k <= n; k++) variants.push(memoFleet(withSpeed.map((s, i) => (i < k ? { ...s, equips: [...(s.equips || []), stub] } : s))));
     }
   }
   const reach = new Set();
@@ -729,7 +749,10 @@ function permuteFleetPlanes(fleet, opts = {}) {
   let moved = 0;
   for (const [key, g] of [...EA.planeGroups(ents, opts).entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
     const cls = g[0].cls;
-    const perm = EA.planePermutation(g.map((x) => ({ ship: x.s, slotIdx: x.i, item: x.e,
+    // (geminireview3 §102-3: the night term only on a carrier that attacks at night; opts.nightCv false = on every carrier, as before)
+    const nightOf = (x) => (opts.nightCv === false ? {} : { night: EA.nightCapable(x.s, x.s.equips) });
+    const flags = g.map(nightOf);
+    const perm = EA.planePermutation(g.map((x, q) => ({ ship: x.s, slotIdx: x.i, item: x.e, ...flags[q],
       allowed: (y) => canEquip(x.s, y, x.i) && EA.stage3SlotClass(y) === cls })), (y) => y, EA.permutationOpts(key));
     if (!perm) continue;
     g.forEach((x, k) => { x.s.equips[x.i] = perm[k]; });
@@ -738,7 +761,7 @@ function permuteFleetPlanes(fleet, opts = {}) {
     if (opts.trace) {
       const sl = g.map((x, k) => ({ ship: x.s.name, slot: x.i, from: x.e._uid, to: perm[k]._uid,
         predOk: (() => { const role = opts.roleOf && opts.roleOf.get(x.e); return role ? !!role.pred(perm[k]) : true; })(), canEquip: canEquip(x.s, perm[k], x.i),
-        oldScore: (EA.permutationOpts(key).valueFn || EA.planeSlotValue)(x.s, x.i, x.e), newScore: (EA.permutationOpts(key).valueFn || EA.planeSlotValue)(x.s, x.i, perm[k]) }));
+        oldScore: (EA.permutationOpts(key).valueFn || EA.planeSlotValue)(x.s, x.i, x.e, flags[k]), newScore: (EA.permutationOpts(key).valueFn || EA.planeSlotValue)(x.s, x.i, perm[k], flags[k]) }));
       opts.trace.push({ kind: g[0].e.type2, permutation: true, gain: sl.reduce((a, y) => a + y.newScore - y.oldScore, 0), slots: sl });
     }
   }
@@ -788,6 +811,10 @@ function fillFifthAfterRepairEquipped(res, warehouse, mapDef, hqLevel, profile) 
   }
 }
 
+// Wave 117 (geminireview3 §98): a destroyer / escort of luck >= 40 with two or more slots -- the hull autoEquipFleet gives two or
+// three torpedoes (its torpedo cut-in) unless profile.ddNoTCI; the high-luck DA / TCI choices of the search look at these hulls
+const isHighLuckDD = (s) => !!s && (s.stype === STYPE.DD || s.stype === STYPE.DE) && (s.luck || 0) >= 40 && (s.slotCount || 0) >= 2;
+
 function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   // Wave 28: profile.requireEquip (parsed --require-equip rules) -> equip as usual, then repair the required gear at the very
   // end (after the LoS fallback, which may return the legacy flow's result)
@@ -800,7 +827,7 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
     // Wave 106 (geminireview3 §89-3): the slots of a five-slot hull still empty after the repair take the fifth-slot filler (as
     // without required gear); rest.fifthSlot false keeps them empty
     if (rest.fifthSlot !== false) fillFifthAfterRepairEquipped(res, warehouse, mapDef, hqLevel, rest);
-    if (!rest.noEquipReassign) permuteFleetPlanes(res, { subs: !!(rest.antiSub || EA.mapSeaCtx(mapDef, ENEMIES).subs) }); // (Wave 49 review 9: after the repair)
+    if (!rest.noEquipReassign) permuteFleetPlanes(res, { subs: !!(rest.antiSub || EA.mapSeaCtx(mapDef, ENEMIES).subs), ...(rest.nightCvFirst === false ? { nightCv: false } : {}) }); // (Wave 49 review 9: after the repair)
     return res;
   }
   const profileIn = { ...profile }; // the DD AACI step mutates profile.ddAACI; the LoS fallback below re-runs from this copy
@@ -859,6 +886,10 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
     });
     arr.forEach((t, k) => { s.equips[k] = t; });
   };
+  // geminireview3 §101-1: a destroyer / escort whose filler slot waits for the AA gear (EA.keepDACtx, ctx.aaLater): asked again with the
+  // rest of the fifth-slot filler, after the AACI kits and the leftover ex slots
+  const ddLate = new Set();
+  const ddLateAdd = (s) => { if ((s.stype === STYPE.DD || s.stype === STYPE.DE) && s.equips.some((e) => !e)) ddLate.add(s); };
   // (fifth false: the fifth-slot filler is left to the two calls of fifthFill below)
   const legalizeShip = (s, fill, fifth = true) => {
     const restricted = hasSlotRestrictions(s);
@@ -883,8 +914,9 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
       // (Wave 106, geminireview3 §89-2: a restricted cruiser with two main guns keeps its night double attack -- 夕張改二特 took a
       // torpedo into her third slot, 主主雷 instead of the double attack; EA.fillEmptySlots keepDoubleAttack, as the fifth slot)
       const arr = EA.fillEmptySlots(s, s.equips, (x) => x, (pred, sc) => takeBest(s, pred, sc), { antiSub: !!antiSubMode, antiInstall: !!antiInstallMode, exItem: s.exEquip || null,
-        ...(EA.DA_CRUISER_STYPES.has(s.stype) ? { keepDoubleAttack: true } : {}) });
+        ...EA.keepDACtx(s, profile.ddFillKeepDA !== false), aaLater: !fifth }); // (§101-1: destroyers too)
       arr.forEach((t, k) => { s.equips[k] = t; });
+      if (!fifth && profile.ddFillKeepDA !== false) ddLateAdd(s);
     } else if (fillFifth) fifthFill(s, false);
   };
 
@@ -1013,6 +1045,7 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   // the keep-kind rule follow them (EA.exSlotScore / EA.exItemInert)
   const exCtx = { allowDamcon: !!profile.allowDamcon, antiSub: !!antiSubMode, nightAux: !!profile.nightAux && !antiSubMode,
     ...(profile.legacyTorpSqd ? { legacyTorpSqd: true } : {}), // (§92-7: the old ex score of 412 on every hull, EA.exSlotScore)
+    ...(profile.legacyLookoutDup ? { legacyLookoutDup: true } : {}), // (geminireview3 §96-1: constraints.exLookoutDup false)
     ...exRouteCtx(baseShips, mapDef, hqLevel, profile.routeChoices, profile.gaugePhase || 'all', profile.gaugeLeft != null ? profile.gaugeLeft : null) };
   let lookoutHolder = null;
   const exCtxOf = () => exCtx; // (every DD / CL / CLT / CT gets the night-aux lookout bonus; the holder picks first)
@@ -1025,7 +1058,8 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
     const portKey = portObjOf.get(s) || null;
     const cands = [];
     for (const e of pool) if (!e._used && typeOk(e)) cands.push({ item: e, key: e });
-    const pick = EA.pickExItem(s, cands, exCtxOf(s), portKey && !portKey._used ? portKey : null, portEx && portEx.type2 ? portEx.type2 : null, otherPortKeysOf(s));
+    // (geminireview3 §96-1: + her main-slot items -- in phase 2 a lookout they already give scores as stats only)
+    const pick = EA.pickExItem(s, cands, { ...exCtxOf(s), mainItems: s.equips || [] }, portKey && !portKey._used ? portKey : null, portEx && portEx.type2 ? portEx.type2 : null, otherPortKeysOf(s));
     if (!pick) return;
     pick.item._used = true;
     s.exEquip = pick.item;
@@ -1201,6 +1235,26 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   // starts of every LoS-gated carrier fleet, and in the Wave 80 benchmark the changed search paths gave as many losses as gains;
   // the final polish's whole-fleet carrier re-solve moves the fighters into the small slots where that wins.
   const reserveTinyForRadar = needsLoS && (legacyLoS || profile.tinyReserve !== false);
+  // geminireview3 §102-3 (profile.nightCvFirst, default; false = the old order): night planes are day planes everywhere but on a carrier that
+  // attacks at night -- an intrinsic night carrier, or one with NOAP (the night-carrier profile: as many as there are free NOAP, in fleet
+  // order). Their day stats are good, so the carrier with the largest slot took them first (加賀改二's 44 planes: TBM-3W+3S, Saratoga Mk.II
+  // beside her 流星改; 5-2: S 13.4 against 17.3 the other way round). nightHomes = the fleet's carriers that can use them; while there is one,
+  // no carrier picks a night plane by its day stats (nightHold) before step 3c has handed them out. Empty (all as before) without a free
+  // night plane or without such a carrier. (On an anti-sub loadout a light carrier's planes are chosen by ASW: she is no home there.)
+  const nightFirst = profile.nightCvFirst !== false;
+  const nightHomes = [];
+  const nightHold = new Set();
+  if (nightFirst && !isPureASWMap && pool.some((e) => !e._used && isNightPlaneEq(e))) {
+    let noapLeft = profile.nightCarrier ? pool.filter((e) => !e._used && isNoapEq(e)).length : 0;
+    for (const s of result) {
+      if (!isNightCarrierHull(s) || (antiSubMode && s.stype === STYPE.CVL && !profile.nightCarrier)) continue;
+      if (INTRINSIC_NIGHT_CARRIER_IDS.has(s.masterId || 0)) nightHomes.push(s);
+      else if (noapLeft > 0 && pool.some((e) => !e._used && isNoapEq(e) && canEquip(s, e))) { nightHomes.push(s); noapLeft--; }
+    }
+    if (nightHomes.length) for (const e of pool) if (isNightPlaneEq(e)) nightHold.add(e);
+  }
+  // (the role keeps the wrapped predicate: once nightHold is empty the same-kind pass may give a leftover night plane to any carrier)
+  const takePlane = (s, pred, scoreFn) => takeBest(s, nightHold.size ? (e) => !nightHold.has(e) && pred(e) : pred, scoreFn);
   const fighterOrder = carrierSlots.slice().sort((a, b) => {
     if (reserveTinyForRadar) {
       const aTiny = a.cap <= 5 ? 1 : 0;
@@ -1229,100 +1283,191 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   // Review fixes: seaplanes excluded (Wave 42 value), ASW planes stay on their ship on anti-sub fleets, no air-power drop for
   // non-fighter kinds -- see permuteFleetPlanes
   const permutePlanes = (traced = false) => (
-    permuteFleetPlanes(result, { subs: !!(antiSubMode || seaMap.subs), roleOf, trace: traced && Array.isArray(profile._reassignTrace) ? profile._reassignTrace : null }));
+    permuteFleetPlanes(result, { subs: !!(antiSubMode || seaMap.subs), ...(nightFirst ? {} : { nightCv: false }), roleOf, trace: traced && Array.isArray(profile._reassignTrace) ? profile._reassignTrace : null }));
 
-  if (airTarget > 0) {
-    for (const cs of fighterOrder) {
-      if (calcCurrentAP() >= airTarget) break;
-      // Leave at least the largest slot on each carrier for a bomber so she can shell
-      const maxCap = Math.max(...cs.ship.slotPlanes);
-      const emptyCount = cs.ship.equips.filter((x) => !x).length;
-      if (emptyCount <= 1 && cs.cap === maxCap) continue;
-      const f = takeBest(cs.ship, (e) => e.type2 === ETYPE.FIGHTER, (e) => e.aa * 10 + e.alv * 6 + e.lv * 2);
-      if (f) { cs.ship.equips[cs.slotIdx] = f; permutePlanes(); } // (Wave 49: the next AP check sees the best slot order)
-    }
-  }
-
-  // Fill remaining carrier slots: bombers in slots > 5 (or largest slot); small <=5 slots get radar / extra fighter / secondary gun if protectSmallSlots
-  const bomberOrder = carrierSlots.filter((cs) => !cs.ship.equips[cs.slotIdx]).sort((a, b) => b.cap - a.cap);
-  for (const cs of bomberOrder) {
-    const s = cs.ship;
-    const isTiny = cs.cap <= 5;
-    const hasBomberAlready = s.equips.some((e) => e && (e.type2 === ETYPE.DIVE_BOMBER || e.type2 === ETYPE.TORP_BOMBER));
-
-    if (antiSubMode && s.stype === STYPE.CVL) {
-      const hybPred = (e) => ((e.type2 === ETYPE.TORP_BOMBER || e.type2 === ETYPE.DIVE_BOMBER) && (e.asw || 0) >= 7) || e.type2 === ETYPE.ASW_PATROL || e.type2 === ETYPE.AUTOGYRO;
-      const hybScore = (e) => (e.type2 === ETYPE.TORP_BOMBER ? 80 : 0) + (e.asw || 0) * 10 + (e.torp || 0) * 4 + (e.alv || 0) * 2;
-      const fullPred = (e) => e.type2 === ETYPE.ASW_PATROL || e.type2 === ETYPE.AUTOGYRO || ((e.type2 === ETYPE.TORP_BOMBER || e.type2 === ETYPE.DIVE_BOMBER) && e.asw > 0);
-      const fullScore = (e) => e.asw * 10 + e.alv * 2;
-      const pred = antiSubMode === 'hybrid' ? hybPred : fullPred;
-      const score = antiSubMode === 'hybrid' ? hybScore : fullScore;
-      // Wave 42 (review): a CVL attacks submarines only with an active torpedo / dive bomber with ASW (combat.js hasCvlAswPlanes,
-      // wikiwiki 対潜攻撃 軽空母行); rotorcraft / ASW patrol aircraft alone never satisfy it. So while the CVL holds no such
-      // bomber, this slot (the largest still open) takes one when available; rotorcraft / patrol planes only fill the rest.
-      // (review: the guarantee goes to the largest open slot -- bomberOrder visits slots largest first -- which is also where the
-      //  attack plane does most: ASW damage and air power scale with the slot; kept as is)
-      const isAtkAsw = (e) => !!e && (e.type2 === ETYPE.TORP_BOMBER || e.type2 === ETYPE.DIVE_BOMBER) && (e.asw || 0) > 0;
-      const aswP = (!s.equips.some(isAtkAsw) && takeBest(s, (e) => pred(e) && isAtkAsw(e), score)) || takeBest(s, pred, score);
-      if (aswP) { s.equips[cs.slotIdx] = aswP; continue; }
+  // (again: the second fill of geminireview3 §102-3, around the night planes)
+  const fillCarrierPlanes = (again = false) => {
+    if (airTarget > 0) {
+      for (const cs of fighterOrder) {
+        if (calcCurrentAP() >= airTarget) break;
+        if (again && cs.ship.equips[cs.slotIdx]) continue; // (the night planes stay)
+        // Leave at least the largest slot on each carrier for a bomber so she can shell
+        const maxCap = Math.max(...cs.ship.slotPlanes);
+        const emptyCount = cs.ship.equips.filter((x) => !x).length;
+        if (emptyCount <= 1 && cs.cap === maxCap) continue;
+        const f = takePlane(cs.ship, (e) => e.type2 === ETYPE.FIGHTER, (e) => e.aa * 10 + e.alv * 6 + e.lv * 2);
+        if (f) { cs.ship.equips[cs.slotIdx] = f; permutePlanes(); } // (Wave 49: the next AP check sees the best slot order)
+      }
     }
 
-    const hasRadar = s.equips.some(isRadarEq);
-    const hasTB = s.equips.some((e) => e && e.type2 === ETYPE.TORP_BOMBER);
-    const hasDB = s.equips.some((e) => e && e.type2 === ETYPE.DIVE_BOMBER);
+    // Fill remaining carrier slots: bombers in slots > 5 (or largest slot); small <=5 slots get radar / extra fighter / secondary gun if protectSmallSlots
+    const bomberOrder = carrierSlots.filter((cs) => !cs.ship.equips[cs.slotIdx]).sort((a, b) => b.cap - a.cap);
+    for (const cs of bomberOrder) {
+      const s = cs.ship;
+      const isTiny = cs.cap <= 5;
+      const hasBomberAlready = s.equips.some((e) => e && (e.type2 === ETYPE.DIVE_BOMBER || e.type2 === ETYPE.TORP_BOMBER));
 
-    if (isTiny && protectSmallSlots && hasBomberAlready) {
-      // Prefer Saiun (max 1 per fleet) in a non-zero tiny slot when available
-      const fleetHasSaiun = result.some((sh) => sh.equips.some(isSaiunEq));
-      if (!fleetHasSaiun && cs.cap > 0 && ((needsLoS && legacyLoS) || profile.preferSaiun)) {
-        const saiun = takeBest(s, isSaiunEq, (e) => (e.los || 0) * 10);
-        if (saiun) { s.equips[cs.slotIdx] = saiun; continue; }
+      if (antiSubMode && s.stype === STYPE.CVL) {
+        const hybPred = (e) => ((e.type2 === ETYPE.TORP_BOMBER || e.type2 === ETYPE.DIVE_BOMBER) && (e.asw || 0) >= 7) || e.type2 === ETYPE.ASW_PATROL || e.type2 === ETYPE.AUTOGYRO;
+        const hybScore = (e) => (e.type2 === ETYPE.TORP_BOMBER ? 80 : 0) + (e.asw || 0) * 10 + (e.torp || 0) * 4 + (e.alv || 0) * 2;
+        const fullPred = (e) => e.type2 === ETYPE.ASW_PATROL || e.type2 === ETYPE.AUTOGYRO || ((e.type2 === ETYPE.TORP_BOMBER || e.type2 === ETYPE.DIVE_BOMBER) && e.asw > 0);
+        const fullScore = (e) => e.asw * 10 + e.alv * 2;
+        const pred = antiSubMode === 'hybrid' ? hybPred : fullPred;
+        const score = antiSubMode === 'hybrid' ? hybScore : fullScore;
+        // Wave 42 (review): a CVL attacks submarines only with an active torpedo / dive bomber with ASW (combat.js hasCvlAswPlanes,
+        // wikiwiki 対潜攻撃 軽空母行); rotorcraft / ASW patrol aircraft alone never satisfy it. So while the CVL holds no such
+        // bomber, this slot (the largest still open) takes one when available; rotorcraft / patrol planes only fill the rest.
+        // (review: the guarantee goes to the largest open slot -- bomberOrder visits slots largest first -- which is also where the
+        //  attack plane does most: ASW damage and air power scale with the slot; kept as is)
+        const isAtkAsw = (e) => !!e && (e.type2 === ETYPE.TORP_BOMBER || e.type2 === ETYPE.DIVE_BOMBER) && (e.asw || 0) > 0;
+        // (§102-3: a night plane with ASW, TBM-3W+3S 13, only when no other plane qualifies)
+        const aswP = (!s.equips.some(isAtkAsw) && (takePlane(s, (e) => pred(e) && isAtkAsw(e), score) || (nightHold.size ? takeBest(s, (e) => pred(e) && isAtkAsw(e), score) : null))) || takePlane(s, pred, score);
+        if (aswP) { s.equips[cs.slotIdx] = aswP; continue; }
       }
-      // At most ONE radar per carrier in Step 2 (prevents e.g. Ryuujou Kai [9,24,5,5] getting double Type 21 Radar!)
-      if (!hasRadar && ((needsLoS && legacyLoS) || profile.preferRadarOnTiny)) {
-        const rad = takeBest(s, isRadarEq, (e) => e.los * 10 + e.acc * 5);
-        if (rad) { s.equips[cs.slotIdx] = rad; continue; }
-      }
-      // Prefer completing DB+TB pair for CVCI (FBA/BA) instead of wasting a 2nd tiny slot on extra fighter/radar
-      const needsCvciPartner = !cvAntiInstall && ((hasTB && !hasDB) || (hasDB && !hasTB));
-      if (!needsCvciPartner) {
-        // A tiny slot only takes an extra fighter / radar while the air target is unmet (audit 2026-11-30: with the target
-        // already met an attack plane there is worth more, e.g. 2-4 / 3-4 Ryuujou 2nd 5-slot fighter -> torpedo bomber +2pp S;
-        // 2-5 carrier radars -> attack planes +8pp). Bombers placed in the larger slots are already counted here.
-        // no air target: still one fighter per carrier (FBA cut-in needs it; review P3-1)
-        const airMet = noFighters || (airTarget <= 0 ? s.equips.some((e) => e && e.type2 === ETYPE.FIGHTER) : calcCurrentAP() >= airTarget); // (Wave 84: 'none' = no FBA fighter either)
-        const extraF = (airMet && !profile.legacyTinySlots) ? null
-          : takeBest(s, (e) => e.type2 === ETYPE.FIGHTER, (e) => e.aa * 10 + e.alv * 6 + e.lv * 2); // Wave 34 review: same formula as the air-target fighters
-        if (extraF) { s.equips[cs.slotIdx] = extraF; continue; }
-        if (!hasRadar && !newLoS && (!airMet || profile.legacyTinySlots)) {
-          const rad2 = takeBest(s, isRadarEq, (e) => e.los * 10 + e.acc * 5);
-          if (rad2) { s.equips[cs.slotIdx] = rad2; continue; }
+
+      const hasRadar = s.equips.some(isRadarEq);
+      const hasTB = s.equips.some((e) => e && e.type2 === ETYPE.TORP_BOMBER);
+      const hasDB = s.equips.some((e) => e && e.type2 === ETYPE.DIVE_BOMBER);
+
+      if (isTiny && protectSmallSlots && hasBomberAlready) {
+        // Prefer Saiun (max 1 per fleet) in a non-zero tiny slot when available
+        const fleetHasSaiun = result.some((sh) => sh.equips.some(isSaiunEq));
+        if (!fleetHasSaiun && cs.cap > 0 && ((needsLoS && legacyLoS) || profile.preferSaiun)) {
+          const saiun = takeBest(s, isSaiunEq, (e) => (e.los || 0) * 10);
+          if (saiun) { s.equips[cs.slotIdx] = saiun; continue; }
+        }
+        // At most ONE radar per carrier in Step 2 (prevents e.g. Ryuujou Kai [9,24,5,5] getting double Type 21 Radar!)
+        if (!hasRadar && ((needsLoS && legacyLoS) || profile.preferRadarOnTiny)) {
+          const rad = takeBest(s, isRadarEq, (e) => e.los * 10 + e.acc * 5);
+          if (rad) { s.equips[cs.slotIdx] = rad; continue; }
+        }
+        // Prefer completing DB+TB pair for CVCI (FBA/BA) instead of wasting a 2nd tiny slot on extra fighter/radar
+        const needsCvciPartner = !cvAntiInstall && ((hasTB && !hasDB) || (hasDB && !hasTB));
+        if (!needsCvciPartner) {
+          // A tiny slot only takes an extra fighter / radar while the air target is unmet (audit 2026-11-30: with the target
+          // already met an attack plane there is worth more, e.g. 2-4 / 3-4 Ryuujou 2nd 5-slot fighter -> torpedo bomber +2pp S;
+          // 2-5 carrier radars -> attack planes +8pp). Bombers placed in the larger slots are already counted here.
+          // no air target: still one fighter per carrier (FBA cut-in needs it; review P3-1)
+          const airMet = noFighters || (airTarget <= 0 ? s.equips.some((e) => e && e.type2 === ETYPE.FIGHTER) : calcCurrentAP() >= airTarget); // (Wave 84: 'none' = no FBA fighter either)
+          const extraF = (airMet && !profile.legacyTinySlots) ? null
+            : takePlane(s, (e) => e.type2 === ETYPE.FIGHTER, (e) => e.aa * 10 + e.alv * 6 + e.lv * 2); // Wave 34 review: same formula as the air-target fighters
+          if (extraF) { s.equips[cs.slotIdx] = extraF; continue; }
+          if (!hasRadar && !newLoS && (!airMet || profile.legacyTinySlots)) {
+            const rad2 = takeBest(s, isRadarEq, (e) => e.los * 10 + e.acc * 5);
+            if (rad2) { s.equips[cs.slotIdx] = rad2; continue; }
+          }
         }
       }
-    }
 
-    // Prefer mix of DB and TB for CVCI (FBA/BBA/BA); on cvAntiInstall, ONLY allow anti-installation DBs or TBs!
-    const dbAllowed = (e) => e.type2 === ETYPE.DIVE_BOMBER && (!cvAntiInstall || ANTI_INSTALL_DB_IDS.has(e.id));
-    let plane = null;
-    if (cvAntiInstall) {
-      if (!hasDB) {
-        plane = takeBest(s, dbAllowed, (e) => e.bomb * 12 + e.alv * 8 + e.aa * 4 + calcEquipFitScoreBonus(s, e));
+      // Prefer mix of DB and TB for CVCI (FBA/BBA/BA); on cvAntiInstall, ONLY allow anti-installation DBs or TBs!
+      const dbAllowed = (e) => e.type2 === ETYPE.DIVE_BOMBER && (!cvAntiInstall || ANTI_INSTALL_DB_IDS.has(e.id));
+      let plane = null;
+      if (cvAntiInstall) {
+        if (!hasDB) {
+          plane = takePlane(s, dbAllowed, (e) => e.bomb * 12 + e.alv * 8 + e.aa * 4 + calcEquipFitScoreBonus(s, e));
+        }
+        if (!plane) {
+          plane = takePlane(s, (e) => e.type2 === ETYPE.TORP_BOMBER || dbAllowed(e), (e) => (dbAllowed(e) ? 60 + e.bomb * 10 : e.torp * 10) + e.alv * 8 + e.aa * 4 + calcEquipFitScoreBonus(s, e));
+        }
+      } else {
+        if (!hasTB) {
+          plane = takePlane(s, (e) => e.type2 === ETYPE.TORP_BOMBER, (e) => e.torp * 10 + e.alv * 8 + e.aa * 4 + e.los * 2 + calcEquipFitScoreBonus(s, e));
+        }
+        if (!plane && !hasDB) {
+          plane = takePlane(s, dbAllowed, (e) => e.bomb * 10 + e.alv * 8 + e.aa * 4 + e.los * 2 + calcEquipFitScoreBonus(s, e));
+        }
+        if (!plane) {
+          plane = takePlane(s, (e) => e.type2 === ETYPE.TORP_BOMBER || dbAllowed(e), (e) => Math.max(e.torp, e.bomb) * 10 + e.alv * 8 + e.aa * 3 + calcEquipFitScoreBonus(s, e));
+        }
       }
-      if (!plane) {
-        plane = takeBest(s, (e) => e.type2 === ETYPE.TORP_BOMBER || dbAllowed(e), (e) => (dbAllowed(e) ? 60 + e.bomb * 10 : e.torp * 10) + e.alv * 8 + e.aa * 4 + calcEquipFitScoreBonus(s, e));
+      if (plane) s.equips[cs.slotIdx] = plane;
+    }
+  };
+  fillCarrierPlanes();
+  // 2b. geminireview3 §102-3: the night planes, for the carriers that can use them (nightHomes, above). Rounds over them: a first night plane
+  //     each -- two carriers with one each beat one carrier with both (5-2: S 21.9 / 20.4, 7-2-2: 52.0 / 46.5) --, then the cut-in's partner
+  //     (NF + NTB, else a night dive bomber), then a second night fighter (+1.2 / +1.4 on the same maps). In a round the plane that adds
+  //     most to its carrier's night attack goes first (EA.nightPlaneGain), so the torpedo bomber takes the largest slot. A night plane
+  //     takes an empty slot or the largest one with a day plane of its type; the NOAP of a carrier that needs one the smallest slot.
+  //     geminireview3 §103-1: with neither, the first two rounds take the slot of another day plane, a fighter the smallest, a bomber the
+  //     largest (as nightCarrierTake of Stage 3) -- where the enemy has few planes the other carriers' smallest slots hold all the fighters
+  //     and the crew sits on this one's only fighter, so no night fighter found a slot and no cut-in came about (翔鶴改二 + crew on 2-2 ... 5-1;
+  //     every night carrier with airLevel 'none'). Not for a carrier that needs the crew when the night fighter would be her first plane:
+  //     two slots for one plain night attack. 837 loadouts, 21 maps, 16000 sorties: boss S +1.9 on average (5-2 +11.6, 6-2 +7.8, 5-4 +4.7;
+  //     no map below -0.3); the excluded case -0.9 (3-4 -5.7).
+  if (nightHomes.length) equipNightHomes();
+  function equipNightHomes() {
+    const planesAt = (s, i) => s.slotPlanes[i] || 0;
+    const kindsOf = (s) => { const c = { NF: 0, NTB: 0, NDB: 0 }; s.equips.forEach((e, i) => { if (isNightPlaneEq(e) && planesAt(s, i) > 0) c[nightPlaneKind(e)]++; }); return c; };
+    const before = new Map(nightHomes.map((s) => [s, s.equips.slice()]));
+    const noapSlot = new Map();
+    const put = (s, i, item) => { const old = s.equips[i]; if (old) old._used = false; s.equips[i] = item; };
+    const homes = nightHomes.filter((s) => {
+      if (INTRINSIC_NIGHT_CARRIER_IDS.has(s.masterId || 0)) return true;
+      let i = s.equips.findIndex(isNoapEq);
+      if (i < 0) {
+        const noap = takeBest(s, isNoapEq, (e) => (e.id === 259 ? 2 : 1));
+        if (!noap) return false;
+        i = s.equips.map((_, q) => q).sort((a, b) => planesAt(s, a) - planesAt(s, b))[0];
+        put(s, i, noap);
       }
-    } else {
-      if (!hasTB) {
-        plane = takeBest(s, (e) => e.type2 === ETYPE.TORP_BOMBER, (e) => e.torp * 10 + e.alv * 8 + e.aa * 4 + e.los * 2 + calcEquipFitScoreBonus(s, e));
-      }
-      if (!plane && !hasDB) {
-        plane = takeBest(s, dbAllowed, (e) => e.bomb * 10 + e.alv * 8 + e.aa * 4 + e.los * 2 + calcEquipFitScoreBonus(s, e));
-      }
-      if (!plane) {
-        plane = takeBest(s, (e) => e.type2 === ETYPE.TORP_BOMBER || dbAllowed(e), (e) => Math.max(e.torp, e.bomb) * 10 + e.alv * 8 + e.aa * 3 + calcEquipFitScoreBonus(s, e));
+      noapSlot.set(s, i);
+      return true;
+    });
+    const specOf = new Map(NIGHT_PLANE_SPECS.map((x) => [x.kind, x]));
+    // (an anti-installation loadout keeps her dive bombers of that kind: another one aboard and she cannot attack the installation)
+    const kindPred = (kind) => (e) => nightPlaneKind(e) === kind && (kind !== 'NDB' || !cvAntiInstall || ANTI_INSTALL_DB_IDS.has(e.id));
+    const slotFor = (s, spec, anyDay) => {
+      const open = (fit, sign) => s.equips.map((e, i) => ({ e, i })).filter(({ e, i }) => i !== noapSlot.get(s) && planesAt(s, i) > 0 && (!e || (!isNightPlaneEq(e) && fit(e))))
+        .sort((a, b) => (a.e ? 1 : 0) - (b.e ? 1 : 0) || sign * (planesAt(s, b.i) - planesAt(s, a.i)));
+      let c = open((e) => e.type2 === spec.replaces, 1);
+      if (!c.length && anyDay) c = open((e) => NIGHT_PLANE_SPECS.some((x) => x.replaces === e.type2), spec.kind === 'NF' ? -1 : 1); // (§103-1)
+      return c.length ? c[0].i : -1;
+    };
+    const rounds = [
+      (c) => (c.NF + c.NTB + c.NDB === 0 ? ['NTB', 'NF', 'NDB'] : []),
+      (c) => ((c.NF ? 1 : 0) + (c.NTB ? 1 : 0) + (c.NDB ? 1 : 0) === 1 ? ['NTB', 'NF', 'NDB'].filter((k) => !c[k]) : []),
+      (c) => (c.NF === 1 ? ['NF'] : []),
+    ];
+    for (const [round, kindsFor] of rounds.entries()) {
+      const todo = new Set(homes);
+      while (todo.size) {
+        let best = null;
+        for (const s of todo) {
+          for (const kind of kindsFor(kindsOf(s))) {
+            const spec = specOf.get(kind);
+            const i = slotFor(s, spec, round === 1 || (round === 0 && (kind !== 'NF' || !noapSlot.has(s))));
+            if (i < 0) continue;
+            const e = takeBest(s, kindPred(kind), spec.score, i);
+            if (!e) continue;
+            e._used = false; roleOf.delete(e); // (a look only)
+            const v = EA.nightPlaneGain(s, i, e);
+            if (!best || v > best.v + 1e-9) best = { v, s, i, kind, spec };
+          }
+        }
+        if (!best) break;
+        put(best.s, best.i, takeBest(best.s, kindPred(best.kind), best.spec.score, best.i));
+        todo.delete(best.s);
       }
     }
-    if (plane) s.equips[cs.slotIdx] = plane;
+    for (const s of homes) {
+      const c = kindsOf(s);
+      if (c.NF + c.NTB + c.NDB > 0 || !noapSlot.has(s)) continue;
+      const old = before.get(s); // no night plane for her: the NOAP goes back
+      s.equips.forEach((e, i) => { if (e && e !== old[i]) { e._used = false; roleOf.delete(e); } });
+      for (const e of old) if (e) e._used = true;
+      s.equips = old;
+    }
+    // the day planes once more around them, now with the leftover night planes by their day stats: the air target counts the night
+    // fighters' lower AA, and a plane given up for a night plane (the one trained TBF of the port) goes to the slot worth most
+    nightHold.clear();
+    for (const { ship: s, slotIdx: i } of carrierSlots) {
+      const e = s.equips[i];
+      if (!e || isNightPlaneEq(e) || isNoapEq(e)) continue;
+      e._used = false; roleOf.delete(e);
+      s.equips[i] = null;
+    }
+    fillCarrierPlanes(true);
   }
 
   // 3. Surface ships (BB/BBV/CA/CAV/CL/DD/DE)
@@ -1592,6 +1737,26 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
       }
       // High-luck DDs (luck >= 40, e.g. Yukikaze Kai / Shigure K2) prefer Torpedo Cut-In (1.5x2);
       // 3-slot DDs under ddSpecialCI profile try 主魚電 (D-gun/Main + Torp + Surface Radar los>=5)
+      // (true when the 主魚電 kit was placed; the items are handed back otherwise)
+      const ddSpecialKit = () => {
+        if (!(profile.ddSpecialCI && s.stype === STYPE.DD && s.slotCount >= 3)) return false;
+        const mg = takeBest(s, (e) => e.type2 === ETYPE.SMALL_GUN, (e) => (e.id === GUN_D3_ID ? 500 : e.id === GUN_D2_ID ? 350 : 0) + (e.fp || 0) * 10 + (e.acc || 0) * 5 + (e.lv || 0) * 3);
+        const tp = takeBest(s, (e) => e.type2 === ETYPE.TORPEDO, (e) => (e.torp || 0) * 10 + (e.lv || 0) * 3);
+        const sr = takeBest(s, (e) => e.type2 === ETYPE.SMALL_RADAR && (e.los || 0) >= 5, (e) => (e.acc || 0) * 10 + (e.los || 0) * 6 + (e.fp || 0) * 5);
+        if (mg && tp && sr) {
+          s.equips[0] = mg; s.equips[1] = tp; s.equips[2] = sr;
+          return true;
+        }
+        if (mg) mg._used = false;
+        if (tp) tp._used = false;
+        if (sr) sr._used = false;
+        return false;
+      };
+      // Wave 117 (geminireview3 §98-2): the 主魚電 profile (ddSpecialCI) comes before the high-luck torpedo branch -- that branch
+      // took every destroyer of luck >= 40 first, so the profile gave 雪風改二 / 時雨改二 / Jervis改 three torpedoes and was dead
+      // for them. profile.ddSpecialFirst false (constraints.ddSpecialCIFirst: false, pre84) = the order before.
+      const specialFirst = profile.ddSpecialFirst !== false;
+      if (specialFirst && ddSpecialKit()) continue;
       if ((s.luck || 0) >= 40 && s.slotCount >= 2 && !profile.ddNoTCI) {
         for (let k = 0; k < Math.min(2, s.slotCount); k++) {
           s.equips[k] = takeBest(s, (e) => e.type2 === ETYPE.TORPEDO, (e) => e.torp * 10 + e.lv * 3);
@@ -1602,24 +1767,19 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
         }
         continue;
       }
-      if (profile.ddSpecialCI && s.stype === STYPE.DD && s.slotCount >= 3) {
-        const mg = takeBest(s, (e) => e.type2 === ETYPE.SMALL_GUN, (e) => (e.id === GUN_D3_ID ? 500 : e.id === GUN_D2_ID ? 350 : 0) + (e.fp || 0) * 10 + (e.acc || 0) * 5 + (e.lv || 0) * 3);
-        const tp = takeBest(s, (e) => e.type2 === ETYPE.TORPEDO, (e) => (e.torp || 0) * 10 + (e.lv || 0) * 3);
-        const sr = takeBest(s, (e) => e.type2 === ETYPE.SMALL_RADAR && (e.los || 0) >= 5, (e) => (e.acc || 0) * 10 + (e.los || 0) * 6 + (e.fp || 0) * 5);
-        if (mg && tp && sr) {
-          s.equips[0] = mg; s.equips[1] = tp; s.equips[2] = sr;
-          continue;
-        }
-        if (mg) mg._used = false;
-        if (tp) tp._used = false;
-        if (sr) sr._used = false;
-      }
+      if (!specialFirst && ddSpecialKit()) continue;
       for (let k = 0; k < Math.min(2, s.slotCount); k++) {
         s.equips[k] = takeBest(s, (e) => e.type2 === ETYPE.SMALL_GUN, (e) => e.fp * 10 + e.aa * 4 + e.acc * 5 + e.lv * 3 + calcEquipFitScoreBonus(s, e));
       }
       if (s.slotCount >= 3) {
         s.equips[2] = takeBest(s, (e) => e.type2 === ETYPE.SMALL_RADAR, (e) => e.los * 10 + e.acc * 5 + e.aa * 3)
-          || takeBest(s, (e) => e.type2 === ETYPE.TORPEDO, (e) => e.torp * 10);
+          || (profile.ddFillKeepDA !== false ? null : takeBest(s, (e) => e.type2 === ETYPE.TORPEDO, (e) => e.torp * 10));
+        // (geminireview3 §101-1: no small radar free -- a torpedo beside two guns ends the night double attack: a lookout, an AA gun ...)
+        if (!s.equips[2] && profile.ddFillKeepDA !== false) {
+          EA.fillEmptySlots(s, s.equips, (x) => x, (pred, sc) => takeBest(s, pred, sc), { antiSub: !!antiSubMode, antiInstall: !!antiInstallMode,
+            exItem: s.exEquip || null, onlySlots: new Set([2]), ...EA.keepDACtx(s), aaLater: true }).forEach((t, k) => { s.equips[k] = t; });
+          ddLateAdd(s);
+        }
       }
     }
   }
@@ -1800,7 +1960,8 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
 
   // 3c. Night-carrier variant (profile.nightCarrier): NOAP in the smallest slot (intrinsic night carriers skip it) + up to 2 night planes
   //     replacing a day fighter / torp bomber / dive bomber. Rolled back per carrier when no night plane can be fitted.
-  if (profile.nightCarrier && !isPureASWMap) {
+  //     (nightCvFirst: done with the planes, step 2b)
+  if (!nightFirst && profile.nightCarrier && !isPureASWMap) {
     for (const s of result) {
       if (!isNightCarrierHull(s)) continue;
       const before = s.equips.slice();
@@ -2368,6 +2529,10 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   //    (Wave 35: the still-empty opened ex slots are filled from the leftovers first, phase 2.)
   if (jointEx) exPhase2();
   for (const s of result) if (fifthHull(s)) fifthFill(s, false); // (Wave 89: the rest of the fifth-slot filler, before the same-kind pass)
+  for (const s of ddLate) {
+    EA.fillEmptySlots(s, s.equips, (x) => x, (pred, sc) => takeBest(s, pred, sc), { antiSub: !!antiSubMode, antiInstall: !!antiInstallMode, exItem: s.exEquip || null, ...EA.keepDACtx(s) })
+      .forEach((t, k) => { s.equips[k] = t; });
+  }
   //    profile.noEquipReassign (tests / diagnostics) keeps the plain greedy; profile._reassignTrace (array) records each applied kind.
   const traceStart = Array.isArray(profile._reassignTrace) ? profile._reassignTrace.length : 0;
   if (!profile.noEquipReassign) {
@@ -2802,18 +2967,10 @@ function describePortAvailability(port, constraints = {}) {
   return { total, exp, dock, lowLv, unhealthy, usable, minLv, excluded, text: textOut, hints };
 }
 
-// Optimize fleet + equips for a map given optional constraints
-// Worker-pool wrapper (2026-11-30): parallel Monte Carlo batches, bit-identical results. A caller-provided pool
-// (constraints._mcPool, e.g. the global optimizer's template baseline) is reused and not closed here.
+// Optimize fleet + equips for a map given optional constraints. (Block 9 B: sorties run on the native kernel in this thread; the
+// template search needs no worker pool any more -- constraints.workers is accepted and has no effect here.)
 function optimizeForMap(mapId, port, constraints = {}) {
-  if (constraints._mcPool !== undefined) return optimizeForMapImpl(mapId, port, constraints);
-  validateOptimizerConstraints(mapId, port, constraints, 'template');
-  const pool = createMcPool(constraints.workers != null && constraints.workers !== '' ? Number(constraints.workers) : defaultWorkerCount());
-  try {
-    return optimizeForMapImpl(mapId, port, { ...constraints, _mcPool: pool });
-  } finally {
-    if (pool) pool.close();
-  }
+  return optimizeForMapImpl(mapId, port, constraints);
 }
 
 function optimizeForMapImpl(mapId, port, constraints = {}) {
@@ -2837,8 +2994,11 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
   // (Wave 92: an objective not ranked by boss S rides along with every auto-equip profile -- the seaplane value then leaves the
   // boss-battle charge out; nothing is added for bossS / costPerS)
   const exProfT = EA.bossSubLossFor(constraints.objective || 'bossS') ? exProfT2 : { ...exProfT2, objective: constraints.objective };
-  const exProfTD0 = constraints.torpSqdLookoutFit === false ? { ...exProfT, legacyTorpSqd: true } : exProfT; // (§92-7: the old ex score of 412, autoEquipFleet)
-  const exProfTD = constraints.touchGearTake === false ? { ...exProfTD0, touchGearTake: false } : exProfTD0; // (§95-1: the touch refit takes no teammate's radar)
+  const exProfTD0 = { ...exProfT, ...(constraints.torpSqdLookoutFit === false ? { legacyTorpSqd: true } : {}), ...(constraints.exLookoutDup === false ? { legacyLookoutDup: true } : {}) }; // (§92-7: the old ex score of 412, autoEquipFleet; §96-1)
+  const exProfTD1 = constraints.touchGearTake === false ? { ...exProfTD0, touchGearTake: false } : exProfTD0; // (§95-1: the touch refit takes no teammate's radar)
+  const exProfTD2 = constraints.ddFillKeepDA === false ? { ...exProfTD1, ddFillKeepDA: false } : exProfTD1; // (§101-1: a destroyer's filler torpedo beside two guns, as before)
+  const exProfTD3 = constraints.nightCvFirst === false ? { ...exProfTD2, nightCvFirst: false } : exProfTD2; // (§102-3: night planes by their day stats, as before)
+  const exProfTD = constraints.ddSpecialCIFirst === false ? { ...exProfTD3, ddSpecialFirst: false } : exProfTD3; // (Wave 117 §98-2: 主魚電 after the high-luck torpedo branch, as before)
   // Wave 33d: gaugeLeft (kills left) -> every Monte Carlo run / auto-equip profile / LBAS context (glOpt empty when unset)
   const { gaugePhase, gaugeLeft } = gaugeOfConstraints(mapDef, constraints);
   const glOpt = gaugeLeft != null ? { gaugeLeft } : {};
@@ -3362,6 +3522,19 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
     && archetypes.some((a) => a.ships.some((s) => EA.DA_CRUISER_STYPES.has(s.stype) && (s.slotCount || 0) >= 3 && whMidgets.some((e) => canEquip(s, e))))) {
     profiles.push({ ...profiles[0], name: `${profiles[0].name}+巡洋舰不带甲标`, cruiserMidget: false });
   }
+  // Wave 117 (geminireview3 §98-1): an archetype with a destroyer of luck >= 40 (isHighLuckDD) on a surface map -> the first
+  // profile also with that destroyer on two guns + radar (profile.ddNoTCI; every profile's default is her torpedo cut-in), so
+  // the simulation chooses between them. constraints.ddLuckProfiles: false = none.
+  if (constraints.ddLuckProfiles !== false && !isPureASWMap && !traits.bossHasSubs && !traits.bossHasInstallation
+    && archetypes.some((a) => a.ships.some(isHighLuckDD))) {
+    profiles.push({ ...profiles[0], name: `${profiles[0].name}+高运驱双炮`, ddNoTCI: true });
+  }
+  // Wave 117 (§98-2): the 主魚電 profile's loadout before the fix (主魚電 on the other destroyers, the torpedo cut-in on the high-luck
+  // ones) stays as a profile of its own beside it (globalOptimizer Stage 2 does the same). Off with ddSpecialCIFirst.
+  if (constraints.ddSpecialCIFirst !== false && archetypes.some((a) => a.ships.some((s) => isHighLuckDD(s) && s.stype === STYPE.DD && (s.slotCount || 0) >= 3))) {
+    const pS = profiles.find((p) => p.ddSpecialCI);
+    if (pS) profiles.push({ ...pS, name: `${pS.name}+高运驱留鱼雷`, ddSpecialFirst: false });
+  }
   // Wave 43: mixed sub + surface nodes of this run (the formation is chosen before the enemy is shown, so the engine no longer
   // switches to 単横 per drawn comp there) -> the first profile with 単横 on those nodes + a hybrid anti-sub variant. Anti-sub
   // maps already default to 単横; every map without mixed nodes keeps its profile list.
@@ -3440,23 +3613,10 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
   // Wave 27: resource weights / bucket rule (templates rank by rate, so they only change the reported costs).
   // Wave 37: time rule by default (extra.bucketMinutes, info always set); bucketRule 'legacy' = pre-Wave-37 options / info.
   const costOpts = CM.resolveCostOptions(constraints, port);
-  // Parallel batches (bit-identical; any pool failure falls back to in-thread runs with the same numbers)
-  let mcPool = constraints._mcPool || null;
-  if (mcPool) {
-    try { mcPool.setContext({ compTbl: useEmpirical ? compTbl : null, compModel: useEmpirical ? compModel : null }); } catch (_) { mcPool = null; }
-  }
-  const runMany = (items) => {
-    if (mcPool && items.length > 1) {
-      try {
-        return mcPool.runBatch(items.map((it) => {
-          const o = { ...it.opts };
-          if (useEmpirical) { delete o.empiricalCompWeights; delete o.compModel; }
-          return { mapId, ships: it.equipped, opts: o, useCtxComp: useEmpirical };
-        }));
-      } catch (_) { mcPool = null; }
-    }
-    return items.map((it) => runMonteCarlo(it.equipped, mapDef, ENEMIES, it.opts));
-  };
+  // Block 9 B: every batch runs on the native kernel -- one compiled batch + kernel call per group of runs (report mode: template
+  // runs are small and their results are shown as they are). The worker pool (constraints._mcPool) no longer simulates.
+  const runOne = (equipped, opts) => KS.runMonteCarloKernel(equipped, mapDef, ENEMIES, opts);
+  const runMany = (items) => (items.length ? KS.runManyKernel(items, mapDef, ENEMIES) : []);
   const screenItems = [];
   const screened = [];
   // Wave 61 (objective 'tp'): the first 3 profiles x the archetype's TP rungs (transport.tpLadder), every further profile at the middle
@@ -3714,7 +3874,7 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
   // caller re-evaluates #1 on its own independent reportSeed anyway.
   if (constraints._passAOnly) {
     const outA = deduped.map((item) => {
-      const res = (passA && passA.get(item)) || runMonteCarlo(item.equipped, mapDef, ENEMIES, simOpts(item, rankTrials, rankSeed));
+      const res = (passA && passA.get(item)) || runOne(item.equipped, simOpts(item, rankTrials, rankSeed));
       const o = toOutput(item, res, false);
       delete o._item; delete o._trialMetrics;
       return o;
@@ -4036,6 +4196,7 @@ module.exports = {
   routeReachNodes, // Wave 45b
   fleetNeedsLoSCheck,
   autoEquipFleet,
+  isHighLuckDD, // Wave 117
   optimizeForMap,
   reassignStats, // Wave 34
   oaswStats, // Wave 39

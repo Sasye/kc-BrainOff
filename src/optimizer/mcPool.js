@@ -1,29 +1,26 @@
 'use strict';
-// Synchronous worker-thread pool for batches of runMonteCarlo calls (optimizer throughput, 2026-11-30).
-//
+// Synchronous worker-thread pool for the optimizer's parallel side jobs (optimizer throughput, 2026-11-30). Block 9 B: sorties
+// are simulated by the native kernel in the calling thread (kernelSim.js); the workers (mcWorker.js) run only these jobs:
+// - Wave 67: { type: 'route', spec, items } = a chunk of the optimizer's Stage 1 pure-route census
+//   (src/optimizer/routeCensus.js censusChunk; spec.mapId names the map: mapDef objects carry route functions and cannot be
+//   structured-cloned, so workers look maps up by id).
+// - Wave 71b: { type: 'bench', iters, seed } = the optimizer's speed-calibration kernel (speedScale.benchKernel)
 // - runBatch(jobs) blocks the caller (Atomics.wait on a SharedArrayBuffer doorbell + receiveMessageOnPort), so the
 //   synchronous optimizers need no async refactor; results come back in job order and are bit-identical to in-thread runs.
-// - Wave 67: { type: 'route', spec, items } = a chunk of the optimizer's Stage 1 pure-route census
-// - Wave 71b: { type: 'bench', iters, seed } = the optimizer's speed-calibration kernel (speedScale.benchKernel)
-//   (src/optimizer/routeCensus.js censusChunk; spec.mapId names the map).
-// - Jobs: { mapId, ships (materialized ship defs), opts (runMonteCarlo options), useCtxComp }. mapDef objects carry route
-//   functions and cannot be structured-cloned, so workers look maps up by id. The per-run empirical comp table / resolved
-//   comp model is sent once per run with setContext() (useCtxComp = take them from that context). Every other option is plain data
-//   and crosses as is (Wave 33d: gaugeLeft = kills left, a number; scripts/verify_wave33_gaugeleft.js checks the worker result).
+// - setContext() still sends one 'ctx' message per worker (the workers ignore its payload; tests use it as a round trip).
 // - Any worker failure / timeout marks the pool broken and throws; callers fall back to in-thread evaluation, which yields
 //   the same numbers, so a broken pool only costs speed.
 // - Size: constraints.workers / CLI --workers / env KC_WORKERS; default min(12, cpus - 2). < 2 = no pool (in-thread).
 const os = require('os');
 const path = require('path');
 const { Worker, MessageChannel, receiveMessageOnPort } = require('worker_threads');
-const sortie = require('./sortie');
+const sortie = require('../sim/sortie');
 
 const DEFAULT_MAX_WORKERS = 12; // i9-class desktop: in-process MC scaling flattens past ~12 threads (allocation-bound)
 const MAX_WORKERS = 64;
 // The optimizers are synchronous, so worker 'error' / 'exit' events cannot fire while a batch blocks; a dead worker is
-// detected as a stall instead: no reply for max(STALL_MIN_MS, trials x STALL_MS_PER_TRIAL) of the largest job in flight.
+// detected as a stall instead: no reply for STALL_MIN_MS (opts.stallMinMs).
 const STALL_MIN_MS = 15000;
-const STALL_MS_PER_TRIAL = 2; // ~10x a typical 0.16-0.2 ms per sortie
 // close(): a worker that has not exited KILL_GRACE_MS after the 'exit' message (hung job) is terminated as a last resort
 const KILL_GRACE_MS = 60000;
 
@@ -44,7 +41,6 @@ class McPool {
     this.ctr = new Int32Array(this.sab);
     this.workers = [];
     this.broken = false;
-    this.stats = { batches: 0, jobs: 0, sorties: 0, wallMs: 0 };
     for (let i = 0; i < n; i++) {
       const { port1, port2 } = new MessageChannel();
       const w = new Worker(path.join(__dirname, 'mcWorker.js'), { workerData: { port: port2, sab: this.sab }, transferList: [port2] });
@@ -70,17 +66,14 @@ class McPool {
 
   _runUnsafe(jobs) {
     const out = new Array(jobs.length);
-    const inflightTrials = new Array(this.workers.length).fill(0);
     let next = 0, done = 0;
     const feed = (wi) => {
       if (next >= jobs.length) return;
       const ji = next++;
       this.workers[wi].busy = true;
-      inflightTrials[wi] = (jobs[ji].opts && jobs[ji].opts.trials) || 0;
       this.workers[wi].port.postMessage({ ...jobs[ji], id: ji });
     };
     for (let wi = 0; wi < this.workers.length; wi++) feed(wi);
-    const stallMs = () => Math.max(this.stallMinMs, Math.max(0, ...inflightTrials) * STALL_MS_PER_TRIAL);
     let lastProgress = Date.now();
     while (done < jobs.length) {
       const seen = Atomics.load(this.ctr, 0);
@@ -95,35 +88,29 @@ class McPool {
         out[msg.id] = msg.res;
         done++;
         this.workers[wi].busy = false;
-        inflightTrials[wi] = 0;
         lastProgress = Date.now();
         feed(wi);
       }
       if (!got && done < jobs.length) {
         if (this.broken) throw new Error('mcPool worker died');
-        if (Date.now() - lastProgress > stallMs()) throw new Error('mcPool stalled (worker died or hung)');
+        if (Date.now() - lastProgress > this.stallMinMs) throw new Error('mcPool stalled (worker died or hung)');
         Atomics.wait(this.ctr, 0, seen, 50);
       }
     }
     return out;
   }
 
-  // Per-run context: empirical comp table (NO_COMP_TABLE sentinel is sent as a marker) and the resolved comp model.
+  // Per-run context: empirical comp table (NO_COMP_TABLE sentinel is sent as a marker) and the resolved comp model. Block 9 B: the
+  // workers no longer simulate and ignore it; no caller in src/ (tests/verify_pool_close.js uses it as a message round trip).
   setContext({ compTbl, compModel }) {
     const tbl = compTbl === sortie.NO_COMP_TABLE ? { noCompTable: true } : (compTbl || null);
     const model = compModel && typeof compModel === 'object' ? { ...compModel } : (compModel || null);
     this._run(this.workers.map(() => ({ type: 'ctx', compTbl: tbl, compModel: model })));
   }
 
-  // Run jobs; returns runMonteCarlo results in job order. Throws (and marks the pool broken) on any failure.
+  // Run jobs; returns the job results in job order. Throws (and marks the pool broken) on any failure.
   runBatch(jobs) {
-    const t0 = Date.now();
-    const res = this._run(jobs);
-    this.stats.batches++;
-    this.stats.jobs += jobs.length;
-    this.stats.sorties += jobs.reduce((a, j) => a + ((j.opts && j.opts.trials) || 0), 0);
-    this.stats.wallMs += Date.now() - t0;
-    return res;
+    return this._run(jobs);
   }
 
   close() {

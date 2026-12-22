@@ -18,10 +18,10 @@
 // swap that frees a battleship, a gun moved onto the main fleet) re-derives the supports. Fixed fleets (fleet:N / manual) keep
 // their ships and port gear: those ships leave the main pool and their gear leaves the warehouse pool before the search.
 
-const SP = require('../engine/support');
+const SP = require('../rules/support');
 const SIO = require('../supportIo');
 const PL = require('../data/portLoader');
-const { STYPE, ETYPE, FORMATIONS } = require('../engine/constants');
+const { STYPE, ETYPE, FORMATIONS } = require('../rules/constants');
 
 // The en-route support picks its ships first (opts.order 'boss': the boss support first -- a comparison row). Measured on the live
 // port (global #1, 3000 paired trials): 5-4 both supports S 71.2% en-route first vs 69.1% boss first, 5-1 79.7% vs 78.9%; the
@@ -272,7 +272,7 @@ function shellValueAt(ship, base, acc, morale, groups, forms) {
 // -> { node: [...], boss: [...] } (null without a map / enemy table).
 function supportTargets(mapDef, enemies) {
   if (!mapDef || !mapDef.nodes || !enemies) return null;
-  const C = require('../engine/combat');
+  const C = require('../rules/combat');
   const nodes = { node: 0, boss: 0 };
   const perNode = [];
   for (const [id, n] of Object.entries(mapDef.nodes)) {
@@ -687,9 +687,19 @@ function crossShell(E, availFor, bump) {
     changed.add(best.A);
     changed.add(best.B);
   }
-  // a ship that gave an item away may take a pool item now
+  // geminireview3 §97-1: a ship the trades left without any shot (v <= 0: a carrier that gave its only bomber away) holds no gear --
+  // her items go back to the pool first, so the teammates' climb below can take them
+  let freed = false;
   for (const x of E) {
-    if (!changed.has(x)) continue;
+    if (!changed.has(x) || x.v > 0 || !x.st.length) continue;
+    bump(x.st, -1);
+    x.st = [];
+    x.v = 0;
+    freed = true;
+  }
+  // a ship that gave an item away may take a pool item now; when an emptied ship returned her items the rest of the fleet may too
+  // (geminireview3 §101-5: a radar she held could raise a ship that took no part in the trades)
+  for (const x of [...E.filter((y) => changed.has(y)), ...(freed ? E.filter((y) => !changed.has(y) && y.n) : [])]) {
     const avail = availFor(x);
     const before = x.st;
     const r = climbShell(x.st, shellCands(x.ks, avail, x.n), avail, x.n, x.val);

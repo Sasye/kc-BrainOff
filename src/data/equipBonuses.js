@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { STYPE, ETYPE } = require('../engine/constants');
+const { STYPE, ETYPE } = require('../rules/constants');
 
 const DATA_DIR = path.join(__dirname, '../../data');
 
@@ -92,7 +92,7 @@ function getRemodelRootId(shipOrMasterId) {
 // Wave 61c: corrections of the noro6 data that are verified against displayed in-game stats, applied when the index is loaded
 // (data/noro6_bonus.json stays a faithful conversion of upstream bonusData.ts, so a re-conversion does not lose them).
 // Evidence: KCNav (tsunkit.net) /battles records of 5-6 / 6-4 / 6-5 / 7-4 / 7-5 (2026-06-01 ~ 2026-12-06; displayed fp / torp / aa /
-// armor / eva / asw / los of every fleet ship with its equipment, ★ and ex slot; scripts/verify_wave61_bonus.js holds the cases).
+// armor / eva / asw / los of every fleet ship with its equipment, ★ and ex slot; tests/verify_wave61_bonus.js holds the cases).
 //   * 特四式内火艇 (525) on submarines: the entry「★2 以上 + 特四式内火艇改 (526) ★2 以上 -> 火力 +1 (per 525)」 is never displayed:
 //     233 records / 32 loadouts, every one with that entry active shows exactly -1 per active 525 (two ★2+ 525 -> -2), in every month
 //     June ~ December, 0 records with it displayed. The ★2 +1 of 526 itself (group ids [526]) is displayed and stays.

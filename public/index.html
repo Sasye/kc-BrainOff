@@ -24,6 +24,11 @@
     </div>
   </div>
   <div class="topbar-right">
+    <button type="button" class="btn-sec" id="topGpuBtn" onclick="boOpenGpuDrawer(true)" data-i18n-title="gpuBtnTitle" title="计算引擎与 GPU 加速设置">
+      <svg class="ico" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="1"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
+      <span class="status-dot" id="topGpuDot" style="width:6px;height:6px;"></span>
+      <span class="mono" id="topGpuTag" style="font-size:11.5px;font-weight:700;">GPU</span>
+    </button>
     <button type="button" class="btn-sec" onclick="boOpenPlanDrawer(true)">
       <svg class="ico" viewBox="0 0 24 24"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4"/></svg>
       <span data-i18n="poiPlansBtn">POI 方案</span>
@@ -87,8 +92,19 @@
       </span>
       <span class="nav-count mono" id="sidePlanCount">0</span>
     </button>
+    <button type="button" class="tab" style="--strip:var(--ok);" onclick="boOpenGpuDrawer(true)">
+      <span class="tab-l">
+        <svg class="ico" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="1"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
+        <span data-i18n="navGpuSettings">GPU 加速设置</span>
+      </span>
+      <span class="nav-count mono" id="sideGpuTag">...</span>
+    </button>
 
     <div class="sidebar-footer">
+      <div class="status-dot-row gpu-foot-row" onclick="boOpenGpuDrawer(true)" data-i18n-title="gpuBtnTitle" title="计算引擎与 GPU 加速设置">
+        <span class="status-dot" id="sideGpuDot"></span>
+        <span id="sideGpuStatus" class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">...</span>
+      </div>
       <div class="status-dot-row">
         <span class="status-dot" id="sideEmpDot"></span>
         <span id="sideEmpStatus">...</span>
@@ -424,6 +440,16 @@
               <div class="field" title="全局寻优搜索强度参数；仅全局模式生效">
                 <label data-i18n="lblBudget">搜索强度(仅全局)</label>
                 <input id="optBudget" class="mono" type="number" min="0.2" max="60" step="0.5" value="6.5" />
+              </div>
+              <div class="field" data-i18n-title="titleMultiStart" title="并行多起点搜索（仅全局模式）：自动按 CPU 核数（≥16 核 3 起点，≥8 核 2 起点）并行跑多组随机种子，在 5 万场共同样本上择优以消除种子波动；设为 1 可减少 CPU 占用">
+                <label data-i18n="lblMultiStart">并行多起点(仅全局)</label>
+                <select id="optMultiStart" onchange="if(typeof boUpdateAccBadges==='function')boUpdateAccBadges('opt')">
+                  <option value="" data-i18n="optMultiStartAuto">自动 (按 CPU 核数)</option>
+                  <option value="1" data-i18n="optMultiStart1">1 起点 (单进程·省CPU)</option>
+                  <option value="2" data-i18n="optMultiStart2">2 起点并行</option>
+                  <option value="3" data-i18n="optMultiStart3">3 起点并行</option>
+                  <option value="4" data-i18n="optMultiStart4">4 起点并行</option>
+                </select>
               </div>
               <div class="field">
                 <label data-i18n="lblSeed">随机种子 (可选)</label>
@@ -812,6 +838,11 @@
   <div id="boPlanDrawerBody" class="drawer"></div>
 </div>
 
+<!-- GPU ACCELERATION & ENGINE SETTINGS DRAWER -->
+<div id="boGpuDrawer" class="backdrop hidden" onclick="if(event.target===this)boOpenGpuDrawer(false)">
+  <div id="boGpuDrawerBody" class="drawer drawer-wide"></div>
+</div>
+
 <!-- SEARCHABLE SHIP / EQUIP PICKER MODAL -->
 <div id="boPickerBackdrop" class="backdrop center hidden" onclick="if(event.target===this)boClosePicker()">
   <div id="boPickerModal" class="modal"></div>
@@ -1012,7 +1043,8 @@ async function runPvp() {
       <div style="font-size:12px;color:var(--text-2);margin-top:8px;">${esc(tr('pvpOpponents'))}: ${x.opponents.map((o) => `${esc(o.name)} Lv${esc(o.lv)} HP${esc(o.maxHp)} [${esc(o.equips.join(', ') || '-')}]`).join(' | ')}</div>
       ${(d.warnings || []).map((w) => `<div style="font-size:12px;color:var(--warn);margin-top:4px;">[!] ${esc(w)}</div>`).join('')}
       <div style="font-size:11.5px;color:var(--text-3);margin-top:6px;">${esc((x.assumptions || []).join('；'))} | ${esc(x.notModelled.join('；'))}</div></div>`;
-    boStopTimer('pvpStatus', tr('statusDone', (d.elapsedMs / 1000).toFixed(2)));
+    if (d.engineInfo && typeof boNotifyEngineInfo === 'function') boNotifyEngineInfo(d.engineInfo);
+    boStopTimer('pvpStatus', tr('statusDone', (d.elapsedMs / 1000).toFixed(2)) + engineStatusSuffix(d.engineInfo));
   } catch (e) {
     boStopTimer('pvpStatus', tr('statusErr', e.message), true);
   } finally {
@@ -1167,8 +1199,8 @@ function gaugeLeftField(prefix) {
   const v = Number(inp.value);
   return { gaugeLeft: Number.isFinite(v) ? v : inp.value };
 }
-const gaugeLeftText = (data) => (data && data.gaugeLeft != null ? `（剩余击沉 ${data.gaugeLeft}）` : '');
-const glCardTag = (res) => (res && res.gaugeLeft != null ? ` <span class="pill" style="margin-left:6px;">剩余击沉 ${esc(res.gaugeLeft)}</span>` : '');
+const gaugeLeftText = (data) => (data && data.gaugeLeft != null ? tr('glLeftParen', data.gaugeLeft) : '');
+const glCardTag = (res) => (res && res.gaugeLeft != null ? ` <span class="pill" style="margin-left:6px;">${esc(tr('glLeftTag', res.gaugeLeft))}</span>` : '');
 
 function clearCustomNodeFormations() {
   CUSTOM_NODE_FORMATIONS = {};
@@ -1756,14 +1788,29 @@ function restoreCachedResults() {
   } catch (_) {}
 }
 
+function engineDisplayName(ei) {
+  if (!ei || !ei.name) return '';
+  const lang = window.BO_I18N && window.BO_I18N.getLang ? window.BO_I18N.getLang() : 'zh';
+  let nm = String(ei.name);
+  if (lang === 'ja') nm = nm.replace(/(\d+)\s*线程/g, '$1 スレッド');
+  else if (lang === 'en') nm = nm.replace(/(\d+)\s*线程/g, '$1 Threads');
+  const fb = ei.fallbackActive ? ` [${tr('gpuFallbackTag')}]` : '';
+  return nm + fb;
+}
+function engineStatusSuffix(ei) {
+  const nm = engineDisplayName(ei);
+  return nm ? ` · ${nm}` : '';
+}
+
 let LAST_SIM_DATA = null;
 function renderLastSimData() {
   const data = LAST_SIM_DATA;
   if (!data || !data.result) return;
+  if (data.engineInfo && typeof boNotifyEngineInfo === 'function') boNotifyEngineInfo(data.engineInfo);
   LAST_CUSTOM_SIM = { key: customSimKey(), ef: data.result && data.result.effectiveFormations };
   const qSimInfo = (data.queueWaitMs >= 200) ? tr('optStatusQueue', (data.queueWaitMs / 1000).toFixed(2)) : '';
   const cmSim = (data.costModel && data.costModel.auto ? ` · RW ${rwText(data.costModel.resourceWeights)}(${tr('optAuto')})` : '') + costRuleStatus(data);
-  boStopTimer('simStatus', tr('simStatusHead', data.elapsedMs, qSimInfo, cmSim, data.gaugeLeft != null ? ` · phase=${data.gaugePhase}${gaugeLeftText(data)}` : ''));
+  boStopTimer('simStatus', tr('simStatusHead', data.elapsedMs, qSimInfo, cmSim, data.gaugeLeft != null ? ` · phase=${data.gaugePhase}${gaugeLeftText(data)}` : '') + engineStatusSuffix(data.engineInfo));
   const clearBar = `<div style="display:flex;justify-content:flex-end;margin-bottom:8px;"><button type="button" class="btn-sec btn-sm btn-danger" data-i18n="btnClearResults" onclick="clearSimResults()">${esc(tr('btnClearResults'))}</button></div>`;
   document.getElementById('simResult').innerHTML = clearBar + mapWarnHtml(data.mapWarnings) + lbasRequestHtml(data) + supportRequestHtml(data) + renderResultBlock(
     data.result,
@@ -1838,6 +1885,7 @@ async function runOptimize() {
         includeDock: document.getElementById('optIncludeDock').checked,
         minLv: document.getElementById('optMinLv').value !== '' ? Number(document.getElementById('optMinLv').value) : 10,
         budgetMs: document.getElementById('optBudget').value !== '' ? Math.round(Number(document.getElementById('optBudget').value) * 1000) : 6500,
+        ...(document.getElementById('optMultiStart')?.value ? { multiStart: Number(document.getElementById('optMultiStart').value) } : {}),
         useSnapshotCond: document.getElementById('optCond').value === 'snapshot',
         condOverride: document.getElementById('optCond').value === 'snapshot' ? 'snapshot' : Number(document.getElementById('optCond').value || 49),
         seed: document.getElementById('optSeed').value !== '' ? Number(document.getElementById('optSeed').value) : undefined,
@@ -1896,6 +1944,7 @@ function localizeOptShip(rawS) {
 function renderLastOptData() {
   const data = LAST_OPT_DATA;
   if (!data) return;
+  if (data.engineInfo && typeof boNotifyEngineInfo === 'function') boNotifyEngineInfo(data.engineInfo);
   const statInfo = data.stats
     ? (data.stats.rawSkeletons != null
       ? tr('optStatusGlobalStats', `${data.stats.rawSkeletons}${data.skeletonSpace ? `/${data.skeletonSpace.ways.toLocaleString()}` : ''}`, data.stats.evaluatedConfigs, data.stats.totalSimSorties.toLocaleString())
@@ -1906,7 +1955,7 @@ function renderLastOptData() {
   const empStr = data.compData ? tr('optStatusData', data.compData.source, data.compData.nBattles) : '';
   const qStr = (data.queueWaitMs >= 200) ? tr('optStatusQueue', (data.queueWaitMs / 1000).toFixed(2)) : '';
   const cmInfo = (data.costModel && (data.costModel.auto || !data.costModel.resourceWeightsDefault) ? ` · RW ${rwText(data.costModel.resourceWeights)}${data.costModel.auto ? `(${tr('optAuto')})` : ''}` : '') + costRuleStatus(data);
-  boStopTimer('optStatus', tr('optStatusHead', (data.elapsedMs / 1000).toFixed(2), data.hqLevel, data.gaugePhase || 'pre', condStr, priStr, empStr, qStr, statInfo, cmInfo));
+  boStopTimer('optStatus', tr('optStatusHead', (data.elapsedMs / 1000).toFixed(2), data.hqLevel, data.gaugePhase || 'pre', condStr, priStr, empStr, qStr, statInfo, cmInfo) + engineStatusSuffix(data.engineInfo));
   const ignoredHtml = (Array.isArray(data.ignoredOptions) && data.ignoredOptions.length)
     ? `<div class="banner banner-info">${esc(tr('optModeTemplate'))} — ignored global-only: ${esc(data.ignoredOptions.join(', '))}</div>`
     : '';
@@ -1938,9 +1987,27 @@ function renderLastOptData() {
     ? `<div class="banner banner-info">${fr ? `<div>${esc(tr('lblFixFleet'))} (${fr.source === 'fleet' ? esc(tr('fleetN', fr.fleetNo)) : esc(fr.source)}${fr.lockOrder ? ' · ' + esc(tr('chkLockOrder')) : ''})</div>` : ''}${cur ? (cur.kind === 'costCount' ? `<div style="color:${(cur.top1DeltaCostPer ?? 0) <= 0 ? 'var(--ok)' : 'var(--warn)'};">vs Current: <b>${esc(fmtCp(cur.costPer))} → ${esc(fmtCp(cur.top1CostPer))}</b> (${cur.top1DeltaCostPer != null ? (cur.top1DeltaCostPer >= 0 ? '+' : '') + esc(fmtCp(cur.top1DeltaCostPer)) : '-'}${cur.ci95CostPer != null ? ' ± ' + esc(fmtCp(cur.ci95CostPer)) : ''}, z=${esc(cur.costPerZ ?? '-')}) · ${esc(tr('countLabel'))} ${cur.top1Delta >= 0 ? '+' : ''}${esc(cur.top1Delta)} ± ${esc(cur.ci95)} (${esc(tr('pairedZ'))}=${esc(cur.z)})</div>` : cur.kind === 'count' ? `<div style="color:${cur.top1Delta >= 0 ? 'var(--ok)' : 'var(--warn)'};">vs Current: <b>${cur.top1Delta >= 0 ? '+' : ''}${esc(cur.top1Delta)} ± ${esc(cur.ci95)}</b> (95%CI, ${esc(tr('pairedZ'))}=${esc(cur.z)})</div>` : `<div style="color:${cur.top1DeltaPct >= 0 ? 'var(--ok)' : 'var(--warn)'};">vs Current: <b>${cur.top1DeltaPct >= 0 ? '+' : ''}${esc(cur.top1DeltaPct)}% ± ${esc(cur.ci95Pct)}%</b> (95%CI, ${esc(tr('pairedZ'))}=${esc(cur.z)})</div>`) : ''}${fr && fr.exemptions && fr.exemptions.length ? `<div style="color:var(--warn);">${fr.exemptions.map(esc).join(' | ')}</div>` : ''}${tc ? `<div>${esc(tr('accTask'))}: ${esc(tc.text)}${(tc.warnings || []).length ? ' · ' + tc.warnings.map(esc).join(' | ') : ''}${(tc.minLvExempt || []).length ? `<div style="color:var(--text-2);">${tc.minLvExempt.map(esc).join(' | ')}</div>` : ''}</div>` : ''}</div>`
     : '';
   const sp = data.speedScale;
+  const spBackend = data.engineInfo && data.engineInfo.name ? tr('speedBannerBackend', engineDisplayName(data.engineInfo)) : '';
   const speedHtml = sp && sp.widened
-    ? `<div class="banner banner-info">${esc(tr('speedBanner', Math.round(sp.ratio * 100), sp.workers))}</div>`
+    ? `<div class="banner banner-info">${esc(tr('speedBanner', Math.round(sp.ratio * 100), sp.workers))}${spBackend ? `<span class="mono" style="margin-left:8px;font-weight:600;">${esc(spBackend)}</span>` : ''}</div>`
     : '';
+  const ms = data.stats && data.stats.multiStart;
+  const multiStartHtml = (ms && ms.n > 1) ? (() => {
+    const pickedIdx = Number.isInteger(ms.picked) ? ms.picked : 0;
+    const head = (ms.sampleTrials && ms.sampleTrials > 0 && Array.isArray(ms.scores) && ms.scores.some((x) => x != null))
+      ? tr('msSummaryTitle', ms.n, pickedIdx + 1, Number(ms.sampleTrials).toLocaleString())
+      : tr('msSummaryNoPick', ms.n, pickedIdx + 1);
+    const pills = Array.from({ length: ms.n }, (_, i) => {
+      const err = ms.errors && ms.errors[i];
+      if (err) return `<span class="eq-chip eq-warn">${esc(tr('msStartErrPill', i + 1, err))}</span>`;
+      const sc = Array.isArray(ms.scores) ? ms.scores[i] : null;
+      const isPick = i === pickedIdx;
+      const scoreTxt = sc == null ? '—' : String(sc);
+      const st = isPick ? 'style="border-color:var(--ok);color:var(--ok);font-weight:700;"' : '';
+      return `<span class="eq-chip mono" ${st}>${esc(tr('msStartPill', i + 1, scoreTxt, isPick))}</span>`;
+    }).join('');
+    return `<div class="banner banner-info" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><span>${esc(head)}</span><span style="display:inline-flex;gap:4px;flex-wrap:wrap;">${pills}</span></div>`;
+  })() : '';
   const tpNoticeHtml = data.tpNotice ? `<div class="banner banner-info">${esc(data.tpNotice)}</div>` : '';
 
   const hasParetoCard = !!(data.paretoAlt && data.paretoAlt.cheaper && !data.paretoAlt.sameAsTop1 && !data.paretoAlt.skipped);
@@ -2040,7 +2107,7 @@ function renderLastOptData() {
     ? `<div class="opt-res-item hidden" data-res-key="pareto">${paretoRendered}</div>`
     : paretoRendered;
 
-  document.getElementById('optResults').innerHTML = incompleteBanner + truncBanner + tplCutBanner + ignoredHtml + speedHtml + tpNoticeHtml + presetBanner + phaseABanner + mapWarnHtml(data.mapWarnings) + lbasRequestHtml(data) + resTabsHtml + cardsHtml + costTieHtml(data) + paretoWrapped + (data.finalTrialsReduced ? `<div class="banner banner-warn">${esc(data.finalTrialsReduced.notice || '')}</div>` : '') + ((data.supportCompareSkipped || data.templateStats?.supportCompareSkipped) ? `<div class="banner banner-warn">${esc(data.supportCompareSkipped || data.templateStats.supportCompareSkipped)}</div>` : '') + ((data.sparkleCompareSkipped || data.templateStats?.sparkleCompareSkipped) ? `<div class="banner banner-warn">${esc(data.sparkleCompareSkipped || data.templateStats.sparkleCompareSkipped)}</div>` : '');
+  document.getElementById('optResults').innerHTML = incompleteBanner + truncBanner + tplCutBanner + ignoredHtml + speedHtml + multiStartHtml + tpNoticeHtml + presetBanner + phaseABanner + mapWarnHtml(data.mapWarnings) + lbasRequestHtml(data) + resTabsHtml + cardsHtml + costTieHtml(data) + paretoWrapped + (data.finalTrialsReduced ? `<div class="banner banner-warn">${esc(data.finalTrialsReduced.notice || '')}</div>` : '') + ((data.supportCompareSkipped || data.templateStats?.supportCompareSkipped) ? `<div class="banner banner-warn">${esc(data.supportCompareSkipped || data.templateStats.supportCompareSkipped)}</div>` : '') + ((data.sparkleCompareSkipped || data.templateStats?.sparkleCompareSkipped) ? `<div class="banner banner-warn">${esc(data.sparkleCompareSkipped || data.templateStats.sparkleCompareSkipped)}</div>` : '');
   if (typeof boSelectOptResultTab === 'function') boSelectOptResultTab(typeof boGetOptResultTab === 'function' ? boGetOptResultTab() : '0');
   if (window.BO_I18N) window.BO_I18N.applyDomTranslations();
 }
@@ -2682,6 +2749,35 @@ const SUP_KIND_SUB = { node: '前卫支援 · 非 Boss 战斗点；开幕夜战�
 const SUP_COND_LABEL = { none: '不闪（士气 49）', flag: '旗舰闪', all: '全闪', snapshot: '按快照士气' };
 const SUP_DEFAULT_COND = { node: 'all', boss: 'flag' };
 const SUP_TYPE_LABEL = { shelling: '炮击支援', aerial: '航空支援', asw: '对潜支援', torpedo: '雷击支援' };
+const supKindTr = (k) => (k === 'node' ? tr('supNode') : k === 'boss' ? tr('supBoss') : (SUP_KIND_LABEL[k] || k || ''));
+const supCondTr = (c) => ({ none: tr('supCondNone'), flag: tr('supCondFlag'), all: tr('supCondAll'), snapshot: tr('supCondSnap') }[c] || SUP_COND_LABEL[c] || c || '—');
+const supTypeTr = (t) => ({ shelling: tr('supShelling'), aerial: tr('supAerial'), asw: tr('supAsw'), torpedo: tr('supTorpedo') }[t] || SUP_TYPE_LABEL[t] || t || '—');
+const supFleetLabelTr = (lbl, isAuto) => {
+  if (!lbl && !isAuto) return '—';
+  const s = String(lbl || '');
+  const isJa = window.BO_I18N && window.BO_I18N.lang === 'ja';
+  const isEn = window.BO_I18N && window.BO_I18N.lang === 'en';
+  if (s === '自动编成（轻量）') return isJa ? '自動編成（軽量）' : (isEn ? 'Auto-built (Light)' : s);
+  if (isAuto || s === '自动编成') return tr('supAutoLabel');
+  const m = s.match(/^第(\d)舰队$/);
+  if (m) return tr('fleetN', Number(m[1]));
+  if (s === '自定义') return tr('supCustom');
+  return s;
+};
+const supCmpLabelTr = (r) => {
+  if (!r) return '—';
+  const isZh = !window.BO_I18N || window.BO_I18N.lang === 'zh';
+  if (isZh) return r.label || '—';
+  const isJa = window.BO_I18N.lang === 'ja';
+  const baseMap = isJa
+    ? { none: '支援なし', node: '道中支援のみ', boss: '決戦支援のみ', both: '道中+決戦支援' }
+    : { none: 'No Support', node: 'Node Support Only', boss: 'Boss Support Only', both: 'Node + Boss Support' };
+  let out = baseMap[r.mode] || r.label || String(r.mode || '—');
+  const parts = [];
+  if (r.order === 'boss') parts.push(isJa ? '決戦優先で選出' : 'Boss Picked First');
+  if (r.tier === 'light') parts.push(isJa ? '軽量: 2戦艦+2駆逐' : 'Light: 2BB+2DD');
+  return parts.length ? `${out} (${parts.join(' · ')})` : out;
+};
 const SUPPORT_UI = {};
 const supOther = (kind) => (kind === 'node' ? 'boss' : 'node');
 const supNum = (x, d = 1) => (x == null || x === '' || !Number.isFinite(Number(x)) ? '—' : String(Math.round(Number(x) * 10 ** d) / 10 ** d));
@@ -2715,6 +2811,7 @@ function supportFleetOptionsHtml(prefix) {
   const main = supportMainIds(prefix);
   const fleets = (PORT && PORT.fleets) || [];
   const isZh = !window.BO_I18N || window.BO_I18N.lang === 'zh';
+  const shipNm = (s) => (window.BO_I18N && window.BO_I18N.shipName ? window.BO_I18N.shipName(s.masterId, s.name, s.rosterId) : s.name);
   let html = `<option value="off">${esc(tr('supOff'))}</option>`;
   if (prefix === 'opt') html += isZh ? '<option value="auto">自动编成（用本队剩下的舰船与装备）</option>' : `<option value="auto">${esc(tr('supAutoOpt'))}</option>`;
   for (let i = 1; i < 4; i++) {
@@ -2724,9 +2821,9 @@ function supportFleetOptionsHtml(prefix) {
     let dis = false;
     if (!fleets[i]) { label += ' (-)'; dis = true; } else if (!ships.length) { label += ' (0)'; dis = true; } else {
       const dd = ships.filter((s) => Number(s.stype) === 2).length;
-      label += `: ${ships.slice(0, 3).map((s) => s.name).join('/')}${ships.length > 3 ? '/…' : ''} (${ships.length} · DD ${dd})`;
+      label += `: ${ships.slice(0, 3).map(shipNm).join('/')}${ships.length > 3 ? '/…' : ''} (${ships.length} · DD ${dd})`;
       const ov = ids.filter((id) => main.has(id)).length;
-      if (ov) { label += ' [Main]'; dis = true; }
+      if (ov) { label += ` [${tr('supTagMain')}]`; dis = true; }
       if (ships.some((s) => s.inExpedition)) label += ` [${tr('tagExpedition')}]`;
       if (ships.some((s) => s.inDock)) label += ` [${tr('tagDock')}]`;
     }
@@ -2738,11 +2835,11 @@ function supportFleetOptionsHtml(prefix) {
 function supportShipOptionsHtml(prefix, kind) {
   const main = supportMainIds(prefix);
   const other = new Set(supportRowIds(prefix, supOther(kind)));
-  const otherLabel = SUP_KIND_LABEL[supOther(kind)];
-  return '<option value="0">-- 空位 --</option>' + ((PORT && PORT.ships) || []).map((s) => {
+  const otherLabel = supKindTr(supOther(kind));
+  return `<option value="0">${esc(tr('supEmptySlot'))}</option>` + ((PORT && PORT.ships) || []).map((s) => {
     const inMain = main.has(s.rosterId);
-    const tags = `${inMain ? ' [本队]' : ''}${other.has(s.rosterId) ? ` [${otherLabel}]` : ''}${s.inExpedition ? ' [远征中]' : ''}${s.inDock ? ' [入渠中]' : ''}`;
-    return `<option value="${esc(s.rosterId)}"${inMain ? ' disabled' : ''}>${esc(s.name)} (${esc(s.typeName)} Lv${esc(s.lv)}${s.cond != null ? ' 士气' + esc(s.cond) : ''})${esc(tags)}</option>`;
+    const tags = `${inMain ? ` [${tr('supTagMain')}]` : ''}${other.has(s.rosterId) ? ` [${otherLabel}]` : ''}${s.inExpedition ? ` [${tr('tagExpedition')}]` : ''}${s.inDock ? ` [${tr('tagDock')}]` : ''}`;
+    return `<option value="${esc(s.rosterId)}"${inMain ? ' disabled' : ''}>${esc(trShip(s.masterId, s.name, s.rosterId))} (${esc(trStype(s.typeName))} Lv${esc(s.lv)}${s.cond != null ? ' ' + esc(tr('supCondWord')) + esc(s.cond) : ''})${esc(tags)}</option>`;
   }).join('');
 }
 
@@ -2827,37 +2924,38 @@ function updateSupportMarks(prefix) {
 function supportRowInfoHtml(prefix, kind) {
   const k = supportState(prefix)[kind];
   if (k.src === 'off') return '';
-  if (k.src === 'auto') return `<div style="color:var(--text-2);">寻优时为每个候选本队用剩下的舰船与装备编成（不与本队或另一支支援共用舰船 / 装备；同款装备先给支援低 ★ 的那件；远征 / 入渠中的舰与本队同口径排除）· ${esc(SUP_COND_LABEL[k.cond] || k.cond)}</div>`;
+  if (k.src === 'auto') return `<div style="color:var(--text-2);">${esc(tr('supAutoExplain', supCondTr(k.cond)))}</div>`;
   const byId = supShipMap();
   const main = supportMainIds(prefix);
   const other = new Set(supportRowIds(prefix, supOther(kind)));
   const ships = supportRowIds(prefix, kind).map((id) => byId.get(id)).filter(Boolean);
-  const names = (arr) => arr.map((s) => s.name).join('、');
+  const sep = window.BO_I18N && window.BO_I18N.lang === 'en' ? ', ' : '、';
+  const names = (arr) => arr.map((s) => trShip(s.masterId, s.name, s.rosterId)).join(sep);
   const parts = [];
   if (k.src !== 'custom') {
-    if (!ships.length) return `<div style="color:var(--err);">第${esc(k.src)}舰队为空或不在港区快照中</div>`;
-    parts.push(`<div>${ships.map((s) => `<span class="eq-chip">${esc(s.name)} Lv${esc(s.lv)}${s.cond != null ? ' · 士气' + esc(s.cond) : ''}</span>`).join('')}</div>`);
+    if (!ships.length) return `<div style="color:var(--err);">${esc(tr('supFleetEmptyErr', k.src))}</div>`;
+    parts.push(`<div>${ships.map((s) => `<span class="eq-chip">${esc(trShip(s.masterId, s.name, s.rosterId))} Lv${esc(s.lv)}${s.cond != null ? ' · ' + esc(tr('supCondWord')) + esc(s.cond) : ''}</span>`).join('')}</div>`);
   }
   const dd = ships.filter((s) => Number(s.stype) === 2).length;
-  parts.push(`<div style="color:var(--text-2);">${esc(ships.length)} 艘 · 驱逐 ${esc(dd)} · ${esc(SUP_COND_LABEL[k.cond] || k.cond)}</div>`);
+  parts.push(`<div style="color:var(--text-2);">${esc(tr('supCountLine', ships.length, dd, supCondTr(k.cond)))}</div>`);
   const errs = [];
   const warns = [];
-  if (k.src === 'custom' && ships.length < 2) errs.push('自定义编成需 2~6 艘舰娘');
-  else if (dd < 2) warns.push('驱逐不足 2 艘，派不出支援（模拟会被拒绝）');
+  if (k.src === 'custom' && ships.length < 2) errs.push(tr('supErrMinShips'));
+  else if (dd < 2) warns.push(tr('supWarnMinDd'));
   const inMain = ships.filter((s) => main.has(s.rosterId));
-  if (inMain.length) errs.push(`与本队共有 ${names(inMain)}（同一艘舰只能在一支舰队里）`);
+  if (inMain.length) errs.push(tr('supErrOverlapMain', names(inMain)));
   const inOther = ships.filter((s) => other.has(s.rosterId));
-  if (inOther.length) errs.push(`与${SUP_KIND_LABEL[supOther(kind)]}共有 ${names(inOther)}`);
+  if (inOther.length) errs.push(tr('supErrOverlapOther', supKindTr(supOther(kind)), names(inOther)));
   if (k.src === 'custom') {
     const seen = new Set();
     const dup = ships.filter((s) => (seen.has(s.rosterId) ? true : (seen.add(s.rosterId), false)));
-    if (dup.length) errs.push(`重复选择 ${names(dup)}`);
+    if (dup.length) errs.push(tr('supErrDup', names(dup)));
   }
   const exp = ships.filter((s) => s.inExpedition);
   const dock = ships.filter((s) => s.inDock);
-  if (exp.length) warns.push(`${names(exp)} 正在远征：实际派不出，按现状模拟`);
-  if (dock.length) warns.push(`${names(dock)} 正在入渠：实际派不出，按现状模拟`);
-  return parts.join('') + errs.map((e) => `<div style="color:var(--err);">[冲突] ${esc(e)}</div>`).join('') + warns.map((w) => `<div style="color:var(--warn);">[警告] ${esc(w)}</div>`).join('');
+  if (exp.length) warns.push(tr('supWarnExp', names(exp)));
+  if (dock.length) warns.push(tr('supWarnDock', names(dock)));
+  return parts.join('') + errs.map((e) => `<div style="color:var(--err);">${esc(tr('supConflictTag'))} ${esc(e)}</div>`).join('') + warns.map((w) => `<div style="color:var(--warn);">${esc(tr('supWarnTag'))} ${esc(w)}</div>`).join('');
 }
 
 function onSupportChange(prefix, kind) {
@@ -2887,7 +2985,7 @@ function supportPayloadError(prefix) {
   for (const kind of SUP_KINDS) {
     if (st[kind].src !== 'custom') continue;
     const n = st[kind].ships.filter((x) => x > 0).length;
-    if (n < 2) return `${SUP_KIND_LABEL[kind]}：自定义编成需 2~6 艘舰娘（当前 ${n} 艘）；不派支援请选「关闭」`;
+    if (n < 2) return tr('supPayloadMinErr', supKindTr(kind), n);
   }
   return null;
 }
@@ -2918,17 +3016,24 @@ function supportRequestHtml(data) {
   if (!sr) return '';
   const parts = [];
   const lines = Array.isArray(sr.lines) ? sr.lines : [];
-  if (lines.length) {
+  const isZh = !window.BO_I18N || window.BO_I18N.lang === 'zh';
+  const sep = window.BO_I18N && window.BO_I18N.lang === 'en' ? ', ' : '、';
+  if (isZh && lines.length) {
     for (const l of lines) {
       const s = String(l);
       parts.push(/^\s/.test(s) ? `<div style="padding-left:1.6em;color:var(--text-2);">${esc(s.trim())}</div>` : `<div>${esc(s)}</div>`);
     }
-  } else {
-    for (const f of sr.fleets || []) {
-      parts.push(`<div>[支援] ${esc(SUP_KIND_LABEL[f.kind] || f.kind || '支援')}: ${esc(f.label ?? '—')}（${esc(f.typeLabel || SUP_TYPE_LABEL[f.type] || f.type || '—')}，${esc(SUP_COND_LABEL[f.cond] || f.cond || '—')}，理论到场率 ${esc(supPct01(f.arrivalRate))}）: ${(f.ships || []).map((s) => `${esc(s.name)} Lv${esc(s.lv)}`).join('、') || '—'}</div>`);
+  } else if (Array.isArray(sr.fleets) && sr.fleets.length) {
+    for (const f of sr.fleets) {
+      parts.push(`<div>${esc(tr('supTag'))} ${esc(supKindTr(f.kind) || tr('accSupport'))}: ${esc(supFleetLabelTr(f.label, f.fixed === false))} (${esc(supTypeTr(f.type) || f.typeLabel || '—')}, ${esc(supCondTr(f.cond))}, ${esc(supPct01(f.arrivalRate))}): ${(f.ships || []).map((s) => `${esc(trShip(s.masterId, s.name, s.rosterId))} Lv${esc(s.lv)}`).join(sep) || '—'}</div>`);
+    }
+  } else if (lines.length) {
+    for (const l of lines) {
+      const s = String(l);
+      parts.push(/^\s/.test(s) ? `<div style="padding-left:1.6em;color:var(--text-2);">${esc(s.trim())}</div>` : `<div>${esc(s)}</div>`);
     }
   }
-  parts.push(...(sr.warnings || []).map((w) => `<div style="color:var(--warn);">[警告] ${esc(w)}</div>`));
+  parts.push(...(sr.warnings || []).map((w) => `<div style="color:var(--warn);">${esc(tr('supWarnTag'))} ${esc(w)}</div>`));
   return parts.length ? `<div class="banner banner-info">${parts.join('')}</div>` : '';
 }
 
@@ -2943,29 +3048,30 @@ function supportResultHtml(sup, avgCost) {
   const blocks = fleets.map((f) => {
     const cost = f.cost || {};
     const full = f.fullCost || {};
-    const ships = (f.ships || []).map((s) => `<span class="eq-chip">${esc(s.name ?? '—')} Lv${esc(s.lv ?? '—')}${s.cond != null ? ` · 士气${esc(s.cond)}${Number(s.cond) >= 50 ? ' [闪]' : ''}` : ''}</span>`).join('');
-    const noTry = Number(f.attemptsPerSortie) === 0 ? '（本次模拟没有可判定的节点）' : '';
-    const flag = f.kind === 'boss' || f.flagKillPct != null ? ` · 击沉 Boss 旗舰 <b>${esc(supPct(f.flagKillPct))}</b>（占出击）` : '';
-    const lost = Number(f.planesLostPerSortie) > 0 ? ` · 被击坠 ${esc(supNum(f.planesLostPerSortie, 2))} 机` : '';
+    const ships = (f.ships || []).map((s) => `<span class="eq-chip">${esc(trShip(s.masterId, s.name ?? '—', s.rosterId))} Lv${esc(s.lv ?? '—')}${s.cond != null ? ` · ${esc(tr('supCondWord'))}${esc(s.cond)}${Number(s.cond) >= 50 ? ' ' + esc(tr('supSparkTag')) : ''}` : ''}</span>`).join('');
+    const noTry = Number(f.attemptsPerSortie) === 0 ? tr('supNoTryNodes') : '';
+    const flag = f.kind === 'boss' || f.flagKillPct != null ? tr('supFlagKill', supPct(f.flagKillPct)) : '';
+    const hit = f.hitRatePct != null ? tr('supHitRate', supNum(f.hitRatePct, 1)) : '';
+    const lost = Number(f.planesLostPerSortie) > 0 ? tr('supPlanesLost', supNum(f.planesLostPerSortie, 2)) : '';
     const nodes = Object.entries(f.byNode || {});
     const table = nodes.length
-      ? `<table class="ship-table"><thead><tr><th>节点</th><th>判定（占出击）</th><th>到场（占出击）</th><th>伤害/场</th><th>击沉/场</th></tr></thead><tbody>${nodes.map(([n, x]) => `<tr><td><b>${esc(n)}</b></td><td class="mono">${esc(supPct(x && x.attemptsPct))}</td><td class="mono">${esc(supPct(x && x.arrivedPct))}</td><td class="mono">${esc(supNum(x && x.damage, 1))}</td><td class="mono">${esc(supNum(x && x.kills, 2))}</td></tr>`).join('')}</tbody></table>`
+      ? `<table class="ship-table"><thead><tr><th>${esc(tr('supThNode'))}</th><th>${esc(tr('supThAttempts'))}</th><th>${esc(tr('supThArrived'))}</th><th>${esc(tr('supThDmg'))}</th><th>${esc(tr('supThKills'))}</th></tr></thead><tbody>${nodes.map(([n, x]) => `<tr><td><b>${esc(n)}</b></td><td class="mono">${esc(supPct(x && x.attemptsPct))}</td><td class="mono">${esc(supPct(x && x.arrivedPct))}</td><td class="mono">${esc(supNum(x && x.damage, 1))}</td><td class="mono">${esc(supNum(x && x.kills, 2))}</td></tr>`).join('')}</tbody></table>`
       : '';
     return `<div class="sup-fleet">
-      <div>[支援] <b>${esc(f.kindLabel || SUP_KIND_LABEL[f.kind] || f.kind || '支援')}</b>（${esc(f.label ?? '—')}）· ${esc(f.typeLabel || SUP_TYPE_LABEL[f.type] || f.type || '—')} · 刷闪 ${esc(f.condLabel || SUP_COND_LABEL[f.cond] || f.cond || '—')}</div>
+      <div>${esc(tr('supTag'))} <b>${esc(supKindTr(f.kind) || f.kindLabel || tr('accSupport'))}</b>（${esc(supFleetLabelTr(f.label, f.fixed === false))}）· ${esc(supTypeTr(f.type) || f.typeLabel || '—')} · ${esc(tr('supLblCond'))} ${esc(supCondTr(f.cond) || f.condLabel || '—')}</div>
       ${ships ? `<div>${ships}</div>` : ''}
-      <div>到场率: 理论 <b>${esc(supPct01(f.arrivalRate))}</b> / 实测 <b>${esc(supPct(f.measuredArrivalPct))}</b>（每场判定 ${esc(supNum(f.attemptsPerSortie, 2))} 次 · 到场 ${esc(supNum(f.arrivalsPerSortie, 2))} 次 · 至少到场一次的出击 ${esc(supPct(f.sortieArrivedPct))}）${noTry}</div>
-      <div>每场: 支援伤害 <b>${esc(supNum(f.damagePerSortie, 1))}</b> · 击沉 <b>${esc(supNum(f.killsPerSortie, 2))}</b> 艘${flag}${f.hitRatePct != null ? ` · 命中率 ${esc(supNum(f.hitRatePct, 1))}%` : ''}${lost}</div>
-      <div>[消耗/场] 油 ${esc(supNum(cost.fuel))} · 弹 ${esc(supNum(cost.ammo))} · 铝 ${esc(supNum(cost.bauxite))} · 占综合成本 ${esc(supPct01(shareOf(f)))}（单次派出: 油 ${esc(full.fuel ?? '—')} / 弹 ${esc(full.ammo ?? '—')}；每次出击固定扣除，不论是否到场）</div>
+      <div>${esc(tr('supArrivalLine', supPct01(f.arrivalRate), supPct(f.measuredArrivalPct), supNum(f.attemptsPerSortie, 2), supNum(f.arrivalsPerSortie, 2), supPct(f.sortieArrivedPct), noTry))}</div>
+      <div>${esc(tr('supCombatLine', supNum(f.damagePerSortie, 1), supNum(f.killsPerSortie, 2), flag, hit, lost))}</div>
+      <div>${esc(tr('supCostLine', supNum(cost.fuel), supNum(cost.ammo), supNum(cost.bauxite), supPct01(shareOf(f)), full.fuel ?? '—', full.ammo ?? '—'))}</div>
       ${(f.notes || []).map((n) => `<div style="color:var(--text-2);">${esc(n)}</div>`).join('')}
       ${table}
     </div>`;
   }).join('');
   const total = sc
-    ? `<div>[支援消耗合计/场] 油 ${esc(supNum(sc.fuel))} · 弹 ${esc(supNum(sc.ammo))} · 铝 ${esc(supNum(sc.bauxite))} · 资源值 <b>${esc(supNum(sc.resourceValue))}</b> · 占综合成本 <b>${esc(supPct01(sc.shareOfComposite))}</b> <span style="color:var(--text-2);">（已计入资源成本 / 综合成本与每S综合等所有成本比率；上方「油 / 弹 / 铝」仅为本队自身消耗）</span></div>`
+    ? `<div>${esc(tr('supTotalCostLine', supNum(sc.fuel), supNum(sc.ammo), supNum(sc.bauxite), supNum(sc.resourceValue), supPct01(sc.shareOfComposite)))} <span style="color:var(--text-2);">${esc(tr('supTotalCostNote'))}</span></div>`
     : '';
   return `<div class="sup-result">
-    <div style="font-size:11.5px;font-weight:700;color:var(--text-2);margin-bottom:4px;">支援舰队</div>
+    <div style="font-size:11.5px;font-weight:700;color:var(--text-2);margin-bottom:4px;">${esc(tr('accSupport'))}</div>
     ${blocks}${total}
   </div>`;
 }
@@ -2973,27 +3079,35 @@ function supportResultHtml(sup, avgCost) {
 function optItemSupportHtml(item) {
   const sp = item && item.support;
   if (!sp || !Array.isArray(sp.fleets)) return '';
-  if (!sp.fleets.length) return '<div class="sup-result">港区剩余的舰船组不出支援舰队（缺 2 艘驱逐，或缺战舰 / 空母）</div>';
-  const chip = (t, warn) => `<span class="eq-chip${warn ? ' eq-warn' : ' ' + boEquipClass(t)}">${esc(t)}</span>`;
+  if (!sp.fleets.length) return `<div class="sup-result">${esc(tr('supCannotBuild'))}</div>`;
+  const chip = (t, warn, raw) => `<span class="eq-chip${warn ? ' eq-warn' : ' ' + boEquipClass(raw || t)}">${esc(t)}</span>`;
   const tables = sp.fleets.map((fl) => `<div class="sup-fleet">
-      <div>[支援] <b>${esc(fl.kindLabel || SUP_KIND_LABEL[fl.kind] || fl.kind)}</b>（${esc(fl.label || '')}${fl.fleet != null ? ` · 第${esc(fl.fleet)}舰队` : ''}）· ${esc(fl.typeLabel || SUP_TYPE_LABEL[fl.type] || fl.type || '—')} · 刷闪 ${esc(fl.condLabel || SUP_COND_LABEL[fl.cond] || fl.cond || '—')}</div>
-      <table class="ship-table"><thead><tr><th>舰娘</th><th>装备</th></tr></thead><tbody>${(fl.ships || []).map((x) => `<tr><td><b>${esc(x.name)}</b> <span class="mono" style="color:var(--text-2)">Lv${esc(x.lv)}</span>${x.inExpedition ? ' ' + chip('远征中', true) : ''}${x.inDock ? ' ' + chip('入渠中', true) : ''}</td><td>${(x.equips || []).map((e) => chip(e)).join('')}</td></tr>`).join('')}</tbody></table>
+      <div>${esc(tr('supTag'))} <b>${esc(supKindTr(fl.kind) || fl.kindLabel || fl.kind)}</b>（${esc(supFleetLabelTr(fl.label, fl.fixed === false))}${fl.fleet != null ? ` · ${esc(tr('fleetN', fl.fleet))}` : ''}）· ${esc(supTypeTr(fl.type) || fl.typeLabel || '—')} · ${esc(tr('supLblCond'))} ${esc(supCondTr(fl.cond) || fl.condLabel || '—')}</div>
+      <table class="ship-table"><thead><tr><th>${esc(tr('tblShip'))}</th><th>${esc(tr('tblEquip'))}</th></tr></thead><tbody>${(fl.ships || []).map((x) => `<tr><td><b>${esc(trShip(x.masterId, x.name, x.rosterId))}</b> <span class="mono" style="color:var(--text-2)">Lv${esc(x.lv)}</span>${x.inExpedition ? ' ' + chip(tr('tagExpedition'), true) : ''}${x.inDock ? ' ' + chip(tr('tagDock'), true) : ''}</td><td>${(x.equips || []).map((e, ei) => chip(trEquipChip(e, x.equipItems && x.equipItems[ei]), false, e)).join('')}</td></tr>`).join('')}</tbody></table>
     </div>`).join('');
   const res = item.result || {};
   const simSup = res.support && Array.isArray(res.support.fleets) ? { ...res.support, fleets: res.support.fleets.map((x) => ({ ...x, ships: [] })) } : null;
-  return `<div class="sup-result"><div style="font-size:11.5px;font-weight:700;color:var(--text-2);margin-bottom:4px;">支援舰队编成</div>${tables}</div>${supportResultHtml(simSup, res.avgCost)}${supportCompareHtml(item.supportCompare)}`;
+  return `<div class="sup-result"><div style="font-size:11.5px;font-weight:700;color:var(--text-2);margin-bottom:4px;">${esc(tr('supCompTitle'))}</div>${tables}</div>${supportResultHtml(simSup, res.avgCost)}${supportCompareHtml(item.supportCompare)}`;
 }
 const SUP_CMP_METRIC = { bossS: ['S 胜率', 'pp'], bossA: ['A 胜以上', 'pp'], bossFlagKill: ['Boss 旗舰击沉', 'pp'], nodeWins: ['目标点胜利', ' 次/百场'], kills: ['目标击沉', ' 艘/百场'], tpScore: ['运输得分', ''] };
 function supportCompareHtml(cmp) {
   if (!cmp || !Array.isArray(cmp.rows) || !cmp.rows.length) return '';
-  const [mName, mUnit] = SUP_CMP_METRIC[cmp.metric] || [cmp.metric || '目标', ''];
+  const metricTable = {
+    bossS: [tr('supMetricBossS'), 'pp'],
+    bossA: [tr('supMetricBossA'), 'pp'],
+    bossFlagKill: [tr('supMetricBossFlag'), 'pp'],
+    nodeWins: [tr('supMetricNodeWins'), tr('supUnitPer100Wins')],
+    kills: [tr('supMetricKills'), tr('supUnitPer100Kills')],
+    tpScore: [tr('supMetricTp'), ''],
+  };
+  const [mName, mUnit] = metricTable[cmp.metric] || SUP_CMP_METRIC[cmp.metric] || [cmp.metric || '', ''];
   const rec = cmp.recommended || {};
   const isRec = (r) => r.mode === rec.mode && (r.tier || 'full') === (rec.tier || 'full') && (r.order || '') === (rec.order || '');
   const tp = cmp.rows.some((r) => r.tpScore != null);
-  const rows = cmp.rows.map((r) => `<tr${isRec(r) ? ' style="background:var(--ok-bg);"' : ''}><td>${isRec(r) ? '★ ' : ''}${esc(r.label)}</td><td class="mono">${esc(supPct(r.bossReach))}</td><td class="mono">${esc(supPct(r.bossS))}</td>${tp ? `<td class="mono">${esc(r.tpScore ?? '—')}</td>` : ''}<td class="mono">${r.vsNone ? `${r.vsNone.deltaPct >= 0 ? '+' : ''}${esc(r.vsNone.deltaPct)}${esc(mUnit)}（z=${esc(r.vsNone.z)}）` : '—'}</td><td class="mono">${esc(r.compositeCost ?? '—')}</td><td class="mono">${esc(r.costPerBossS ?? '—')}</td></tr>`).join('');
-  return `<div class="sup-result"><div style="font-size:11.5px;font-weight:700;color:var(--text-2);margin-bottom:4px;">有无支援对比（本方案本队不变，同种子 ${esc(cmp.trials)} 场；只比较支援组合，本队不重新寻优）</div>
-    <table class="ship-table"><thead><tr><th>支援</th><th>Boss 到达</th><th>S 胜</th>${tp ? '<th>运输得分</th>' : ''}<th>${esc(mName)}比无支援</th><th>综合成本/场</th><th>每S综合</th></tr></thead><tbody>${rows}</tbody></table>
-    <div style="margin-top:4px;">→ 按本次目标推荐: <b>${esc(rec.label || '—')}</b></div></div>`;
+  const rows = cmp.rows.map((r) => `<tr${isRec(r) ? ' style="background:var(--ok-bg);"' : ''}><td>${isRec(r) ? '★ ' : ''}${esc(supCmpLabelTr(r))}</td><td class="mono">${esc(supPct(r.bossReach))}</td><td class="mono">${esc(supPct(r.bossS))}</td>${tp ? `<td class="mono">${esc(r.tpScore ?? '—')}</td>` : ''}<td class="mono">${r.vsNone ? `${r.vsNone.deltaPct >= 0 ? '+' : ''}${esc(r.vsNone.deltaPct)}${esc(mUnit)}（z=${esc(r.vsNone.z)}）` : '—'}</td><td class="mono">${esc(r.compositeCost ?? '—')}</td><td class="mono">${esc(r.costPerBossS ?? '—')}</td></tr>`).join('');
+  return `<div class="sup-result"><div style="font-size:11.5px;font-weight:700;color:var(--text-2);margin-bottom:4px;">${esc(tr('supCmpTitle', cmp.trials))}</div>
+    <table class="ship-table"><thead><tr><th>${esc(tr('supCmpThSup'))}</th><th>${esc(tr('supCmpThReach'))}</th><th>${esc(tr('supCmpThBossS'))}</th>${tp ? `<th>${esc(tr('supCmpThTp'))}</th>` : ''}<th>${esc(tr('supCmpThVsNone', mName))}</th><th>${esc(tr('supCmpThCost'))}</th><th>${esc(tr('supCmpThPerS'))}</th></tr></thead><tbody>${rows}</tbody></table>
+    <div style="margin-top:4px;"><b>${esc(tr('supCmpRec', supCmpLabelTr(rec)))}</b></div></div>`;
 }
 
 function planShipsHash(ships) {
@@ -3114,9 +3228,13 @@ function refreshSupportPushUi(prefix) {
     const top1 = prefix === 'opt' && LAST_OPT_TOP ? LAST_OPT_TOP[0] : null;
     const rec = top1 && top1.supportCompare && top1.supportCompare.recommended;
     const own = kinds.length >= 2 ? 'both' : kinds[0];
+    const isZh = !window.BO_I18N || window.BO_I18N.lang === 'zh';
     const recNote = rec && (rec.mode !== own || (rec.tier || 'full') !== 'full' || !!rec.order)
-      ? `<div style="color:var(--text-2);">有无支援对比推荐「${esc(rec.label || rec.mode)}」；推送的是 #1 寻优时带的支援（${kinds.map((k) => esc(SUP_KIND_LABEL[k])).join(' + ')}），不会按推荐自动切换——按推荐只出部分支援时可在 POI 方案列表删去多余的支援方案。</div>` : '';
-    info.innerHTML = `<span style="color:var(--text-2);">${kinds.map((k) => `${esc(SUP_KIND_LABEL[k])} → 第${esc(r[k])}舰队`).join('；')}${prefix === 'opt' ? '（按 #1）' : ''}</span>${r.notes.map((n) => `<div style="color:var(--warn);">[提示] ${esc(n)}</div>`).join('')}${recNote}`;
+      ? `<div style="color:var(--text-2);">${isZh
+        ? `有无支援对比推荐「${esc(rec.label || rec.mode)}」；推送的是 #1 寻优时带的支援（${kinds.map((k) => esc(SUP_KIND_LABEL[k])).join(' + ')}），不会按推荐自动切换——按推荐只出部分支援时可在 POI 方案列表删去多余的支援方案。`
+        : esc(tr('supPushRecNote', supCmpLabelTr(rec), kinds.map((k) => supKindTr(k)).join(' + ')))}</div>` : '';
+    const sep = isZh ? '；' : ' · ';
+    info.innerHTML = `<span style="color:var(--text-2);">${kinds.map((k) => `${esc(supKindTr(k))} → ${esc(tr('fleetN', r[k]))}`).join(sep)}${prefix === 'opt' ? esc(tr('supPushByTop1')) : ''}</span>${r.notes.map((n) => `<div style="color:var(--warn);">${esc(tr('supPushHintTag'))} ${esc(n)}</div>`).join('')}${recNote}`;
   } catch (e) {
     info.innerHTML = `<span style="color:var(--err);">${esc(e.message)}</span>`;
   }

@@ -11,7 +11,7 @@
 //   zh = https://zh.kcwiki.cn/wiki/6-5 (routing by NGA 梦美 pid=330616746; data/kcwiki_maps/6-5.html: the three 12-id boss rows
 //        are parsed by build_data.js into { ships: main, escort } comps; the base-air-raid table lands in node M as 6-ship rows)
 //   KCNav = edges, nodesummary, comps 2024-12-01~2026-11-30 for every branch, LoS histograms (HQ 120) (data/kcnav/6-5.json; the
-//        routing is replayed against it in scripts/verify_wave32_6-5.js). Enemy comps (Wave 33c): KCNav enemycomps 2024-12-01 ~
+//        routing is replayed against it in tests/verify_wave32_6-5.js). Enemy comps (Wave 33c): KCNav enemycomps 2024-12-01 ~
 //        2026-11-30, 68 queries (data/kcnav/6-5.json enemycomps; the Phase-L 401 was the rate limit, now <= 1 request / 2 s) -- see the
 //        KCNav section above compRules. KCNav has no base-air-raid data (map "airraids": []): lbas.raid stays wiki.
 // Start points: START1 (upper) -> A, START2 (lower) -> B; route('START') returns A or B directly.

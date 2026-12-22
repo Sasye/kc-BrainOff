@@ -2166,7 +2166,7 @@ function validateCompEscort(c, where) {
 
 // mapDef.lbas (design §4.2): { area, sortieSquadrons 1..3, maxBases?, distances { node: radius } (the boss node included),
 //   distanceOverrides?, raid?, dropWarningsWhenConfigured?, raidWarnings?, source, note? }. Unknown fields are rejected (typo guard).
-// The engine (src/engine/lbas.js) reads it; maps without it cannot use LBAS.
+// The engine (src/rules/lbas.js) reads it; maps without it cannot use LBAS.
 //   raid = { phases { pre?, final?, post? } (per-sortie probability), trigger 'bossMove', comps [{ ships, formation(s), weight,
 //            phases?, source }] (every phase with p > 0 needs an eligible comp), routeFactors? [{ anyVisited: [nodes], factor 0..1,
 //            source }] (the probability is multiplied by factor when the sortie visited any of the nodes before the trigger;
@@ -2515,7 +2515,7 @@ module.exports = {
   PHASE_D_MAP_IDS,
   registerMapModule,
   RAW_MAP_NODES,
-  // read-only views for the structural lint (scripts/verify_wave30_lint.js): rule idx range checks
+  // read-only views for the structural lint (tests/verify_wave30_lint.js): rule idx range checks
   COMP_RULES_BY_MAP,
   EXTRA_COMPS_BY_MAP,
   // comp-field validation used by registerMapModule (exported for the lint's negative cases)

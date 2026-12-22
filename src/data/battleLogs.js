@@ -1,6 +1,6 @@
 'use strict';
 
-// poi battle-detail log helpers shared by the runtime staleness check (src/engine/sortie.js checkEmpiricalCompStaleness)
+// poi battle-detail log helpers shared by the runtime staleness check (src/sim/sortie.js checkEmpiricalCompStaleness)
 // and the offline table builder (scripts/build_comp_weights.js). Moved here from scripts/ (audit18 P3-5) so src/ never
 // requires a script at runtime.
 

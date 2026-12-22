@@ -35,7 +35,7 @@ function createTrialRngs(baseSeed, trialIndex) {
 }
 
 // Phase L (LBAS, design_lbas sec. 2.2): dedicated per-trial RNG stream for the land-based air squadrons (waves, jet assault,
-// base air raid). Created by sortie.js only when LBAS is configured (normalized options.lbas present), so runs without LBAS
+// base air raid). Created only when LBAS is configured (normalized options.lbas present), so runs without LBAS
 // never call it and their envRng / combatRng sequences are unchanged; with LBAS the fleet battle still draws from the same
 // combatRng sequence it would see if the LBAS hook consumed nothing (the hook runs inside withRng(lbasRng, ...)).
 // Mulberry32 seeded like createTrialRngs but with its own constants, so the stream is independent of envRng / combatRng.
@@ -49,7 +49,8 @@ function createLbasRng(baseSeed, trialIndex) {
 // combat stream per trial is consumed in order by every battle, and the number of draws depends on the fleet's state, so any
 // change in an early battle shifts every later draw of the trial -- the boss battle included -- and two plans compared on the same
 // seed decorrelate (a formation change at a mid-route node: paired correlation of the boss S win 0.34). With a stream per battle
-// the later battles keep their draws. runMonteCarlo options.nodeStreams (opt-in: results differ draw by draw, not in distribution).
+// the later battles keep their draws. (Was the JS engine's opt-in options.nodeStreams; Block 9 B: the kernel keys its streams
+// always and ignores the option -- only tests/verify_wave84_stability.js still calls this function.)
 function createNodeCombatRng(baseSeed, trialIndex, nodeId, visit = 1) {
   let h = 0x811c9dc5;
   const id = String(nodeId);
@@ -65,7 +66,7 @@ function createNodeCombatRng(baseSeed, trialIndex, nodeId, visit = 1) {
 // rng.use(phase, ship, slot): what one ship does no longer moves the dice of the others, an order swap keeps each ship's dice,
 // and the same roll decides the same question in both plans. A stream is created on first use and continues where it stopped
 // when its key comes up again. Distribution: every draw is still an independent uniform (Mulberry32 seeded through fmix32 of the
-// battle root and the key). runMonteCarlo options.nodeStreams: 'keyed' (opt-in).
+// battle root and the key). Was the JS engine's options.nodeStreams 'keyed'; the kernel compile layer's JS reference run uses it.
 function fmix32(h) {
   h ^= h >>> 16;
   h = Math.imul(h, 0x85ebca6b);
@@ -96,7 +97,7 @@ function createKeyedCombatRng(baseSeed, trialIndex, nodeId, visit = 1) {
 // Wave 104: dedicated per-trial stream of the support expedition fleets (arrival rolls, targets, hits, damage, plane losses).
 // Created only when a support fleet is configured, so runs without support keep their envRng / combatRng / LBAS sequences; with
 // support the fleet battle draws the combat stream it would see if the support phase consumed nothing (the support phase runs
-// inside withRng(supportRng, ...)). Each support fleet (en-route / boss) gets its own salt (sortie.js SUPPORT_SEED_SALT).
+// inside withRng(supportRng, ...)). Each support fleet (en-route / boss) gets its own salt.
 function createSupportRng(baseSeed, trialIndex) {
   const s = (Math.imul(baseSeed ^ 0x6a09e667, 0x3c6ef373) + Math.imul(trialIndex + 1, 0x510e527f)) >>> 0;
   return mulberry32(s);

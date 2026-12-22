@@ -1,14 +1,15 @@
 'use strict';
 
 // Wave 104 (geminireview3 §87, M1): support expedition fleets (支援艦隊: 前衛支援 = en-route support, 艦隊決戦支援 = boss support).
-// Everything here runs only when runMonteCarlo / simulateOneSortie get options.support: runs without support never call this
-// module (no random draw, no result key), so every default result and pin stays bit-identical.
+// Everything here runs only when a run gets options.support: runs without support never call this module (no random draw, no
+// result key), so every default result and pin stays bit-identical.
 //
 // Engine option (built by src/supportIo.js from the port, or by library callers):
 //   options.support = { node?: { ships: [shipDef], cond: 'none' | 'flag' | 'all' | 'snapshot', label? },
 //                       boss?: { ... } }
-// Flow per sortie (sortie.js): createSortieState -> battleHook at every battle node (arrival roll on the fleet's arrival stream;
+// Flow per sortie: createSortieState -> battleHook at every battle node (arrival roll on the fleet's arrival stream;
 // the returned hook runs the support attacks inside simulateBattle, on the fleet's attack stream) -> finishSortie (costs).
+// Block 9 B: sorties run in the native kernel (kcsim); its compile layer reads these rules, with in-memory patches of this file.
 // Sources (fetched 2026-12): ww = wikiwiki 支援艦隊 / 命中と回避について / 戦闘について, en = en.kancollewiki Support_Expedition /
 // Damage_Calculations / Accuracy,_Evasion_and_Criticals, kancolle-replay js/kcsim.js @ ef68754 (KR). Where they disagree or mark a
 // value 推定, the KCNav battle records decide (data/kcnav/support_validation.json); where no record exists the comment says so.
@@ -21,7 +22,7 @@
 //   with the flagship sparkled); fatigue does not lower it.
 //   Cost (en / ww): fuel 50 % and ammo 80 % (40 % with >= 3 CV / CVL / AV) of each ship's max, rounded up, charged for every dispatch
 //   whether it arrived or not; bauxite 5 per plane shot down. The consumption is paid back at the next resupply, so a married ship
-//   pays floor(0.85 x it) (never below 1) like every resupply (en Supply / KC3 Ship.calcResupplyCost; sortie.js resupplyOf).
+//   pays floor(0.85 x it) (never below 1) like every resupply (en Supply / KC3 Ship.calcResupplyCost).
 
 const { STYPE, ETYPE, FORMATIONS, CF_BATTLE, AIR_STATES, getPlaneAAR } = require('./constants');
 const { withRng } = require('./rng');
@@ -240,7 +241,7 @@ function battleHook(state, prep, nodeId, nodeType) {
 }
 
 // Married ships (Lv >= 100) resupply 85 % of what they used (floor, never below 1 when anything was used), like the sortie
-// fleet's resupply (sortie.js resupplyOf; KC3 Ship.calcResupplyCost).
+// fleet's resupply (KC3 Ship.calcResupplyCost).
 function resupplyOf(ship, used) {
   const married = (ship.lv || 1) >= 100;
   return married && used > 1 ? Math.floor((used * 85) / 100) : used;

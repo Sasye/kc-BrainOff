@@ -3,7 +3,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { FORMATIONS } = require('./engine/constants');
+const { FORMATIONS } = require('./rules/constants');
 
 const FORMATION_NAME_TO_ID = {
   '1': 1, '单纵': 1, '单纵阵': 1, '単縦': 1, '単縦陣': 1, 'lineahead': 1,

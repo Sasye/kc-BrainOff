@@ -10,7 +10,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { STYPE, ETYPE } = require('../engine/constants');
+const { STYPE, ETYPE } = require('../rules/constants');
 
 const DATA_DIR = path.join(__dirname, '../../data');
 

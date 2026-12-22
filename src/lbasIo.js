@@ -23,7 +23,7 @@
 //         --lbas "#225,#170,#187,#311@N,N;#170*15,#168,#187,#138@M"
 
 const LD = require('./data/lbasData');
-const LB = require('./engine/lbas');
+const LB = require('./rules/lbas');
 const PL = require('./data/portLoader');
 
 const MODES = ['off', 'port', 'manual', 'auto'];

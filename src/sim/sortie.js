@@ -1,42 +1,25 @@
 'use strict';
 
 const fs = require('fs');
-const { ETYPE, STYPE, FORMATIONS } = require('./constants');
-const { withRng, createTrialRngs, createLbasRng, createSupportRng, createDetectRng, createNodeCombatRng, createKeyedCombatRng, DETECT_SEED_SALT, mulberry32, binomialCI95Pct, binomialCI95BoundsPct } = require('./rng');
-const {
-  cloneShipForSortie,
-  calcFleetAirPower,
-  calcFleetLoS33,
-  simulateBattle,
-  isTaiha,
-  isChuuhaOrWorse,
-  hasDamcon,
-  applyFlagshipDamecon,
-} = require('./combat');
-const { createSortieSpecialState } = require('./specialAttacks');
-// Phase D (E1 / E2): route context (visited nodes + validated player branch choices)
+const { ETYPE, STYPE, FORMATIONS } = require('../rules/constants');
+const { binomialCI95Pct, binomialCI95BoundsPct } = require('../rules/rng');
+const { cloneShipForSortie, calcFleetAirPower, calcFleetLoS33 } = require('../rules/combat');
+// Phase D (E1 / E2): validated player branch choices; Phase L: sortie restrictions (assertFleetLimits)
 const RK = require('../data/routeKit');
-const { makeRouteCtx, resolveRouteChoices } = RK;
-// Wave 61: transport (TP) gauges -- every TP code path below is gated on mapDef.gauge.tp (TR.isTpGauge): no RNG draw, no new
+const { resolveRouteChoices } = RK;
+// Wave 61: transport (TP) gauges -- the TP aggregation of runMonteCarlo is gated on mapDef.gauge.tp (TR.isTpGauge): no new
 // result key on any other map
-const TR = require('./transport');
-// Phase L (LBAS, design_lbas §2.3): land-based air squadrons. Every LBAS code path below is gated on options.lbas != null
-// (and a non-null prepared object), so runs without LBAS take the original code path (no RNG draw, no new result key).
-const LB = require('./lbas');
-// Raid sub-stream salt (addendum P3: base air raids draw from their own stream so raid on / off comparisons stay paired).
-// Direct simulateOneSortie callers without options.lbasRaidRng draw raids from the ambient Math.random (lbas.js maybeRaid).
-const LBAS_RAID_SEED_SALT = 0x52414944; // 'RAID'
-const isLbasBattleType = (t) => t === 'battle' || t === 'boss' || t === 'air_raid' || t === 'aerial_battle' || t === 'night_start';
-// Wave 104: support expedition fleets (前衛支援 / 艦隊決戦支援). Every support code path is gated on options.support != null and a
-// non-null prepared object: runs without support draw no extra random number and get no new result key. Streams per trial: one
-// arrival stream and one attack stream per support fleet (createSupportRng with these salts), so the arrival rolls of two plans
-// with the same arrival rate stay paired whatever their support fleets do.
-const SP = require('./support');
-const SUPPORT_SEED_SALT = { nodeArrive: 0x53504e41, nodeAttack: 0x53504e42, bossArrive: 0x53504241, bossAttack: 0x53504242 };
+const TR = require('../rules/transport');
+// Phase L (LBAS, design_lbas §2.3): land-based air squadrons. runMonteCarlo prepares / aggregates them only when options.lbas != null
+// (and the prepared object is non-null): runs without LBAS get no new result key.
+const LB = require('../rules/lbas');
+// Wave 104: support expedition fleets (前衛支援 / 艦隊決戦支援). Prepared / aggregated only when options.support != null and the
+// prepared object is non-null: runs without support get no new result key.
+const SP = require('../rules/support');
 // Wave 27 (Phase B): resource weights / bucket threshold (default = undefined -> original expressions, bit-identical)
 // Wave 37: bucket rule 'time' (default) / 'legacy' (= the Wave 27 rule, bit-identical); see costModel.js
-const { normalizeResourceWeights, validateBucketMinMinutes, classifyRepair, fillResourceWeights, bucketRuleError, resolveTimeRule,
-  naturalBucketFraction, DEFAULT_BUCKET_COST, DEFAULT_REPAIR_MINUTE_COST, DEFAULT_BUCKET_MINUTES } = require('./costModel');
+const { normalizeResourceWeights, validateBucketMinMinutes, bucketRuleError, resolveTimeRule,
+  DEFAULT_BUCKET_COST, DEFAULT_REPAIR_MINUTE_COST } = require('./costModel');
 // DEFAULT_BUCKET_COST = 300 (opportunity cost per bucket); DEFAULT_REPAIR_MINUTE_COST = 1.5 (legacy rule: per unbucketed light-damage
 // repair minute; the time rule prices natural repair at bucketCost / bucketMinutes unless repairMinuteCost is set)
 
@@ -780,6 +763,20 @@ function resourceDaihatsuSet(g, mapDef) {
   if (!s) { s = new Set(list.map(Number)); resDaihatsuSetCache.set(list, s); }
   return s;
 }
+// Resource node reward definition of one node (map-level resourceGains first, then the legacy table; Wave 62: gauge-phase rewards
+// byPhase[pre / final / post], phase 'all' -> pre). null = no reward. (Block 9 B: shared with the kernel bridge, kernelSim.js)
+function resourceGainDef(mapDef, nodeId, gaugePhase) {
+  let g = (mapDef.resourceGains && mapDef.resourceGains[nodeId]) || RESOURCE_NODE_GAINS[mapDef.id]?.[nodeId];
+  if (g && g.byPhase) g = g.byPhase[gaugePhase] || g.byPhase.pre;
+  return g || null;
+}
+// Reward of one visit (per-item / per-ship-type bonuses resolved for the fleet)
+function resourceGainOf(mapDef, nodeId, fleet, gaugePhase) {
+  const g = resourceGainDef(mapDef, nodeId, gaugePhase);
+  if (!g) return null;
+  if (g.perDrum || g.perDaihatsu || g.perStype) return resourceNodeYield(g, fleet, mapDef);
+  return { fuel: g.fuel || 0, ammo: g.ammo || 0, steel: g.steel || 0, bauxite: g.bauxite || 0 };
+}
 function resourceNodeYield(g, fleet, mapDef) {
   const out = { fuel: g.fuel || 0, ammo: g.ammo || 0, steel: g.steel || 0, bauxite: g.bauxite || 0 };
   if (!(g.perDrum || g.perDaihatsu || g.perStype)) return out;
@@ -872,32 +869,6 @@ function filterNodeComps(comps, hqLevel = 65, gaugePhase = 'pre', options = {}) 
   return applyHqWeights(comps, applyPhaseWeights(comps, hqOnly.length ? hqOnly : comps, phase), hqLevel, phase);
 }
 
-function pickWeighted(list, rng = Math.random) {
-  if (!list || !list.length) return null;
-  if (list.length === 1) return list[0];
-  let total = 0;
-  for (const x of list) total += (x.weight != null ? x.weight : 1);
-  let r = rng() * total;
-  for (const x of list) {
-    r -= (x.weight != null ? x.weight : 1);
-    if (r <= 0) return x;
-  }
-  return list[list.length - 1];
-}
-
-function buildEnemyFleet(comp, enemyMaster) {
-  const ships = [];
-  for (const id of comp.ships) {
-    const m = enemyMaster[id];
-    if (!m) {
-      ships.push(cloneShipForSortie({ masterId: id, name: `Enemy#${id}`, stype: STYPE.DD, maxHp: 20, armor: 10, baseFp: 15, baseTorp: 15, baseEva: 15, equips: [] }, true));
-    } else {
-      ships.push(cloneShipForSortie(m, true));
-    }
-  }
-  return ships;
-}
-
 // Radar-equipped ships for the maelstrom loss reduction. en Maelstrom: "Any radar counts towards reducing maelstrom losses"
 // -> submarine radars (type2 51) count too (Wave 51). Ships sunk earlier in the sortie (hp <= 0, no-retreat runs) have left the
 // fleet and no longer count (en Line_of_Sight: sunk ships leave the fleet mid-sortie).
@@ -948,42 +919,6 @@ function applyWhirlpoolToFleet(allyFleet, node, rng = Math.random, options = {})
     else s.fuelPct = nextPct;
   }
   return { isStrong, effRate, cap, radars };
-}
-
-// Wave 51: 洋上補給 (underway replenishment, item 146; only 補給艦 can equip it). zh 洋上补给 §装备效果 / wikiwiki 洋上補給:
-// offered before the boss battle's formation select; every carried item (max 3; a 4th, e.g. in the reinforcement slot, is
-// kept) is consumed at once and every ship of a single fleet gets +25% / +36% / +47% (1 / 2 / 3 items) of its max fuel and
-// ammo (capped at full). The home-port fuel / ammo drawn equals the amount replenished (charged in the cost loop through
-// s._urFuel / s._urAmmo). Modelled: used at the boss only, by a surviving carrier, when a surviving ship is below full (the
-// player would otherwise keep it - "?"); the non-boss trigger on low fuel / ammo (wikiwiki) and the partial supply on a short
-// home port are not modelled. Per-ship amount = floor(max x rate) on the rounded current amount ("?": rounding not documented).
-const UNDERWAY_REPLENISHMENT_ID = 146;
-const UNDERWAY_REPLENISHMENT_RATE = [0, 0.25, 0.36, 0.47];
-
-function applyUnderwayReplenishment(allyFleet) {
-  let n = 0;
-  for (const s of allyFleet) {
-    if (!(s.hp > 0)) continue;
-    for (const e of (s.equips || [])) if (e && e.id === UNDERWAY_REPLENISHMENT_ID) n++;
-  }
-  n = Math.min(3, n);
-  if (!n) return 0;
-  if (!allyFleet.some((s) => s.hp > 0 && (s.fuelPct < 100 || s.ammoPct < 100))) return 0;
-  const rate = UNDERWAY_REPLENISHMENT_RATE[n];
-  for (const s of allyFleet) {
-    if (!(s.hp > 0)) continue;
-    for (const kind of ['fuel', 'ammo']) {
-      const maxAbs = (kind === 'fuel' ? s.fuelMax : s.ammoMax) || 25;
-      const pctKey = kind === 'fuel' ? 'fuelPct' : 'ammoPct';
-      const curAbs = Math.round((maxAbs * s[pctKey]) / 100);
-      const add = Math.max(0, Math.min(maxAbs - curAbs, Math.floor(maxAbs * rate)));
-      if (!add) continue;
-      s[pctKey] = ((curAbs + add) / maxAbs) * 100;
-      if (kind === 'fuel') s._urFuel = (s._urFuel || 0) + add;
-      else s._urAmmo = (s._urAmmo || 0) + add;
-    }
-  }
-  return n;
 }
 
 function speedLabel(minSpeed) {
@@ -1054,7 +989,6 @@ function calcRepairSeconds(ship) {
   return Math.floor(dmg * lvTerm * repairStypeFactor(ship.stype, ship)) + 30;
 }
 
-// Simulate a single sortie through a map graph (supports 2-Stream CRN via options.envRng & options.combatRng)
 // The pool a battle node draws its enemy comp from: filterNodeComps (phase / HQ / gaugeLeft) then the empirical blend.
 // Wave 33d (review P2): with gaugeLeft, a node whose pool carries per-level KCNav weights (weightByGaugeLeft) is drawn from that level
 // pool as is (glNode) -- the local poi records are not split by kills left, so the empirical blend would pull the level shares back
@@ -1114,586 +1048,13 @@ function mixedSubNodes(mapDef, enemyMaster, opts = {}) {
   return out;
 }
 
-function simulateOneSortie(shipDefs, mapDef, enemyMaster, options = {}) {
-  const hqLevel = options.hqLevel || 65;
-  const gaugePhase = options.gaugePhase || 'pre';
-  const nightOnBoss = options.nightOnBoss !== false;
-  const retreatOnTaiha = options.retreatOnTaiha !== false;
-  const fullHpStart = options.fullHpStart !== false;
-  const defaultFormation = options.formation || 1;
-  const nodeFormations = options.nodeFormations || {};
-  const envRng = options.envRng || null;
-  const combatRng = options.combatRng || null;
-  // Wave 84: options.nodeCombatRng(nodeId, visit) -> the combat stream of that battle (rng.createNodeCombatRng; absent: combatRng)
-  const nodeCombatRng = typeof options.nodeCombatRng === 'function' ? options.nodeCombatRng : null;
-  const nodeVisitCount = nodeCombatRng ? new Map() : null;
-  // Wave 59 (geminireview §39): battle detection roll of the fleet (combat.js rollDetectionFail) on its own stream: runMonteCarlo's
-  // per-trial detectRng; seeded direct callers without one get a fixed stream (their env / combat sequences stay unchanged);
-  // unseeded runs draw from Math.random. options.battleDetection === false: no roll (pre-Wave-59 battles).
-  const detection = options.battleDetection === false ? null
-    : { rng: options.detectRng || (envRng || combatRng ? mulberry32(DETECT_SEED_SALT) : null) };
-  const isNorthernMap = typeof mapDef.id === 'string' && mapDef.id.startsWith('3-');
+// Block 9 B (user decision 2026-12-20/21): the per-sortie JS simulation (simulateOneSortie) is gone -- every sortie is simulated by
+// the native kernel (kcsim, through kernelSim.js). runMonteCarlo keeps its options and result: called without a trial source it
+// hands the run to kernelSim.runMonteCarloKernel, which compiles the plan, runs the kernel and calls runMonteCarlo again with
+// options._trialSource (the decoded sorties); the aggregation below is unchanged. The static rules above (comp pools, formations,
+// resource rewards, repair times...) stay: the kernel's compile layer and the optimizer use them.
 
-  const allyFleet = shipDefs.map((d) => {
-    const c = cloneShipForSortie(d, false);
-    if (fullHpStart) {
-      c.hp = c.maxHp;
-      c.fuelPct = 100;
-      c.ammoPct = 100;
-    } else {
-      if (d.fuelPct != null) c.fuelPct = d.fuelPct;
-      if (d.ammoPct != null) c.ammoPct = d.ammoPct;
-    }
-    if (options.condOverride != null) c.cond = options.condOverride;
-    return c;
-  });
-
-  const startPlanes = allyFleet.map((s) => s.planes.slice());
-  let current = 'START';
-  const visited = [];
-  let reachedBoss = false;
-  let offRoute = false;
-  let retreatedAt = null;
-  let taihaShipIdx = -1;
-  let bossResult = null;
-  // Wave 61: transport gauge -> TP_S of the fleet on arrival at the landing node (gauge.tpNode; else the boss / goal node)
-  const tpSpec = TR.isTpGauge(mapDef) ? mapDef.gauge : null;
-  let tpLoad = null;
-  const nodeAirStates = {};
-  const empiricalCompNodes = [];
-  const gaugeLeftCompNodes = []; // Wave 33d: nodes drawn from the per-level KCNav pool without the empirical blend
-  const fallbackCompNodes = [];
-  const empiricalCompLevels = {};
-  const empiricalCompEffN = {};
-  const empiricalCompPriorShare = {};
-  let empiricalCompTau = null;          // Wave 38 (created on first use: absent from legacy results)
-  let empiricalCompBandExcluded = null; // Wave 38
-  let battleCount = 0;
-  const gain = { fuel: 0, ammo: 0, steel: 0, bauxite: 0 };
-  const useEmpirical = options.useEmpirical !== false;
-  // Wave 20: resolved once per run by runMonteCarlo (options.empiricalCompWeights); direct callers resolve here
-  // (NO_COMP_TABLE = resolved, none available). The model is resolved once per sortie here (runMonteCarlo passes an
-  // already resolved model, so KC_COMP_MODEL is read once per run).
-  const customCompWeights = useEmpirical ? resolveCompTableForOptions(options) : null;
-  const compModelOpts = useEmpirical ? resolveCompModel(compModelOptsFrom(options), customCompWeights) : null;
-  // Sortie-level special-attack counters: Big7/Yamato/French/QE touch once per sortie, Kongou-class night touch 3 per sortie,
-  // 潜水艦補給物資 stock (options.subFleetSupplies; default 0 = submarine-fleet attack off).
-  const sortieSpecialState = createSortieSpecialState({ subFleetSupplies: options.subFleetSupplies });
-  let touchFired = null;   // { kind, node, atBoss }: first Big7 / Yamato / French / QE touch of this sortie (statistics only)
-  let kongouTouches = 0;
-  let kongouAtBoss = 0;
-  let subSuppliesUsed = 0; // Wave 51: 潜水艦補給物資 spent (battles where the submarine fleet attack fired)
-  let urUsed = 0;          // Wave 51: 洋上補給 items consumed (before the boss battle)
-  let flagDcPending = false; // Wave 62 (audit62 S1): a Taiha flagship advanced with damage control (used at the next battle start)
-  let jetSteel = 0;        // Wave 51: carrier jet assault steel (combat.js runFleetJetAssault, en Aerial_Combat Jet Steel Cost)
-  // Wave 28: one record per fought node { node, rank, boss, sunk: [enemy stypes] } (read-only statistics)
-  const battleLog = [];
-  // Wave 28 (C2a, optional): extra en-route nodes that enter the night battle (absent = original behaviour)
-  const nightNodeSet = Array.isArray(options.nightNodes) && options.nightNodes.length ? new Set(options.nightNodes) : null;
-  // Phase D (E1 / E2): route(cur, fleet, hq, calcLoS, ctx). ctx.visited = the live list of nodes entered so far (cur included);
-  // ctx.choice(node) = player branch choice (options.routeChoices, validated) or the map's declared default. Maps without
-  // choices ignore the 5th argument, so the RNG draw order of existing maps is unchanged.
-  // (runMonteCarlo resolves once and marks the options: no per-sortie re-validation; no RNG involved either way)
-  const routeChoicesRes = options._routeChoicesResolved ? options.routeChoices
-    : ((mapDef.choices || options.routeChoices != null) ? resolveRouteChoices(mapDef, options.routeChoices) : null);
-  const routeCtxObj = makeRouteCtx(mapDef, visited, routeChoicesRes, gaugePhase); // Wave 61: phase for 5-6-1's C (no RNG)
-  // Phase L (design §2.3): LBAS state only when options.lbas is given and prepares to a non-null object. runMonteCarlo prepares
-  // once per run (options._lbasPrep, may be null); direct callers prepare here. lbasRng / lbasRaidRng come from runMonteCarlo
-  // (seeded runs); without them the waves draw from the Math.random in effect when the sortie started (addendum P3).
-  const lbasPrep = options.lbas != null
-    ? (options._lbasPrep !== undefined ? options._lbasPrep : LB.prepareLbas(mapDef, options.lbas, { gaugePhase, gaugeLeft: options.gaugeLeft }))
-    : null;
-  const lbasState = lbasPrep ? LB.createSortieState(lbasPrep, options.lbasRng || Math.random, options.lbasRaidRng || null) : null;
-  // Wave 104: support fleets, prepared once per run by runMonteCarlo (options._supportPrep, may be null); direct callers prepare
-  // here. options.supportRngs = { nodeArrive, nodeAttack, bossArrive, bossAttack } from runMonteCarlo (seeded runs); without them
-  // the support draws come from the Math.random in effect when the sortie started.
-  const supportPrep = options.support != null
-    ? (options._supportPrep !== undefined ? options._supportPrep : SP.prepareSupport(mapDef, options.support))
-    : null;
-  const supportState = supportPrep ? SP.createSortieState(supportPrep, options.supportRngs || null) : null;
-  let unsupportedBoss = null;
-
-  for (let step = 0; step < 14; step++) {
-    // Wave 51: ships sunk earlier in the sortie (hp <= 0, only with retreatOnTaiha=false) have left the fleet: routing (fleetCounts
-    // speed / composition / radars) and the LoS formula (2 x (6 - ships), equipment terms) see the survivors only (en
-    // Line_of_Sight: "M can increase mid-sortie if a ship is sunk"). Same array (no copy) while nobody is sunk.
-    const routeFleet = allyFleet.some((s) => s.hp <= 0) ? allyFleet.filter((s) => s.hp > 0) : allyFleet;
-    const nextNode = withRng(envRng, () => mapDef.route(current, routeFleet, hqLevel, calcFleetLoS33, routeCtxObj));
-    if (!nextNode) {
-      offRoute = true;
-      break;
-    }
-    visited.push(nextNode);
-    const node = mapDef.nodes[nextNode];
-    if (!node) {
-      offRoute = true;
-      break;
-    }
-    // Wave 61: TP counted on arrival (before the node is handled): ships still in the fleet and not 大破 (ww / zh); damage taken
-    // later does not change it. Without tpNode: on arrival at the boss / goal node.
-    if (tpSpec && tpLoad === null && (tpSpec.tpNode ? nextNode === tpSpec.tpNode : (node.type === 'boss' || node.isGoal))) {
-      tpLoad = TR.fleetTransportPoints(allyFleet);
-    }
-
-    // Phase L: an LBAS wave aimed at a non-battle node (whirlpool / resource / empty / any other type) is spent (review P3-9)
-    if (lbasState && !isLbasBattleType(node.type) && LB.hasPendingWaves(lbasState, lbasPrep, nextNode)) LB.markWasted(lbasState, lbasPrep, nextNode);
-
-    if (node.type === 'whirlpool') {
-      applyWhirlpoolToFleet(allyFleet, node, envRng || Math.random, options);
-      if (node.isDeadEnd) {
-        offRoute = true;
-        break;
-      }
-      current = nextNode;
-      continue;
-    }
-
-    if (node.type === 'resource' || node.type === 'empty') {
-      if (node.type === 'resource') {
-        // Phase D: map-level resourceGains (map modules) first, then the legacy table
-        let g = (mapDef.resourceGains && mapDef.resourceGains[nextNode]) || RESOURCE_NODE_GAINS[mapDef.id]?.[nextNode];
-        // Wave 62: gauge-phase rewards (1-6 goal N): byPhase[pre / final / post], phase 'all' -> pre
-        if (g && g.byPhase) g = g.byPhase[gaugePhase] || g.byPhase.pre;
-        if (g && (g.perDrum || g.perDaihatsu || g.perStype)) {
-          // Phase D3: per-item / per-ship-type bonus (5-4 I, 5-5 E, 7-3 H/O, 7-4 O); plain entries keep the original path
-          const y = resourceNodeYield(g, allyFleet, mapDef);
-          gain.fuel += y.fuel;
-          gain.ammo += y.ammo;
-          gain.steel += y.steel;
-          gain.bauxite += y.bauxite;
-        } else if (g) {
-          if (g.fuel) gain.fuel += g.fuel;
-          if (g.ammo) gain.ammo += g.ammo;
-          if (g.steel) gain.steel += g.steel;
-          if (g.bauxite) gain.bauxite += g.bauxite;
-        }
-      }
-      if (node.isGoal) {
-        reachedBoss = true;
-        // Goal node (e.g. 1-6 N) has no boss combat: do not fabricate enemyFlagSunk or airState stats!
-        bossResult = { rank: 'S', enemyFlagSunk: false, airState: null, isGoalReach: true };
-        break;
-      }
-      if (node.isDeadEnd) {
-        offRoute = true;
-        break;
-      }
-      current = nextNode;
-      continue;
-    }
-
-    if (node.type === 'battle' || node.type === 'boss' || node.type === 'air_raid' || node.type === 'aerial_battle' || node.type === 'night_start') {
-      battleCount++;
-      const { filteredPool, glNode, pool, usedEmpirical, windowLevel, effN, priorShare, tau: compTau, bandExcluded } = nodeDrawPool(mapDef.id, nextNode, node.comps || [], hqLevel, gaugePhase,
-        options, useEmpirical, customCompWeights, compModelOpts, node);
-      if (glNode) {
-        if (!gaugeLeftCompNodes.includes(nextNode)) gaugeLeftCompNodes.push(nextNode);
-      } else if (usedEmpirical) {
-        if (!empiricalCompNodes.includes(nextNode)) empiricalCompNodes.push(nextNode);
-        empiricalCompLevels[nextNode] = windowLevel;
-      } else if (useEmpirical && filteredPool.length > 1) {
-        if (!fallbackCompNodes.includes(nextNode)) fallbackCompNodes.push(nextNode);
-      }
-      if (useEmpirical && filteredPool.length > 1 && !glNode) {
-        empiricalCompEffN[nextNode] = effN || 0;
-        if (priorShare != null) empiricalCompPriorShare[nextNode] = priorShare;
-        // Wave 38: prior strength when it differs from the model's tau (measured-rate pools) / local records excluded by the HQ band
-        // (tau is reported only when local records were actually blended: effN > 0)
-        if (compTau != null && compTau !== compModelOpts.tau && effN > 0) (empiricalCompTau || (empiricalCompTau = {}))[nextNode] = compTau;
-        if (bandExcluded > 0) (empiricalCompBandExcluded || (empiricalCompBandExcluded = {}))[nextNode] = bandExcluded;
-      }
-      const comp = pickWeighted(pool, envRng || Math.random);
-      const enemyFleet = buildEnemyFleet(comp, enemyMaster);
-      // Phase L (design §2.3 / §3.2): enemy combined fleet -> escort built from comp.escort and passed as options.enemyEscort
-      const enemyEscort = comp.escort ? buildEnemyFleet({ ships: comp.escort }, enemyMaster) : null;
-
-      // Drawn comp is a pure-submarine fleet: used only where the player has seen the enemy (night-battle decision below)
-      const isPureSub = enemyFleet.every((e) => e.stype === STYPE.SS || e.stype === STYPE.SSV)
-        && (!enemyEscort || enemyEscort.every((e) => e.stype === STYPE.SS || e.stype === STYPE.SSV));
-      // Wave 43: the formation is chosen on arrival, BEFORE the enemy fleet is shown -> the automatic Line Abreast (5) is decided
-      // per NODE from this run's drawable pool (weight > 0, escorts included): every drawable comp pure-sub -> auto 単横 unless
-      // explicitly overridden with 4/5 (an explicit 1/2/3 there is still replaced, as before); a mixed sub + surface node ->
-      // the requested formation (override, else default) whatever comp is drawn. No RNG: all-sub / all-surface nodes keep the
-      // pre-Wave-43 formation bit for bit (isPureSub of the drawn comp equals nodeSub.allSub there).
-      const nodeSub = poolSubClass(pool, enemyMaster);
-      const nodeAllSub = nodeSub ? nodeSub.allSub : isPureSub;
-      const nodeFormOverride = nodeFormations[nextNode];
-      const wantedForm = nodeAllSub
-        ? ((nodeFormOverride === 4 || nodeFormOverride === 5) ? nodeFormOverride : 5)
-        : (nodeFormOverride || defaultFormation);
-      // Formation legality (zh.kcwiki 战斗「阵形选择」/ en Combat): with <= 3 ships there is no formation prompt (单纵 forced);
-      // 轮型 needs >= 5 ships, the other formations >= 4. Counted on ships still in the fleet (sunk ones leave it).
-      const shipsInFleet = allyFleet.filter((s) => s.hp > 0).length;
-      const allyForm = shipsInFleet <= 3 ? 1 : (wantedForm === 3 && shipsInFleet < 5 ? 1 : wantedForm);
-      // Wave 42: why this formation (statistics only, no RNG; runMonteCarlo aggregates it into effectiveFormations)
-      const formWhy = allyForm !== wantedForm ? (shipsInFleet <= 3 ? FORM_WHY.fewShips : FORM_WHY.noRing)
-        : (nodeAllSub && nodeFormOverride !== 4 && nodeFormOverride !== 5) ? FORM_WHY.autoSub
-          : nodeFormOverride ? FORM_WHY.override : FORM_WHY.default;
-      const forms = comp.formations && comp.formations.length ? comp.formations : [comp.formation || 1];
-      // Phase D3: optional comp.formationWeights (parallel to formations, e.g. 5-5 S P1 複縦 41 / 輪形 59 from KCNav); one draw
-      // either way, so comps without it (every pre-Phase-D map) keep the uniform pick and the same random stream
-      // Wave 33b: comp.formationWeightsByHq = [{ maxHq, formationWeights }] (ascending, last 120) overrides it per HQ band (KCNav
-      // 6-2 F / 6-3 E: the enemy formation mix depends on the admiral level); same single draw
-      const fw = compFormationWeights(comp, hqLevel, gaugePhase);
-      const enemyForm = (fw && fw.length === forms.length)
-        ? pickFormationWeighted(forms, fw, (envRng || Math.random)())
-        : forms[Math.floor((envRng || Math.random)() * forms.length)];
-      const isBoss = node.type === 'boss';
-
-      // Single-fleet night battle vs pure-sub enemies deals only 1-HP scratch while wasting ammo/morale & risking enemy sub torps (P1-5)
-      const enterNightForNode = isBoss ? (nightOnBoss && !isPureSub) : (!!node.enterNight || (nightNodeSet !== null && nightNodeSet.has(nextNode) && !isPureSub));
-      const touchUsedBefore = sortieSpecialState.touchUsed;
-      const kongouBefore = sortieSpecialState.kongouUses;
-
-      // Phase L (design §2.7, D23): base air raid on the move into the boss node (raid sub-stream; before the battle, so ground
-      // losses reduce the boss waves)
-      // (route ctx visited list without the boss node itself = the nodes visited before the trigger, for raid routeFactors)
-      if (lbasState && isBoss && lbasPrep.raidSpec) LB.maybeRaid(lbasState, lbasPrep, enemyMaster, gaugePhase, visited.slice(0, -1));
-      // Phase L (design §2.3): pre-air hook only when an LBAS wave targets this node and has not fired yet
-      const lbasHook = lbasState && LB.hasPendingWaves(lbasState, lbasPrep, nextNode)
-        ? (em, info) => withRng(lbasState.rng, () => LB.runNodeLbas(lbasState, lbasPrep, nextNode, node, em, { ...info, enemyFormId: enemyForm }))
-        : null;
-
-      // Addendum A5 (design §3.6 fallback): a node the engine cannot simulate (nodes[x].unsupported, e.g. 'combined') -> the fleet
-      // battle is skipped (LBAS still attacks so its statistics stay available); at the boss the S / A rates become null.
-      if (node.unsupported) {
-        if (lbasHook) {
-          // same tagging as combat.js simulateBattleVsCombined (main[0] the only flagship, escort slotPos 6..11)
-          enemyFleet.forEach((s, i) => { s.slotPos = i; s.isFlagship = i === 0; if (enemyEscort) s._cfRole = 'main'; });
-          if (enemyEscort) enemyEscort.forEach((s, i) => { s.slotPos = 6 + i; s.isFlagship = false; s._cfRole = 'escort'; });
-          // formation from the drawn formation id (review P3-8): combined -> ENEMY_CF_FORMATIONS entry (combat.js mapping),
-          // single -> FORMATIONS[id]
-          const cfEntry = enemyEscort ? LB.cfFormationOf(enemyForm) : null;
-          lbasHook(enemyFleet, {
-            enemyEscort, enemyForm: cfEntry ? cfEntry.main : (FORMATIONS[enemyForm] || FORMATIONS[1]), ...(cfEntry ? { enemyCF: cfEntry } : {}),
-            isAirRaid: node.type === 'air_raid', isAerialBattle: node.type === 'aerial_battle', ev: null,
-          });
-        }
-        if (isBoss) {
-          reachedBoss = true;
-          unsupportedBoss = nextNode;
-          bossResult = { rank: null, enemyFlagSunk: false, airState: null, unsupported: node.unsupported };
-          break;
-        }
-        current = nextNode;
-        continue;
-      }
-
-      // Wave 51: 洋上補給 (item 146) carried by a surviving ship -> used before the boss formation select (no RNG)
-      if (isBoss && options.underwayReplenishment !== false) {
-        const urN = applyUnderwayReplenishment(allyFleet);
-        if (urN) urUsed += urN;
-      }
-
-      // Wave 62 (audit62 S1): a Taiha flagship that advanced with damage control uses it at the start of this battle (before every
-      // phase; ww 応急修理要員 / ww 7-1「次マスで戦闘開始した瞬間発動扱い」); non-battle nodes passed on the way never get here
-      if (flagDcPending) {
-        flagDcPending = false;
-        applyFlagshipDamecon(allyFleet[0]);
-      }
-      // Wave 62 (audit62 S6): fuel / ammo each ship holds when this battle starts (refunded if it sinks in it)
-      const preBattleSupply = allyFleet.map((s) => (s.hp > 0 ? [s.fuelPct, s.ammoPct] : null));
-
-      // Wave 104: support fleet at this battle -- en-route support at a non-boss battle / night-start node, boss support at the
-      // boss; never at air-raid / aerial-battle nodes. Arrival rolled here (support arrival stream); the hook runs the support
-      // attacks inside simulateBattle on the support attack stream. null = no support here / it did not arrive.
-      const supportHook = supportState ? SP.battleHook(supportState, supportPrep, nextNode, node.type) : null;
-
-      let battleRng = combatRng;
-      if (nodeCombatRng) {
-        const nv = (nodeVisitCount.get(nextNode) || 0) + 1;
-        nodeVisitCount.set(nextNode, nv);
-        battleRng = nodeCombatRng(nextNode, nv);
-      }
-      const res = withRng(battleRng, () => simulateBattle(allyFleet, enemyFleet, {
-        allyFormation: allyForm,
-        enemyFormation: enemyForm,
-        isAirRaid: node.type === 'air_raid',
-        airRaidFuelCost: node.heavyAirRaid ? 4 : node.fuelCost,
-        airRaidAmmoCost: node.heavyAirRaid ? 8 : node.ammoCost,
-        isAerialBattle: node.type === 'aerial_battle',
-        isNightStart: node.type === 'night_start',
-        isNorthernMap,
-        normalCost: !!node.normalCost || isBoss,
-        ...(node.subCost && !isBoss ? { subCost: true } : {}), // Wave 33 (6-3 B): ASW-node cost for any comp
-        enterNight: enterNightForNode,
-        useEmpirical: options.useEmpirical !== false,
-        envRng,
-        ...(detection ? { detection } : {}), // (Wave 59)
-        sortieState: sortieSpecialState,
-        ...(enemyEscort ? { enemyEscort } : {}),
-        ...(lbasHook ? { preAirHook: lbasHook } : {}),
-        ...(supportHook ? { supportHook } : {}), // Wave 104
-        // Wave 51: map historical (史実) damage bonus of this node (7-4 / 7-5 defs: mapDef.historicalBonus[node])
-        ...(mapDef.historicalBonus && mapDef.historicalBonus[nextNode] ? { historicalBonus: mapDef.historicalBonus[nextNode] } : {}),
-      }));
-      // LBAS waves aimed at a night-start node are spent without an attack (M§3.2; simulateBattle never calls the hook there)
-      if (lbasHook && node.type === 'night_start') LB.markWasted(lbasState, lbasPrep, nextNode);
-      // Wave 62 (audit62 S6; ww「補給」/「資材」, en Resources): a ship sunk in this battle returns the fuel / ammo it held when the
-      // battle started (whole units) to the stockpile
-      for (let i = 0; i < allyFleet.length; i++) {
-        const s = allyFleet[i];
-        if (preBattleSupply[i] && !(s.hp > 0)) {
-          s._sunkRefundFuel = Math.floor(((s.fuelMax || 25) * preBattleSupply[i][0]) / 100 + 1e-6);
-          s._sunkRefundAmmo = Math.floor(((s.ammoMax || 25) * preBattleSupply[i][1]) / 100 + 1e-6);
-        }
-      }
-      nodeAirStates[nextNode] = res.airState;
-      {
-        const sunk = [];
-        for (const e of enemyFleet) if (e.hp <= 0) sunk.push(e.stype);
-        if (enemyEscort) for (const e of enemyEscort) if (e.hp <= 0) sunk.push(e.stype);
-        // Wave 43: formSub = pure-sub draw share of a MIXED node's pool (absent on all-sub / all-surface nodes)
-        battleLog.push({ node: nextNode, rank: res.rank, boss: isBoss, sunk, form: allyForm, formWhy, formReq: nodeFormOverride || defaultFormation,
-          ...(nodeSub && nodeSub.mixed ? { formSub: nodeSub.share } : {}), ...(res.detectFail ? { detectFail: true } : {}) });
-      }
-      // Wave 51: one 潜水艦補給物資 per battle in which the submarine fleet attack fired (zh 舰娘特殊攻击 §潜水舰队攻击;
-      // combat.js executeSpecialPlan decrements the stock once per battle)
-      if (Array.isArray(res.specialAttacks) && res.specialAttacks.some((t) => t.kind === 'subFleetAttack')) subSuppliesUsed++;
-      if (res.jetSteel > 0) jetSteel += res.jetSteel; // Wave 51: carrier jet assault steel (consumed on return, en)
-      if (!touchUsedBefore && sortieSpecialState.touchUsed) touchFired = { kind: sortieSpecialState.touchKind, node: nextNode, atBoss: isBoss };
-      if (sortieSpecialState.kongouUses > kongouBefore) {
-        kongouTouches += sortieSpecialState.kongouUses - kongouBefore;
-        if (isBoss) kongouAtBoss += sortieSpecialState.kongouUses - kongouBefore;
-      }
-
-      if (isBoss) {
-        reachedBoss = true;
-        bossResult = res;
-        break;
-      }
-
-      if (node.isDeadEnd) {
-        offRoute = true;
-        break;
-      }
-
-      // Retreat check (KanColle single-fleet rules):
-      // - Flagship Taiha (or sunk) forces an immediate retreat (neither 1-6 beforeGoal nor retreatOnTaiha=false can bypass it) UNLESS
-      //   the flagship carries an unused damage-control item: then the game offers a dedicated advance / retreat screen (Wave 62
-      //   audit62 S1: ww 応急修理要員 §旗艦装備時の効果, en Emergency_Repair_Personnel, KC3 SortieManager isDameconDecision; the former
-      //   "damecon cannot bypass it" rule, review P1-6, had no source). Modelled like the escorts' damecon: advance; the item is
-      //   used at the start of the next battle (above), a goal / route reached without another battle keeps it.
-      // - On 1-6 B/D (directly preceding goal N), escorts can safely advance when Taiha
-      // - On normal nodes, retreat if any Taiha escort lacks a Damcon (42/43)
-      const flag = allyFleet[0];
-      const flagTaiha = !!(flag && (isTaiha(flag) || flag.hp <= 0));
-      const flagDcAdvance = flagTaiha && flag.hp > 0 && hasDamcon(flag);
-      const isBeforeSafeGoal = !!node.beforeGoal;
-      const mustRetreat = (flagTaiha && !flagDcAdvance) || (!isBeforeSafeGoal && retreatOnTaiha && res.anyUnprotectedTaiha);
-
-      if (mustRetreat) {
-        retreatedAt = nextNode;
-        taihaShipIdx = flagTaiha && !flagDcAdvance ? 0 : allyFleet.findIndex((s) => (isTaiha(s) || s.hp <= 0) && !hasDamcon(s));
-        break;
-      }
-      if (flagDcAdvance) flagDcPending = true;
-    }
-
-    current = nextNode;
-  }
-
-  // Real resource costs: fuel, ammo, bauxite (5/plane), repair fuel/steel/time, buckets (chuuha/taiha), damcons
-  let planesLost = 0;
-  let fuelCost = 0;
-  let ammoCost = 0;
-  let repairFuel = 0;
-  let repairSteel = 0;
-  let repairSec = 0;
-  let unbucketedRepairSec = 0;
-  // Wave 37: time rule (default) unless options.bucketRule === 'legacy'
-  const legacyRule = options.bucketRule === 'legacy';
-  const timeT = legacyRule ? 0 : (options.bucketMinutes != null && options.bucketMinutes !== '' ? Number(options.bucketMinutes) : DEFAULT_BUCKET_MINUTES);
-  let bucketsShouhai = 0, naturalShips = 0, bucketedSec = 0;
-  // Wave 96(b): the natural-repair curve (default) -- a natural repair costs naturalBucketFraction(t) buckets, t >= T uses a bucket
-  const timeCost = legacyRule ? null : (options._timeRule || resolveTimeRule(options)); // (Wave 97: runMonteCarlo passes it)
-  const curve = !!(timeCost && timeCost.curve);
-  let naturalBuckets = 0;
-  // Wave 27: bucket threshold rule (legacy rule, only when bucketMinMinutes > 0; runMonteCarlo normalises the options)
-  const bucketRule = legacyRule && options.bucketMinMinutes > 0 ? { minMinutes: Number(options.bucketMinMinutes), cvChuuha: !!options.bucketCvChuuha } : null;
-  let bucketsTaiha = 0, bucketsChuuha = 0, naturalChuuha = 0, naturalChuuhaSec = 0;
-  let sunkRefundFuel = 0, sunkRefundAmmo = 0; // Wave 62 (audit62 S6)
-  for (let i = 0; i < allyFleet.length; i++) {
-    const s = allyFleet[i];
-    // Wave 51: 洋上補給 draws the replenished fuel / ammo from the home port at the time it is used (wikiwiki 洋上補給「補給した分
-    // だけ母港の燃料弾薬が消費される」; the marriage 15% reduction is not applied to it) -> charged as is, sunk ships included.
-    const urFuel = s._urFuel || 0;
-    const urAmmo = s._urAmmo || 0;
-    // A sunk ship (hp <= 0: retreatOnTaiha=false, or a ship that entered a battle already Taiha without damecon) is never
-    // resupplied and costs no bauxite / repair / buckets. Wave 62 (audit62 S6; ww「補給」「例外として、艦が轟沈すると…燃料弾薬が回収
-    // される」, ww「資材」「轟沈艦が戦闘開始前に保有していた燃料および弾薬が返却される」, en Resources): the fuel / ammo it held when the
-    // battle in which it sank started go back to the stockpile -> its cost is 洋上補給 - refund (may be negative); the refund is
-    // also reported on its own (sunkRefund). (Wave 51 had read ja 補給 as "lost with it".)
-    if (!(s.hp > 0)) {
-      const rf = s._sunkRefundFuel || 0;
-      const ra = s._sunkRefundAmmo || 0;
-      sunkRefundFuel += rf;
-      sunkRefundAmmo += ra;
-      fuelCost += urFuel - rf;
-      ammoCost += urAmmo - ra;
-      continue;
-    }
-    for (let j = 0; j < startPlanes[i].length; j++) {
-      planesLost += Math.max(0, startPlanes[i][j] - (s.planes[j] || 0));
-    }
-    const fMax = s.fuelMax || 25;
-    const aMax = s.ammoMax || 25;
-    const startFuelPct = (!fullHpStart && shipDefs[i]?.fuelPct != null) ? shipDefs[i].fuelPct : 100;
-    const startAmmoPct = (!fullHpStart && shipDefs[i]?.ammoPct != null) ? shipDefs[i].ammoPct : 100;
-    // Wave 62 (audit62 S5): the amounts lost are whole units (per-battle consumption, combat.js finishBattle; maelstrom / special
-    // attack extras keep their own rounding and are floored here with them); a married ship pays floor(0.85 L) when L > 1, else L
-    // (KC3 Ship.calcResupplyCost: the 85 % applies to the resupply amount and never goes below 1). 洋上補給 is added as is.
-    const married = (s.lv || 1) >= 100;
-    const resupplyOf = (lost) => (married && lost > 1 ? Math.floor((lost * 85) / 100) : lost);
-    // The cost is what it takes to bring the ship back to its starting fuel / ammo, i.e. what the sortie burned. With --current-hp
-    // (partial start) and 洋上補給, the ship can come back with MORE than it left with: lostFuel < 0. That surplus was bought by
-    // urFuel and is still in the ship (the next resupply is that much smaller), so it is netted against urFuel on purpose:
-    // cost = urFuel + start - end = burned (e.g. start 40, burn 20, 洋上補給 +47, burn 20 -> end 47: cost 40, not 47). A full
-    // start can never end above 100 %, so lostFuel >= 0 there. (Wave 63: geminireview §41-3.3 proposed clamping lost at 0 ->
-    // not applied, it would charge the surplus left in the ship.)
-    const lostFuel = Math.floor((fMax * (startFuelPct - s.fuelPct)) / 100 + 1e-6);
-    const lostAmmo = Math.floor((aMax * (startAmmoPct - s.ammoPct)) / 100 + 1e-6);
-    fuelCost += Math.max(0, resupplyOf(lostFuel) + urFuel);
-    ammoCost += Math.max(0, resupplyOf(lostAmmo) + urAmmo);
-    // Sunk ships (hp <= 0 under --no-retreat) are lost permanently and do NOT incur docking repair or bucket cost!
-    if (s.hp > 0) {
-      const dmg = Math.max(0, s.maxHp - s.hp);
-      if (dmg > 0) {
-        repairFuel += Math.floor(dmg * fMax * 0.032);
-        repairSteel += Math.floor(dmg * fMax * 0.06);
-        const sec = calcRepairSeconds(s);
-        repairSec += sec;
-        if (!legacyRule) {
-          // Wave 37 time rule: t > T minutes -> bucket (any damage state), else natural repair priced per minute
-          // (Wave 96: under the natural-repair curve t >= T -> bucket, else a fraction of a bucket)
-          if (curve ? sec >= timeT * 60 : sec > timeT * 60) {
-            bucketedSec += sec;
-            if (isTaiha(s)) bucketsTaiha++;
-            else if (isChuuhaOrWorse(s)) bucketsChuuha++;
-            else bucketsShouhai++;
-          } else {
-            unbucketedRepairSec += sec;
-            naturalShips++;
-            if (curve) naturalBuckets += naturalBucketFraction(sec / 60, timeCost);
-            if (isChuuhaOrWorse(s)) { naturalChuuha++; naturalChuuhaSec += sec; } // chuuha or taiha repaired naturally
-          }
-        } else if (bucketRule) {
-          const kind = classifyRepair(s, sec, bucketRule);
-          if (kind === 'bucketTaiha') bucketsTaiha++;
-          else if (kind === 'bucketChuuha') bucketsChuuha++;
-          else {
-            unbucketedRepairSec += sec;
-            if (kind === 'naturalChuuha') { naturalChuuha++; naturalChuuhaSec += sec; }
-          }
-        } else if (!isChuuhaOrWorse(s)) unbucketedRepairSec += sec;
-      }
-    }
-  }
-  const bauxCost = planesLost * 5;
-  // Separate surviving Taiha ships from Sunk ships (hp <= 0) cleanly!
-  const sunkShips = allyFleet.map((s, i) => (s.hp <= 0 ? i : -1)).filter((i) => i >= 0);
-  const taihaShips = allyFleet.map((s, i) => (s.hp > 0 && isTaiha(s) ? i : -1)).filter((i) => i >= 0);
-  const bucketsUsed = !legacyRule ? bucketsTaiha + bucketsChuuha + bucketsShouhai
-    : bucketRule ? bucketsTaiha + bucketsChuuha : allyFleet.filter((s) => s.hp > 0 && isChuuhaOrWorse(s)).length;
-  const damconUsed = allyFleet.reduce((sum, s) => sum + (s.damconConsumed || 0), 0);
-  // Raw resource cost: Fuel + Ammo + RepairFuel + RepairSteel + 3 * Bauxite (default weights 1/1/1/3 keep the original expression)
-  // runMonteCarlo passes normalised (complete) weights; direct callers may pass a partial object -> missing keys = default
-  const rwIn = options.resourceWeights;
-  const rw = rwIn && (rwIn.fuel == null || rwIn.ammo == null || rwIn.steel == null || rwIn.bauxite == null) ? fillResourceWeights(rwIn) : rwIn;
-  let resourceCost = rw
-    ? rw.fuel * (fuelCost + repairFuel) + rw.ammo * ammoCost + rw.steel * (repairSteel + jetSteel) + rw.bauxite * bauxCost
-    : fuelCost + ammoCost + repairFuel + repairSteel + jetSteel + bauxCost * 3;
-  // Phase L (design §2.6): LBAS sortie cost + resupply + jet steel + raid resource loss, only when LBAS is on
-  // (default weights 1 / 1 / 1 / 3 like the fleet expression; deployment bauxite is informational only)
-  const lbasRec = lbasState ? LB.finishSortie(lbasState, lbasPrep) : null;
-  if (lbasRec) {
-    const lc = lbasRec.cost;
-    resourceCost += rw
-      ? rw.fuel * lc.fuel + rw.ammo * lc.ammo + rw.steel * lc.steel + rw.bauxite * lc.bauxite
-      : lc.fuel + lc.ammo + lc.steel + lc.bauxite * 3;
-  }
-  // Wave 104: support expedition cost (fuel 50 % / ammo 80 % of a full load every sortie, arrived or not (wiki; support.js
-  // finishSortie), bauxite for planes shot down), weighted like
-  // the fleet's resources (default 1 / 1 / 1 / 3), only when support is on
-  const supportRec = supportState ? SP.finishSortie(supportState, supportPrep) : null;
-  if (supportRec) {
-    const sc = supportRec.cost;
-    resourceCost += rw
-      ? rw.fuel * sc.fuel + rw.ammo * sc.ammo + rw.bauxite * sc.bauxite
-      : sc.fuel + sc.ammo + sc.bauxite * 3;
-  }
-  const resourceGainValue = rw
-    ? rw.fuel * gain.fuel + rw.ammo * gain.ammo + rw.steel * gain.steel + rw.bauxite * gain.bauxite
-    : gain.fuel + gain.ammo + gain.steel + gain.bauxite * 3;
-  // Composite sortie cost (P1-9): prices buckets (default 300/bucket) & unbucketed dock time (default 1.5/min)
-  // Wave 37: time rule -> B / r from resolveTimeRule ('' = unset like everywhere else; natural repair minute = explicit
-  // repairMinuteCost, else bucketCost / T, T = 0: no natural repair). Legacy: the pre-Wave-37 expressions ('' -> Number('') = 0).
-  const bucketWeight = timeCost ? timeCost.bucketCost : (options.bucketCost != null ? Number(options.bucketCost) : DEFAULT_BUCKET_COST);
-  const repairMinWeight = timeCost ? timeCost.perMinute
-    : (options.repairMinuteCost != null ? Number(options.repairMinuteCost) : DEFAULT_REPAIR_MINUTE_COST);
-  // (Wave 96: the natural-repair curve prices natural repair in buckets; the straight line keeps its per-minute expression)
-  const compositeCost = curve ? resourceCost + (bucketsUsed + naturalBuckets) * bucketWeight
-    : resourceCost + bucketsUsed * bucketWeight + (unbucketedRepairSec / 60) * repairMinWeight;
-
-  return {
-    visited,
-    battleCount,
-    reachedBoss,
-    offRoute,
-    retreatedAt,
-    taihaShipIdx,
-    taihaShips,
-    sunkShips,
-    bossResult,
-    fuelCost,
-    ammoCost,
-    // Wave 62 (audit62 S6): fuel / ammo returned by ships sunk in this sortie (already netted into fuelCost / ammoCost; key only
-    // when a ship sank)
-    ...(sunkRefundFuel || sunkRefundAmmo ? { sunkRefund: { fuel: sunkRefundFuel, ammo: sunkRefundAmmo } } : {}),
-    repairFuel,
-    repairSteel,
-    ...(jetSteel ? { jetSteel } : {}), // Wave 51: carrier jet assault steel (only when jets attacked)
-    repairMinutes: repairSec / 60,
-    unbucketedRepairMinutes: unbucketedRepairSec / 60,
-    bauxCost,
-    resourceCost,
-    resourceGain: gain,
-    resourceGainValue,
-    compositeCost,
-    bucketsUsed,
-    bucketsTaiha,
-    bucketsChuuha,
-    naturalChuuha,
-    naturalChuuhaMinutes: naturalChuuhaSec / 60,
-    // Wave 37 (time rule only): small-damage buckets, ships repaired naturally, docking time avoided by buckets
-    ...(!legacyRule ? { bucketsShouhai, naturalShips, bucketedMinutes: bucketedSec / 60 } : {}),
-    ...(curve ? { naturalBuckets } : {}), // Wave 96: bucket fractions of the natural repairs (natural-repair curve)
-    damconUsed,
-    nodeAirStates,
-    empiricalCompNodes,
-    fallbackCompNodes,
-    ...(options.gaugeLeft != null ? { gaugeLeftCompNodes } : {}), // Wave 33d (only with gaugeLeft)
-    empiricalCompLevels,
-    empiricalCompEffN,
-    empiricalCompPriorShare,
-    ...(empiricalCompTau ? { empiricalCompTau } : {}),                   // Wave 38 (only when used)
-    ...(empiricalCompBandExcluded ? { empiricalCompBandExcluded } : {}), // Wave 38 (only when used)
-    touchFired,
-    kongouTouches,
-    kongouAtBoss,
-    ...(subSuppliesUsed ? { subSuppliesUsed } : {}),          // Wave 51 (only when the submarine fleet attack fired)
-    ...(urUsed ? { underwayReplenishmentUsed: urUsed } : {}), // Wave 51 (only when 洋上補給 was used)
-    battleLog,
-    ...(lbasRec ? { lbas: lbasRec, lbasCost: lbasRec.cost } : {}),
-    ...(supportRec ? { support: supportRec, supportCost: supportRec.cost } : {}), // Wave 104
-    ...(unsupportedBoss ? { unsupportedBoss } : {}),
-    // Wave 61 (transport gauge only): TP_S at the landing node (null = never landed) and the TP delivered by this sortie
-    // (boss S / SS: TP_S, A: floor(0.7 TP_S), else 0; unsupported boss: rank null -> 0)
-    ...(tpSpec ? { tpLoad, tpDelivered: reachedBoss && bossResult && tpLoad != null ? TR.deliveredTp(tpLoad, bossResult.rank) : 0 } : {}),
-  };
-}
-
-// Requested formations the fleet size does not allow (simulateOneSortie silently fights them in 单纵; review P3-4).
+// Requested formations the fleet size does not allow (the engine silently fights them in 单纵; review P3-4).
 function describeFormationLegality(nShips, formation, nodeFormations) {
   const req = [formation, ...Object.values(nodeFormations || {})].filter((f) => f != null);
   if (nShips <= 3 && req.some((f) => f !== 1)) return `舰队只有 ${nShips} 艘，无法选择阵形，全程按单纵阵计算。`;
@@ -1701,7 +1062,7 @@ function describeFormationLegality(nShips, formation, nodeFormations) {
   return null;
 }
 
-// Wave 42 (review 三十.2): the formation the engine actually fought each battle node with, and why. simulateOneSortie tags every
+// Wave 42 (review 三十.2): the formation the engine actually fought each battle node with, and why. The trial source tags every
 // battleLog entry ({ form, formWhy, formReq = the formation asked for at the node: override, else default }); runMonteCarlo
 // aggregates them per node (counts only, no RNG) into effectiveFormations.
 const FORM_WHY = { default: 0, override: 1, autoSub: 2, fewShips: 3, noRing: 4 };
@@ -1785,6 +1146,8 @@ function mapHasCompRates(mapDef) {
   return v;
 }
 function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
+  // Block 9 B: no trial source -> the kernel (it compiles, simulates and calls back here with options._trialSource)
+  if (typeof options._trialSource !== 'function') return require('./kernelSim').runMonteCarloKernel(shipDefs, mapDef, enemyMaster, options);
   // Wave 27: normalise the cost-model options once per run (library callers get a 400 on bad input). Default values are
   // removed so trials take the original code path; without any of these keys `options` is used untouched.
   // Wave 37: bucketRule ('time' default / 'legacy'), bucketMinutes (time rule) and the legacy-only bucketMinMinutes /
@@ -1833,10 +1196,14 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
   // Phase L (design §2.3): sortie restrictions (6-4: BB / CV <= 2; routeKit, L3) -> 400; maps without fleetLimits skip it
   if (mapDef.fleetLimits && typeof RK.assertFleetLimits === 'function') RK.assertFleetLimits(mapDef, shipDefs);
   // Phase L: LBAS prepared once per run (400 on bad input); null = LBAS off (e.g. lbas: { squadrons: [] })
-  const lbasPrepRun = options.lbas != null ? LB.prepareLbas(mapDef, options.lbas, { gaugePhase: options.gaugePhase || 'pre', ...(glRun ? { gaugeLeft: glRun.gaugeLeft } : {}) }) : null;
+  // (geminireview3 §100: _mainRecord (kernelSim, report: false) -- the trial source carries the main record only: there are no
+  // per-sortie land-base / support records to aggregate (their costs are in resourceCost / compositeCost already), so the result has
+  // no `lbas` / `support` / avgCost.supportCost and the run can be cut into trial segments like any other)
+  const mainRecordRun = options._mainRecord === true;
+  const lbasPrepRun = options.lbas != null && !mainRecordRun ? LB.prepareLbas(mapDef, options.lbas, { gaugePhase: options.gaugePhase || 'pre', ...(glRun ? { gaugeLeft: glRun.gaugeLeft } : {}) }) : null;
   const lbasAgg = lbasPrepRun ? LB.createAggregator(lbasPrepRun) : null;
   // Wave 104: support fleets prepared once per run (400 on bad input / maps without supportAllowed); null = support off
-  const supportPrepRun = options.support != null ? SP.prepareSupport(mapDef, options.support) : null;
+  const supportPrepRun = options.support != null && !mainRecordRun ? SP.prepareSupport(mapDef, options.support) : null;
   SP.assertNoMainOverlap(supportPrepRun, shipDefs);
   const supportAgg = supportPrepRun ? SP.createAggregator(supportPrepRun) : null;
   let totalSupportFuel = 0, totalSupportAmmo = 0, totalSupportBaux = 0;
@@ -1936,31 +1303,55 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
   // Wave 61: per-trial delivered TP (a sortie can exceed 255 TP) on transport maps only
   if (trialMetrics && tpAgg) trialMetrics.tp = new Uint16Array(trials);
 
-  for (let t = 0; t < trials; t++) {
-    let simOpts = baseSimOpts;
-    if (hasSeed) {
-      const { envRng, combatRng } = createTrialRngs(baseSeed, t);
-      simOpts = { ...baseSimOpts, envRng, combatRng };
-      if (baseSimOpts.battleDetection !== false) simOpts.detectRng = createDetectRng(baseSeed, t); // (Wave 59)
-      if (options.nodeStreams) simOpts.nodeCombatRng = options.nodeStreams === 'keyed' ? (nodeId, visit) => createKeyedCombatRng(baseSeed, t, nodeId, visit) : (nodeId, visit) => createNodeCombatRng(baseSeed, t, nodeId, visit); // (Wave 84)
-      // Phase L: dedicated LBAS stream (+ raid sub-stream) per trial, only when LBAS is prepared (addendum P3)
-      if (lbasPrepRun) {
-        simOpts.lbasRng = createLbasRng(baseSeed, t);
-        if (lbasPrepRun.raidSpec) simOpts.lbasRaidRng = createLbasRng((baseSeed ^ LBAS_RAID_SEED_SALT) >>> 0, t);
-      }
-      // Wave 104: support arrival / attack streams per fleet, only when support is prepared
-      if (supportPrepRun) {
-        simOpts.supportRngs = {
-          nodeArrive: createSupportRng((baseSeed ^ SUPPORT_SEED_SALT.nodeArrive) >>> 0, t),
-          nodeAttack: createSupportRng((baseSeed ^ SUPPORT_SEED_SALT.nodeAttack) >>> 0, t),
-          bossArrive: createSupportRng((baseSeed ^ SUPPORT_SEED_SALT.bossArrive) >>> 0, t),
-          bossAttack: createSupportRng((baseSeed ^ SUPPORT_SEED_SALT.bossAttack) >>> 0, t),
-        };
-      }
+  // Wave 113: trial segments. A run may continue the accumulated state of the same evaluation's first segFrom trials (segInit,
+  // from a result's _seg -- the sums go on in trial order, so the result is bit for bit the full run's), or run trials
+  // [segFrom, trials) from an empty state and return only that state (segStateOnly: a chunk of a split job; mergeSegStates
+  // joins the chunks, a run with segFrom = trials finishes them). Every trial draws from its own streams (index t), so a
+  // trial's sortie does not depend on the segment it runs in. Not with land bases / support fleets (aggregators of their own)
+  // unless only the main record is aggregated (_mainRecord).
+  const segFrom = options.segFrom ? (options.segFrom >>> 0) : 0;
+  const segIn = options.segInit || null;
+  if ((segFrom || segIn || options.segKeep || options.segStateOnly) && (lbasPrepRun || supportPrepRun || !hasSeed)) {
+    if (segFrom || segIn || options.segStateOnly) throw new Error('runMonteCarlo: trial segments need a seed and no land bases / support fleets');
+  }
+  if (segIn) {
+    if (segIn.n !== segFrom || segFrom > trials) throw new Error(`runMonteCarlo: segment state of ${segIn.n} trials does not start trial ${segFrom}`);
+    ({ bossReached, bossAirBattles, offRoutes, retreats, bossS, bossA, bossB, bossFlagKill, sunkSorties, totalSunkShips, totalFuel, totalAmmo, totalRepFuel, totalRepSteel, totalRepMin, totalJetSteel, totalBaux, totalResCost, totalCompositeCost, totalBuckets, totalDamcon, totalSunkRefundFuel, totalSunkRefundAmmo, totalGainFuel, totalGainAmmo, totalGainSteel, totalGainBaux, totalGainVal, sumCompCostSq, sumCompCostS, totalBucketsTaiha, totalBucketsChuuha, totalNaturalChuuha, totalNaturalChuuhaMin, totalUnbucketedMin, totalBucketsShouhai, totalNaturalShips, totalBucketedMin, totalNaturalBuckets, touchSorties, touchBossSorties, kongouUsesTotal, kongouBossUses, kongouBossSorties, subSuppliesTotal, subFleetSorties, urUsedTotal, urSorties, sumNW, sumNW2, sumNK, sumNK2, sumNKRoute, sumNKBoss, sumCNW, sumCNK, totalSupportFuel, totalSupportAmmo, totalSupportBaux, unsupportedBossTrials, unsupportedBossNode } = segIn.v);
+    const cp = (x) => JSON.parse(JSON.stringify(x));
+    Object.assign(retreatByNode, cp(segIn.o.retreatByNode));
+    Object.assign(pathCounts, cp(segIn.o.pathCounts));
+    Object.assign(bossAirStates, cp(segIn.o.bossAirStates));
+    Object.assign(empiricalLevelByNode, cp(segIn.o.empiricalLevelByNode));
+    Object.assign(effNByNode, cp(segIn.o.effNByNode));
+    Object.assign(priorShareByNode, cp(segIn.o.priorShareByNode));
+    Object.assign(tauByNode, cp(segIn.o.tauByNode));
+    Object.assign(bandExclByNode, cp(segIn.o.bandExclByNode));
+    Object.assign(touchByKind, cp(segIn.o.touchByKind));
+    Object.assign(nodeAgg, cp(segIn.o.nodeAgg));
+    Object.assign(formAgg, cp(segIn.o.formAgg));
+    Object.assign(killRoute, cp(segIn.o.killRoute));
+    Object.assign(killBoss, cp(segIn.o.killBoss));
+    Object.assign(nwByNode, cp(segIn.o.nwByNode));
+    Object.assign(reachAgg, cp(segIn.o.reachAgg));
+    segIn.o.taihaByShip.forEach((v, i) => { taihaByShip[i] = v; });
+    segIn.o.sunkByShip.forEach((v, i) => { sunkByShip[i] = v; });
+    for (const x of segIn.s.empiricalNodesSet) empiricalNodesSet.add(x);
+    for (const x of segIn.s.fallbackNodesSet) fallbackNodesSet.add(x);
+    for (const x of segIn.s.gaugeLeftNodesSet) gaugeLeftNodesSet.add(x);
+    if (tpAgg && segIn.tp) {
+      for (const k of ['landed', 'sRuns', 'aRuns', 'sum', 'sum2']) tpAgg[k] = segIn.tp[k];
+      for (const k of ['hist', 'costBy', 'loadHist']) for (const [a, b] of segIn.tp[k]) tpAgg[k].set(a, b);
     }
-    const r = simulateOneSortie(shipDefs, mapDef, enemyMaster, simOpts);
-    if (lbasAgg) lbasAgg.add(r.lbas);
-    if (supportAgg) {
+    if (trialMetrics) {
+      if (!segIn.tm) throw new Error('runMonteCarlo: segment state without per-trial metrics');
+      for (const k of Object.keys(trialMetrics)) trialMetrics[k].set(segIn.tm[k].subarray(0, segFrom), 0);
+    }
+  }
+  const trialSrc = options._trialSource;
+  for (let t = segFrom; t < trials; t++) {
+    const r = trialSrc(t);
+    if (lbasAgg && r.lbas) lbasAgg.add(r.lbas);
+    if (supportAgg && r.support) {
       supportAgg.add(r.support);
       totalSupportFuel += r.supportCost.fuel;
       totalSupportAmmo += r.supportCost.ammo;
@@ -2062,10 +1453,15 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
             const req = mtC.nodes[b.node] != null ? mtC.nodes[b.node] : (mtC.hasReach && mtC.reach[b.node] ? null : mtC.any);
             if (req != null && rv >= req) { nW++; nwByNode[b.node] = (nwByNode[b.node] || 0) + 1; }
           }
-          if (mtC.hasKills && (mtC.scope === 'all' || (mtC.scope === 'boss') === !!b.boss)) {
+          if (mtC.hasKills && !r._kt && (mtC.scope === 'all' || (mtC.scope === 'boss') === !!b.boss)) {
             for (const st of b.sunk) if (mtC.stypes.has(st)) { nK++; if (!b.boss) nKR++; }
           }
         }
+      }
+      // Block 9 B: the kernel counts the target kills itself (record word 27: en route / boss)
+      if (mtC && mtC.hasKills && r._kt) {
+        const kr = mtC.scope === 'boss' ? 0 : r._kt.route, kb = mtC.scope === 'route' ? 0 : r._kt.boss;
+        nK += kr + kb; nKR += kr;
       }
       // Wave 52: reach targets count every arrival (visited list; battle or not, whatever the result)
       if (mtC && mtC.hasReach) {
@@ -2136,6 +1532,16 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
     }
   }
 
+  const segKeepOn = !!(options.segKeep || options.segStateOnly) && hasSeed && !lbasPrepRun && !supportPrepRun;
+  const segState = segKeepOn ? {
+    n: trials, from: segFrom,
+    v: { bossReached, bossAirBattles, offRoutes, retreats, bossS, bossA, bossB, bossFlagKill, sunkSorties, totalSunkShips, totalFuel, totalAmmo, totalRepFuel, totalRepSteel, totalRepMin, totalJetSteel, totalBaux, totalResCost, totalCompositeCost, totalBuckets, totalDamcon, totalSunkRefundFuel, totalSunkRefundAmmo, totalGainFuel, totalGainAmmo, totalGainSteel, totalGainBaux, totalGainVal, sumCompCostSq, sumCompCostS, totalBucketsTaiha, totalBucketsChuuha, totalNaturalChuuha, totalNaturalChuuhaMin, totalUnbucketedMin, totalBucketsShouhai, totalNaturalShips, totalBucketedMin, totalNaturalBuckets, touchSorties, touchBossSorties, kongouUsesTotal, kongouBossUses, kongouBossSorties, subSuppliesTotal, subFleetSorties, urUsedTotal, urSorties, sumNW, sumNW2, sumNK, sumNK2, sumNKRoute, sumNKBoss, sumCNW, sumCNK, totalSupportFuel, totalSupportAmmo, totalSupportBaux, unsupportedBossTrials, unsupportedBossNode },
+    o: { retreatByNode, pathCounts, bossAirStates, empiricalLevelByNode, effNByNode, priorShareByNode, tauByNode, bandExclByNode, touchByKind, nodeAgg, formAgg, killRoute, killBoss, nwByNode, reachAgg, taihaByShip, sunkByShip },
+    s: { empiricalNodesSet: [...empiricalNodesSet], fallbackNodesSet: [...fallbackNodesSet], gaugeLeftNodesSet: [...gaugeLeftNodesSet] },
+    tp: tpAgg ? { landed: tpAgg.landed, sRuns: tpAgg.sRuns, aRuns: tpAgg.aRuns, sum: tpAgg.sum, sum2: tpAgg.sum2, hist: [...tpAgg.hist], costBy: [...tpAgg.costBy], loadHist: [...tpAgg.loadHist] } : null,
+    tm: trialMetrics ? (options.segStateOnly && segFrom && !segIn ? Object.fromEntries(Object.entries(trialMetrics).map(([k, a]) => [k, a.slice(segFrom)])) : trialMetrics) : null,
+  } : null;
+  if (options.segStateOnly) return { segState };
   const pct = (x) => Number(((x / trials) * 100).toFixed(1));
   // Wave 37: time rule -> bucket price / effective natural-repair price per minute from resolveTimeRule ('' = unset; r null
   // when T = 0 and not set explicitly); legacy: the pre-Wave-37 expressions
@@ -2491,6 +1897,7 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
     }
   }
   if (trialMetrics) out.trialMetrics = trialMetrics;
+  if (segState) Object.defineProperty(out, '_seg', { value: segState, enumerable: false, writable: true, configurable: true }); // (Wave 113)
   return out;
 }
 
@@ -2651,7 +2058,53 @@ function buildTargetMetrics(mtC, spec, trials, sumNW, sumNW2, sumNK, sumNK2, sum
   return out;
 }
 
+// Wave 113: join the states of consecutive trial segments (runMonteCarlo segStateOnly / segKeep) in trial order: counts and sums
+// add, first-seen tables keep the earlier value, the widest window level wins, sets keep their first-seen order, the per-trial
+// metrics are concatenated. Sums of non-integer values (costs) can differ in the last bit from one trial-ordered sum.
+function mergeSegStates(states) {
+  const add = (a, b) => { for (const [k, v] of Object.entries(b)) a[k] = (a[k] || 0) + v; return a; };
+  const first = (a, b) => { for (const [k, v] of Object.entries(b)) if (!(k in a)) a[k] = v; return a; };
+  const cp = (x) => JSON.parse(JSON.stringify(x));
+  const out = cp({ v: states[0].v, o: states[0].o, s: states[0].s });
+  out.n = states[0].n; out.from = states[0].from;
+  out.tp = states[0].tp ? { ...states[0].tp, hist: [...states[0].tp.hist], costBy: [...states[0].tp.costBy], loadHist: [...states[0].tp.loadHist] } : null;
+  const tms = [states[0].tm];
+  for (const st of states.slice(1)) {
+    if (st.from !== out.n) throw new Error(`mergeSegStates: segment from ${st.from} does not follow ${out.n}`);
+    for (const [k, v] of Object.entries(st.v)) {
+      if (k === 'unsupportedBossNode') { if (v != null) out.v[k] = v; } else out.v[k] = (out.v[k] || 0) + v;
+    }
+    const o = out.o, b = st.o;
+    for (const k of ['retreatByNode', 'pathCounts', 'bossAirStates', 'killRoute', 'killBoss', 'nwByNode', 'reachAgg']) add(o[k], b[k]);
+    for (const k of ['effNByNode', 'priorShareByNode', 'tauByNode', 'bandExclByNode']) first(o[k], b[k]);
+    for (const [nl, lv] of Object.entries(b.empiricalLevelByNode)) { const p = o.empiricalLevelByNode[nl]; if (!p || EMPIRICAL_WINDOW_LEVELS.indexOf(lv) > EMPIRICAL_WINDOW_LEVELS.indexOf(p)) o.empiricalLevelByNode[nl] = lv; }
+    for (const [nd, x] of Object.entries(b.nodeAgg)) { const y = o.nodeAgg[nd]; if (!y) o.nodeAgg[nd] = cp(x); else { y.n += x.n; y.s += x.s; y.a += x.a; if (x.df) y.df = (y.df || 0) + x.df; } }
+    for (const [nd, x] of Object.entries(b.formAgg)) { const y = o.formAgg[nd]; if (!y) o.formAgg[nd] = cp(x); else { y.n += x.n; y.pos += x.pos; add(y.c, x.c); if (x.sub != null) y.sub = x.sub; } }
+    for (const [kd, x] of Object.entries(b.touchByKind)) { const y = o.touchByKind[kd]; if (!y) o.touchByKind[kd] = cp(x); else { y.sorties += x.sorties; y.boss += x.boss; add(y.nodes, x.nodes); } }
+    for (const k of ['taihaByShip', 'sunkByShip']) b[k].forEach((v, i) => { o[k][i] += v; });
+    for (const k of Object.keys(out.s)) { const seen = new Set(out.s[k]); for (const x of st.s[k]) if (!seen.has(x)) { seen.add(x); out.s[k].push(x); } }
+    if (out.tp && st.tp) {
+      for (const k of ['landed', 'sRuns', 'aRuns', 'sum', 'sum2']) out.tp[k] += st.tp[k];
+      for (const k of ['hist', 'costBy', 'loadHist']) { const m = new Map(out.tp[k]); for (const [a, v] of st.tp[k]) m.set(a, (m.get(a) || 0) + v); out.tp[k] = [...m]; }
+    }
+    tms.push(st.tm);
+    out.n = st.n;
+  }
+  if (tms[0]) {
+    out.tm = {};
+    for (const k of Object.keys(tms[0])) {
+      const arr = new tms[0][k].constructor(out.n);
+      let off = 0;
+      for (const a of tms) { const part = a[k].length > out.n ? a[k].subarray(0, out.n) : a[k]; arr.set(part.length + off > out.n ? part.subarray(0, out.n - off) : part, off); off += part.length; }
+      out.tm[k] = arr;
+    }
+  } else out.tm = null;
+  return out;
+}
+
 module.exports = {
+  mergeSegStates, // Wave 113
+  resourceGainOf, // Block 9 B (kernel bridge)
   RANK_VALUE,
   compFormationWeights, // Wave 33b (tests)
   KILL_GROUPS,
@@ -2669,7 +2122,6 @@ module.exports = {
   loadEmpiricalCompWeights,
   checkEmpiricalCompStaleness,
   EMPIRICAL_COMP_WEIGHTS,
-  simulateOneSortie,
   runMonteCarlo,
   formatEffectiveFormations, // Wave 42 (CLI / tests)
   FORM_WHY,                  // Wave 42
@@ -2682,8 +2134,6 @@ module.exports = {
   calcRepairSeconds,
   calcWhirlpoolShipLoss,
   applyWhirlpoolToFleet,
-  countRadars,                // Wave 51 (tests)
-  applyUnderwayReplenishment, // Wave 51 (tests)
   DEFAULT_STRONG_MAELSTROM_PROB,
   DEFAULT_BUCKET_COST,
   DEFAULT_REPAIR_MINUTE_COST,

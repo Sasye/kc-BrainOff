@@ -3,9 +3,10 @@
 // Land-Based Air Squadrons (基地航空隊 / 陆基航空队, LBAS) engine: Phase L, wave L1 (design_lbas.md §2.1-§2.9 + addendum).
 //
 // Everything here runs only when the caller passes a normalized `options.lbas` (prepareLbas() returns a non-null object).
-// The fleet code calls it through combat.js `options.preAirHook` (wave L0c) from sortie.js; every random draw is made with
-// Math.random while sortie.js has swapped in the dedicated LBAS stream (rng.createLbasRng) with withRng(), so with LBAS
-// absent no draw, no state change and no result key exists (bit-identical to the pre-LBAS engine).
+// The per-node procedure is called through combat.js `options.preAirHook` (wave L0c); every random draw is made with Math.random,
+// which the caller swaps for the dedicated LBAS stream (rng.createLbasRng) with withRng(), so with LBAS absent no draw, no state
+// change and no result key exists (bit-identical to the pre-LBAS engine). Block 9 B: sorties run in the native kernel (kcsim);
+// its compile layer reads these rules (and patches the per-node procedure in memory for its trace mode).
 //
 // Sources (saved under %TEMP%\kcw\lbas\wiki\, summarised in lbas_mechanics.md = "M§"):
 //   WW-LB  https://wikiwiki.jp/kancolle/基地航空隊        EN-LB  https://en.kancollewiki.net/Land-Based_Air_Squadron
@@ -540,20 +541,6 @@ function createSortieState(prep, rng = null, raidRng = null) {
   return st;
 }
 
-function hasPendingWaves(state, prep, node) {
-  const sch = prep.schedule[node];
-  return !!(sch && sch.some((w) => !state.done[w.sq][w.wave]));
-}
-
-// Night-start / non-battle target reached: the waves are spent without an attack (M§3.2; design §2.4 "wasted").
-function markWasted(state, prep, node) {
-  for (const w of (prep.schedule[node] || [])) {
-    if (state.done[w.sq][w.wave]) continue;
-    state.done[w.sq][w.wave] = true;
-    state.waves[w.sq][w.wave].reason = 'wasted';
-  }
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Per-node procedure (design §2.4)
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1043,10 +1030,9 @@ function runRaid(state, prep, enemyMaster, gaugePhase, visitedBefore = null) {
   return rec;
 }
 
-// Raid stream: runMonteCarlo (seeded) passes lbasRaidRng = createLbasRng(seed ^ 'RAID', t). Direct simulateOneSortie callers
-// without options.lbasRaidRng draw the raid from the Math.random in effect at the boss move (the caller's ambient stream:
-// global Math.random, or whatever withRng installed around the sortie) — not paired with raid on / off then (review P3-10).
-// visitedBefore: the nodes the fleet entered before the trigger node (sortie.js route ctx visited list minus the boss node).
+// Raid stream: state.raidRng (createSortieState's raidRng; a seeded run passes createLbasRng(seed ^ 'RAID', t)). Without it the
+// raid draws from the Math.random in effect at the boss move (the caller's ambient stream) — not paired with raid on / off then
+// (review P3-10). visitedBefore: the nodes the fleet entered before the trigger node (the route's visited list minus the boss node).
 function maybeRaid(state, prep, enemyMaster, gaugePhase, visitedBefore = null) {
   if (!prep.raidSpec || state.raid) return null;
   const go = () => runRaid(state, prep, enemyMaster, gaugePhase, visitedBefore);
@@ -1291,14 +1277,12 @@ module.exports = {
   normalizeLbasOptions,
   prepareLbas,
   createSortieState,
-  hasPendingWaves,
-  markWasted,
   runNodeLbas,
   maybeRaid,
   finishSortie,
   createAggregator,
   lbasOptionsFromPort,
-  // test-only internals (scripts/verify_wave32_lbas_engine.js)
+  // test-only internals (tests/verify_wave32_lbas_engine.js)
   raidProbabilityFor,
   _internal: { makeNodeCtx, pickLbasTarget, drawTwo, stage2Loss, roleOf, runRaid, RAID_BASE_DMG_CAP, RAID_MAX_RESOURCE_LOSS },
 };

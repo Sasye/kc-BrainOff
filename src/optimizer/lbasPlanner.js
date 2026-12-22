@@ -17,11 +17,11 @@
 // The static scores below are RANKING HEURISTICS only (which variants / moves to try); every decision that matters is taken
 // by the Monte Carlo evaluation of the optimizer (paired tests), never by these numbers.
 
-const LB = require('../engine/lbas');
+const LB = require('../rules/lbas');
 const LD = require('../data/lbasData');
-const { AIR_STATES } = require('../engine/constants');
-const { cloneShipForSortie } = require('../engine/combat');
-const { filterNodeComps } = require('../engine/sortie');
+const { AIR_STATES } = require('../rules/constants');
+const { cloneShipForSortie } = require('../rules/combat');
+const { filterNodeComps } = require('../sim/sortie');
 const { ENEMIES } = require('../data/maps');
 const ER = require('./equipRules');
 

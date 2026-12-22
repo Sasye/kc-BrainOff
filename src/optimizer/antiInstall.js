@@ -33,9 +33,9 @@
 // pre84 sets 'legacy'.
 
 const { STYPE, ETYPE, ENGAGEMENTS, FORMATIONS, CAPS, DAIHATSU_TANK_IDS, DAIHATSU_C1_EXTRA_IDS, DAIHATSU_C2_IDS, DAIHATSU_C3_IDS,
-  DAIHATSU_D_IDS, DAIHATSU_11TH_REG_ID, DAIHATSU_AB_BOAT_ID, DAIHATSU_ARMED_ID, AMP_TANK_IDS } = require('../engine/constants');
-const C = require('../engine/combat');
-const { filterNodeComps } = require('../engine/sortie');
+  DAIHATSU_D_IDS, DAIHATSU_11TH_REG_ID, DAIHATSU_AB_BOAT_ID, DAIHATSU_ARMED_ID, AMP_TANK_IDS } = require('../rules/constants');
+const C = require('../rules/combat');
+const { filterNodeComps } = require('../sim/sortie');
 const { ENEMIES } = require('../data/maps');
 const { canEquipInSlot, canEquipMaster } = require('../data/portLoader');
 

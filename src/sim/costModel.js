@@ -26,9 +26,9 @@
 // - Wave 51: sunk ships (no-retreat runs) cost no sortie fuel / ammo / bauxite either (ja 補給: a sunk ship is never resupplied);
 //   fuel / ammo replenished by 洋上補給 (item 146) before the boss is drawn from the home port and charged as sortie fuel / ammo.
 
-const { STYPE } = require('./constants');
-const { isTaiha, isChuuhaOrWorse } = require('./combat');
-const { pairedCompare } = require('./rng');
+const { STYPE } = require('../rules/constants');
+const { isTaiha, isChuuhaOrWorse } = require('../rules/combat');
+const { pairedCompare } = require('../rules/rng');
 
 const DEFAULT_RESOURCE_WEIGHTS = Object.freeze({ fuel: 1, ammo: 1, steel: 1, bauxite: 3 });
 const RW_KEYS = Object.freeze(['fuel', 'ammo', 'steel', 'bauxite']);

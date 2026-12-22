@@ -113,7 +113,7 @@
 
 const { fleetCounts, prob, routeCtx } = require('../routeKit');
 const { withKcnav } = require('./_kcnav');
-const { STYPE } = require('../../engine/constants');
+const { STYPE } = require('../../rules/constants');
 
 // Two-way random LoS band [lo, hi) without a wiki ratio: pass probability rises in integer steps (same staircase as 5-4 / 5-5 /
 // 6-2 / 7-5). los >= hi -> 1, los < lo -> 0, else (floor(los) - lo + 1) / (hi - lo + 1).

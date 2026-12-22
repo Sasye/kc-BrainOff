@@ -82,6 +82,9 @@ const ZERO_BONUS = [0, 0, 0, 0, 0, 0, 0, 0]
 const PROF_MIN = [0, 10, 25, 40, 55, 70, 85, 100]
 const PROF_MAX = [9, 24, 39, 54, 69, 84, 99, 120]
 const AIR_COMBAT_TYPES = new Set([6, 7, 8, 11, 45, 56, 57, 58])
+// 2022/01/21 更新起，消耗型装备不计入游戏内装备保有数上限（api_max_slotitem）：
+// 23 应急修理要员/女神、43 战斗粮食/秋刀鱼罐头/特别饭团、44 洋上补给
+const NON_SLOT_CAP_EQUIP_TYPES = new Set([23, 43, 44])
 
 // 33 式索敌系数（Cn=1）
 const LOS_WEIGHT = {
@@ -718,9 +721,11 @@ function buildSnapshot(state) {
     if (p && p.api_slotid > 0) holder[p.api_slotid] = `基地航空队 ${base.api_area_id}-${base.api_rid}#${p.api_squadron_id || i + 1}`
   }))
 
+  let equipSlotCount = 0
   const equipGroups = {}
   Object.values(ctx.equips).forEach((e) => {
     const m = ctx.$equips[e.api_slotitem_id] || {}
+    if (!NON_SLOT_CAP_EQUIP_TYPES.has((m.api_type || [])[2])) equipSlotCount += 1
     let g = equipGroups[e.api_slotitem_id]
     if (!g) {
       g = equipGroups[e.api_slotitem_id] = {
@@ -825,7 +830,7 @@ function buildSnapshot(state) {
       level: lv,
       rank: RANKS[basic.api_rank] || basic.api_rank,
       ships: `${Object.keys(ships).length}/${basic.api_max_chara}`,
-      equipment: `${Object.keys(ctx.equips).length}/${basic.api_max_slotitem}`,
+      equipment: `${equipSlotCount}/${basic.api_max_slotitem}`,
       fleetsUnlocked: basic.api_count_deck,
       repairDocksUnlocked: basic.api_count_ndock,
       constructionDocksUnlocked: basic.api_count_kdock,

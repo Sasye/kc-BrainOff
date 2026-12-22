@@ -13,7 +13,7 @@
 //   costPerKill  - E[compositeCost] / E[kills]     (same targets as kills: --target-stype / --kill-scope)
 // Minimum target rate minRate (count per sortie, default DEFAULT_MIN_RATE) plays the role of costPerS's minS. ratioSpecOf()
 // describes all three ratio objectives (costPerS included) for the optimizer's generic ratio code paths.
-const { STYPE, STYPE_ZH } = require('../engine/constants');
+const { STYPE, STYPE_ZH } = require('../rules/constants');
 
 // Wave 61: 'tp' = transport gauge (mapDef.gauge.tp): fewest expected sorties to deplete the TP left. Scalar / rates key
 // 'tpScore' = 100 / E[N] (gauge clears per 100 sorties, higher = better; engine runMonteCarlo), paired per-trial metric =

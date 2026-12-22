@@ -7,7 +7,7 @@
 //   even with 0 planes in the slot: an assumption, wiki pages do not state a plane-count requirement for event gear).
 const {
   STYPE, ETYPE, ASW_SYNERGY_DC_IDS, ASW_SYNERGY_DCP_IDS, PASSIVE_SONAR_IDS, STYPE_ZH,
-} = require('../engine/constants');
+} = require('../rules/constants');
 const { canEquipMaster, canEquipExSlotMaster, loadWctfItems, normName, slotAllows } = require('../data/portLoader');
 
 const NOAP_IDS = new Set([258, 259]);

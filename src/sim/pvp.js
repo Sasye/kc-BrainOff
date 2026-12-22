@@ -17,10 +17,9 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
-const { STYPE, FORMATIONS } = require('./constants');
-const { cloneShipForSortie, simulateBattle, isTaiha, isSub } = require('./combat');
-const { withRng, createTrialRngs, pairedCompare, binomialCI95BoundsPct } = require('./rng');
-const { createSortieSpecialState } = require('./specialAttacks');
+const { STYPE, FORMATIONS } = require('../rules/constants');
+const { cloneShipForSortie, isTaiha } = require('../rules/combat');
+const { pairedCompare } = require('../rules/rng');
 const { loadShipMaster, loadWctfItems, normName } = require('../data/portLoader');
 const { getRemodelRootId } = require('../data/equipBonuses');
 
@@ -288,49 +287,12 @@ function prepAlly(def, opts) {
 }
 
 const RANKS = ['S', 'A', 'B', 'C', 'D', 'E'];
-function oneSide(allyDefs, enemyDefs, opts, enterNight) {
-  const trials = opts.trials;
-  const counts = { S: 0, A: 0, B: 0, C: 0, D: 0, E: 0 };
-  let flagSunk = 0, allyTaiha = 0, damcon = 0, didNight = 0;
-  const sArr = new Uint8Array(trials);
-  for (let t = 0; t < trials; t++) {
-    const { envRng, combatRng } = createTrialRngs(opts.seed, t);
-    const ally = allyDefs.map((d) => prepAlly(d, opts));
-    const enemy = enemyDefs.map(prepOpponent);
-    const startTaiha = ally.map((s) => s.hp <= 0 || isTaiha(s)); // P3-l: already taiha before the battle -> not counted
-    const res = withRng(combatRng, () => simulateBattle(ally, enemy, {
-      allyFormation: opts.formation,
-      enemyFormation: opts.enemyFormation,
-      enterNight,
-      normalCost: true,
-      practice: true, // no ship special attacks; night contact also at air parity
-      envRng,
-      sortieState: createSortieSpecialState({}),
-    }));
-    const rk = res.rank === 'SS' ? 'S' : res.rank;
-    counts[rk] = (counts[rk] || 0) + 1;
-    if (rk === 'S') sArr[t] = 1;
-    if (res.enemyFlagSunk) flagSunk++;
-    if (ally.some((s, i) => !startTaiha[i] && (s.hp <= 0 || isTaiha(s)))) allyTaiha++;
-    damcon += ally.reduce((a, s) => a + (s.damconConsumed || 0), 0);
-    if (res.didNight) didNight++;
-  }
-  const pct = (x) => Number(((x / trials) * 100).toFixed(1));
-  return {
-    ranks: Object.fromEntries(RANKS.map((k) => [k, pct(counts[k] || 0)])),
-    sCi95: binomialCI95BoundsPct(counts.S, trials),
-    winRate: pct(counts.S + counts.A + counts.B),
-    enemyFlagSunk: pct(flagSunk),
-    allyTaihaOrSunkJudged: pct(allyTaiha),
-    nightRate: pct(didNight),
-    damconConsumed: damcon,
-    _s: sArr,
-  };
-}
-
 // allyDefs: port ship objects (current gear); enemyDefs: buildOpponentDef results.
 // opts: { trials, seed, formation, enemyFormation ('auto' | 1..6), night: 'on' | 'off' | 'both', fullHp, cond (number | null) }
-function runPvp(allyDefs, enemyDefs, opts = {}) {
+// Block 9 B: the trials of one side (day only / with night) run on the native kernel: sideRunner(allyDefs, enemyDefs, o, enterNight)
+// is kernelSim.runPvpKernel's; called without one, runPvp hands the whole request to kernelSim.runPvpKernel (which calls back here).
+function runPvp(allyDefs, enemyDefs, opts = {}, sideRunner = null) {
+  if (typeof sideRunner !== 'function') return require('./kernelSim').runPvpKernel(allyDefs, enemyDefs, opts);
   if (!Array.isArray(allyDefs) || !allyDefs.length) throw badInput('我方舰队为空');
   if (!Array.isArray(enemyDefs) || !enemyDefs.length) throw badInput('对手舰队为空');
   const trials = Math.max(1, Math.min(100000, Number(opts.trials) || 5000));
@@ -373,8 +335,8 @@ function runPvp(allyDefs, enemyDefs, opts = {}) {
     assumptions: ASSUMPTIONS.slice(),
   };
   const strip = (r) => { const x = { ...r }; delete x._s; return x; };
-  if (night === 'off' || night === 'both') out.dayOnly = oneSide(allyDefs, enemyDefs, o, false);
-  if (night === 'on' || night === 'both') out.withNight = oneSide(allyDefs, enemyDefs, o, true);
+  if (night === 'off' || night === 'both') out.dayOnly = sideRunner(allyDefs, enemyDefs, o, false);
+  if (night === 'on' || night === 'both') out.withNight = sideRunner(allyDefs, enemyDefs, o, true);
   if (night === 'both') {
     // same seed (CRN): the day part of every trial is identical, so the paired difference isolates the night battle
     const c = pairedCompare(out.dayOnly._s, out.withNight._s, true);

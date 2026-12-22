@@ -14,12 +14,12 @@
 const {
   ETYPE, STYPE, LOS_WEIGHT, TORP_SQD_LOOKOUT_ID, MORTAR_ID, MORTAR_CONC_ID, WG42_ID, TYPE4_ROCKET_ID, TYPE4_ROCKET_CONC_ID, FIGHTER_BOMBER_IDS, AIR_IMPROV_FB_IDS, PURE_DC_IDS, ASW_SYNERGY_DC_IDS, ASW_SYNERGY_DCP_IDS, GUN_D2_ID, GUN_D3_ID, ANTI_INSTALL_DB_IDS, AMP_TANK_IDS,
   LATE_SUB_TORP_IDS, UNCONDITIONAL_OASW_IDS, UNCONDITIONAL_OASW_NAME_RE,
-} = require('../engine/constants');
-const { nightPlaneKind, calcSlotAirPower, cloneShipForSortie, canOASW, calcShipRange } = require('../engine/combat');
+} = require('../rules/constants');
+const { nightPlaneKind, calcSlotAirPower, cloneShipForSortie, canOASW, calcShipRange } = require('../rules/combat');
 const { canEquipExSlotMaster, canEquipInSlot, slotAllows, hasSlotRestrictions } = require('../data/portLoader');
 const { calcEquipFitScoreBonus, calcVisibleEquipBonus, CL_OVERWEIGHT_203_IDS } = require('../data/equipBonuses');
-const AACI = require('../engine/aaci'); // Wave 52: AACI table (read-only)
-const TR = require('../engine/transport'); // Wave 61: TP tables (transport gauges)
+const AACI = require('../rules/aaci'); // Wave 52: AACI table (read-only)
+const TR = require('../rules/transport'); // Wave 61: TP tables (transport gauges)
 
 const FORBIDDEN = 1e12;
 const IMPROVE_EPS = 1e-6;
@@ -63,11 +63,11 @@ function planeSlotValue(ship, slotIdx, e) {
 // (pool ids in Stage 3). Returns the new token per entry, or null when no strict gain exists.
 // opts.apGuard (review 3: every non-fighter kind): the summed slot air power must not drop -- a dive bomber with AA (fighter-
 // bomber, 岩井隊) or a torpedo bomber with AA also adds air power, which the airstrike value does not see.
-// opts.valueFn(ship, slotIdx, item): the slot value (default planeSlotValue; night planes: planeValueOf).
+// opts.valueFn(ship, slotIdx, item, entry): the slot value (default planeSlotValue; night planes: planeValueOf, which reads entry.night).
 function planePermutation(entries, itemOf = (x) => x, opts = {}) {
   if (!entries || entries.length < 2) return null;
   const vf = opts.valueFn || planeSlotValue;
-  const slots = entries.map((x) => ({ cur: x.item, allowed: x.allowed, score: (t) => vf(x.ship, x.slotIdx, itemOf(t)) }));
+  const slots = entries.map((x) => ({ cur: x.item, allowed: x.allowed, score: (t) => vf(x.ship, x.slotIdx, itemOf(t), x) }));
   const r = optimalAssignment(slots, entries.map((x) => x.item));
   if (!r.changed) return null;
   if (opts.apGuard) {
@@ -101,10 +101,20 @@ function nightPlaneSlotValue(ship, slotIdx, e) {
   const B = kind === 'NF' || kind === 'NTB' || kind === 'NDB' ? 0.45 : 0.3;
   return B * ((e.fp || 0) + (e.torp || 0) + (e.bomb || 0) + (e.asw || 0)) * Math.sqrt(n);
 }
+// geminireview3 §102-3: only a night-capable carrier (nightCapable below) attacks with her night planes at night; on any other carrier they
+// are day planes. What one adds to the night attack of a carrier that can use it (combat.js calcCarrierNightAirPower: 3 x planes + the
+// plane's stats -- TBM-3W+3S without its bombing -- + the slot term above); 0 = no night plane / no planes in the slot.
+const TBM_3W3S_ID = 389;
+function nightPlaneGain(ship, slotIdx, e) {
+  const n = ((ship && ship.slotPlanes) || [])[slotIdx] || 0;
+  if (!e || n <= 0 || !['NF', 'NTB', 'NDB'].includes(nightPlaneKind(e))) return 0;
+  return 3 * n + (e.fp || 0) + (e.torp || 0) + (e.id === TBM_3W3S_ID ? 0 : (e.bomb || 0)) + nightPlaneSlotValue(ship, slotIdx, e);
+}
 // the permutation's value / air-power guard for a group key (planeGroups): night classes day + night value, guarded; fighters
 // unguarded (their value IS the air power); every other kind guarded
 const isNightCls = (key) => /:n/.test(String(key));
-const planeValueOf = (ship, slotIdx, e) => planeSlotValue(ship, slotIdx, e) + nightPlaneSlotValue(ship, slotIdx, e);
+// (geminireview3 §102-3: entry.night === false = the ship cannot attack at night with it, the day value only; without the flag the old sum)
+const planeValueOf = (ship, slotIdx, e, entry) => planeSlotValue(ship, slotIdx, e) + (entry && entry.night === false ? 0 : nightPlaneSlotValue(ship, slotIdx, e));
 function permutationOpts(key) {
   return isNightCls(key) ? { valueFn: planeValueOf, apGuard: true } : { apGuard: !PLANE_FTR_CLS.test(key) };
 }
@@ -119,9 +129,11 @@ function planeGroups(planeEntries, opts = {}) {
   return groups;
 }
 // Stage 3 candidates (pool ids): re-permute the held planes of every class (opts.classes: only these stage3MergeClass keys).
-// LBAS-reserved items stay. Returns the number of changed slots.
+// LBAS-reserved items stay. opts.nightCv === false = the night term on every carrier, as before geminireview3 §102-3. Returns the number of
+// changed slots.
 function permuteCandidatePlanes(cand, pool, opts = {}) {
   const reserved = lbasReservedIds(cand);
+  const nightOf = opts.nightCv === false ? null : cand.slots.map((sl) => nightCapable(sl.ship, sl.equipIds.map((p) => (p != null ? pool[p] : null))));
   const ents = [];
   cand.slots.forEach((sl, si) => sl.equipIds.forEach((pid, k) => {
     if (pid == null || reserved.has(pid)) return;
@@ -134,7 +146,7 @@ function permuteCandidatePlanes(cand, pool, opts = {}) {
   let changed = 0;
   for (const [key, g] of [...planeGroups(ents, opts).entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
     const cls = g[0].cls;
-    const perm = planePermutation(g.map((x) => ({ ship: x.ship, slotIdx: x.slotIdx, item: x.item,
+    const perm = planePermutation(g.map((x) => ({ ship: x.ship, slotIdx: x.slotIdx, item: x.item, ...(nightOf ? { night: nightOf[x.si] } : {}),
       allowed: (pid) => canEquipInSlot(x.ship, pool[pid], x.slotIdx) && stage3SlotClass(pool[pid]) === cls })), (pid) => pool[pid], permutationOpts(key)); // (Wave 51: + per-slot table)
     if (!perm) continue;
     g.forEach((x, i) => { if (perm[i] !== x.item) { changed++; cand.slots[x.si].equipIds[x.k] = perm[i]; } });
@@ -640,10 +652,14 @@ const S3_SKIP_TYPES = new Set([
   ETYPE.SEARCHLIGHT, ETYPE.LARGE_SEARCHLIGHT, ETYPE.LOOKOUT, ETYPE.COMMAND_FACILITY, ETYPE.REPAIR_FACILITY,
 ]);
 const NOAP_IDS = new Set([258, 259]);
+// Intrinsic night carriers (Saratoga Mk.II / 赤城改二戊 / 加賀改二戊 / 龍鳳改二戊 / Independence改 / しまね丸改, same list as combat.js): no NOAP needed.
+// nightCapable (geminireview3 §102-3): the carrier attacks at night when a night plane flies from her -- intrinsic, or NOAP among items
+const INTRINSIC_NIGHT_CARRIER_IDS = new Set([545, 599, 610, 883, 1036, 1008]);
+const nightCapable = (ship, items) => !!ship && (INTRINSIC_NIGHT_CARRIER_IDS.has(ship.masterId || 0) || (items || []).some((e) => !!e && NOAP_IDS.has(e.id)));
 // Night recon (icon 50 / 102 / 469, same detection as optimizer isNightReconEq) is one-per-fleet night aux: never moved.
 const isNightRecon = (e) => !!e && (e.icon === 50 || e.id === 102 || e.id === 469 || /夜侦|夜偵/.test(e.name || ''));
 const isSaiun = (e) => !!e && (e.id === 54 || /彩云|彩雲/.test(e.name || ''));
-// AACI thresholds (engine/aaci.js PRED: HA icon 16 with aa >= 8 / >= 9 / <= 7, air radar aa >= 2 / >= 4, AA gun aa 3..9)
+// AACI thresholds (rules/aaci.js PRED: HA icon 16 with aa >= 8 / >= 9 / <= 7, air radar aa >= 2 / >= 4, AA gun aa 3..9)
 const haTier = (e) => (e.icon === 16 ? `ha${(e.aa || 0) >= 9 ? 9 : (e.aa || 0) >= 8 ? 8 : 7}` : '');
 const radarTier = (e) => `${(e.los || 0) >= 5 ? 'r5' : ''}${(e.aa || 0) >= 4 ? 'a4' : (e.aa || 0) >= 2 ? 'a2' : ''}`;
 // Items whose identity matters (kits, synergies, routing, AACI / cut-in conditions) only trade places with items of the same
@@ -790,7 +806,7 @@ function reassignCandidateByKind(cand, pool, usedIds, opts = {}) {
     }
   }
   // Wave 49: the planes of the classes handled here end in their best slots (fighters / bombers; seaplanes: their own value)
-  changedSlots += permuteCandidatePlanes(cand, pool, { classes: new Set(groups.keys()), subs: !!ctx.subs });
+  changedSlots += permuteCandidatePlanes(cand, pool, { classes: new Set(groups.keys()), subs: !!ctx.subs, ...(ctx.nightCv === false ? { nightCv: false } : {}) });
   return changedSlots;
 }
 
@@ -840,6 +856,16 @@ function exStarValue(ship, e) {
 // only -- no +300 and no lookout term (the +100 stands for the cut-in term 熟練見張員 129 pays on any hull). ctx.legacyTorpSqd
 // (constraints.torpSqdLookoutFit: false, pre84) = the old score on every hull.
 const TORP_SQD_STYPES = new Set([STYPE.DD, STYPE.CL, STYPE.CLT]);
+// geminireview3 §96-1 (ctx.mainItems: the ship's main-slot items; absent = as before): a lookout whose effects the main slots already
+// give -- the same lookout there, or on a hull other than DD / CL / CLT any lookout -- scores its stats only (the engine's lookout
+// terms are per-ship booleans: combat.js calcNightLookoutBonus, night evasion / accuracy, the PT terms); on DD / CL / CLT
+// 熟練見張員 129 + 水雷戦隊 熟練見張員 412 still add up (+5 / +8 night cut-in terms) and keep their scores. ctx.legacyLookoutDup
+// (constraints.exLookoutDup: false, pre84) = as before.
+function lookoutDuplicate(ship, e, mainItems) {
+  if (!e || e.type2 !== ETYPE.LOOKOUT || !Array.isArray(mainItems)) return false;
+  const pairs = !!ship && TORP_SQD_STYPES.has(ship.stype);
+  return mainItems.some((m) => m && m.type2 === ETYPE.LOOKOUT && (m.id === e.id || !pairs));
+}
 function exSlotScore(ship, e, ctx = {}) {
   if (isDamconItem(e)) return e.id === 43 ? 6 : 5;
   const g = (k) => e[k] || 0;
@@ -847,7 +873,7 @@ function exSlotScore(ship, e, ctx = {}) {
   const lookoutShip = ship && [STYPE.DD, STYPE.CL, STYPE.CLT, STYPE.CT].includes(ship.stype);
   const airW = ctx.air === false ? 0 : 1;
   const sqd = e.id === TORP_SQD_LOOKOUT_ID;
-  const sqdPays = !sqd || !ship || !!ctx.legacyTorpSqd || TORP_SQD_STYPES.has(ship.stype);
+  const sqdPays = (!sqd || !ship || !!ctx.legacyTorpSqd || TORP_SQD_STYPES.has(ship.stype)) && !(!ctx.legacyLookoutDup && lookoutDuplicate(ship, e, ctx.mainItems));
   return (sqd && sqdPays ? 300 : 0)
     + (e.type2 === ETYPE.AA_GUN ? (120 + g('aa') * 10) * airW : 0)
     + (e.type2 === ETYPE.LOOKOUT && sqdPays ? 100 + (ctx.nightAux && lookoutShip ? 200 : 0) : 0)
@@ -1298,7 +1324,6 @@ function oaswCount(shipDefs) {
   return c;
 }
 
-
 // Wave 41 (geminireview §29-2): auxiliary ships (工作艦 AR / 潜水母艦 AS / 補給艦 AO / 揚陸艦 LHA) had no autoEquip branch and sortied
 // with every slot empty. Their empty main slots are filled LAST, from leftovers only (no main-fleet gear is taken), with plain
 // combat / defence items. Items with routing or one-per-fleet roles are never used here: drums, landing craft, amphibious tanks,
@@ -1632,6 +1657,20 @@ const FIFTH_SLOT_STYPES = new Set([STYPE.BB, STYPE.FBB, STYPE.BBV, STYPE.CA, STY
 // Wave 106 (geminireview3 §89-2): the cruisers whose empty-slot filler (restricted hulls, e.g. 夕張改二特) keeps their night double
 // attack the same way (a torpedo there gave 主主雷)
 const DA_CRUISER_STYPES = new Set([STYPE.CA, STYPE.CAV, STYPE.CL, STYPE.CT]);
+// geminireview3 §101-1: the filler context of a hull whose night double attack is to be kept -- those cruisers, and (dd) the destroyers /
+// escorts, which Wave 106 left out: a four-slot destroyer with two guns + radar got a torpedo as her fourth item (時雨改三 / 秋月改二 /
+// Ташкент改 ...), the double attack gone for a cut-in that fires on luck. Measured on 3-2 / 5-1 (40000 sorties, luck 14~55): two guns +
+// radar + a lookout beats the torpedo filler by 0.4~1.3pp boss S on every hull, an AA gun by 0.1~0.7; three slots without a radar
+// likewise (lookout 0.6~2.2, AA gun 0.3~1.3). So lookoutFill: a lookout comes before the AA gun. An AA fire director is never the
+// filler (it is worth what an AA gun is, and an AACI kit of a teammate may need it), and ctx.aaLater leaves the slot empty instead
+// of taking an AA gun: autoEquipFleet asks again once the AACI kits and the ex slots had their pick, as for the fifth slot (an empty
+// slot is no worse than the torpedo: 5-1, luck 15 / 35 / 55: torpedo 56.1 / 58.8 / 61.3, empty 58.9 / 60.1 / 61.5). (With two D guns 主主魚電 gains 0.2~0.3
+// on 5-1 at luck >= 39 and loses 0.3~0.5 elsewhere: applyDDMode 'MMTR' offers it as a mode of its own.)
+function keepDACtx(ship, dd = true) {
+  if (DA_CRUISER_STYPES.has(ship.stype)) return { keepDoubleAttack: true };
+  if (dd && (ship.stype === STYPE.DD || ship.stype === STYPE.DE)) return { keepDoubleAttack: true, lookoutFill: true };
+  return {};
+}
 const MAIN_GUN_T2 = new Set([ETYPE.SMALL_GUN, ETYPE.MEDIUM_GUN, ETYPE.LARGE_GUN]);
 // Wave 89 (those fifth slots only):
 //  - ctx.seaplane = { planes(k), value(k, e) }: an empty slot with planes of a hull that flies seaplane bombers /
@@ -1666,9 +1705,12 @@ function fillEmptySlots(ship, tokens, itemOf, pick, ctx = {}) {
       if (ks >= 0) kinds.push([(e) => SEAPLANE_TYPES.has(e.type2) && !isNightRecon(e) && slotAllows(ship, e, ks) && ctx.seaplane.value(ks, e) > 0, (e) => ctx.seaplane.value(ks, e), ks]);
     }
     const keepDA = !!ctx.keepDoubleAttack && held().filter((e) => MAIN_GUN_T2.has(e.type2)).length >= 2; // (Wave 88)
+    const ddDA = keepDA && !!ctx.lookoutFill; // (§101-1: a destroyer / escort)
+    const noAa = ddDA && !!ctx.aaLater;
     if (TORP_FILL_STYPES.has(ship.stype) && !ctx.antiInstall && !keepDA && !early) kinds.push([(e) => e.type2 === ETYPE.TORPEDO, (e) => (e.torp || 0) * 10 + (e.lv || 0) * 3]);
-    if (!early) kinds.push([(e) => e.type2 === ETYPE.AA_GUN, (e) => (e.aa || 0) * 10 + (e.lv || 0) * 2]);
-    if (!early) kinds.push([(e) => auxFallbackAllowed(e, { radarsOk: true, antiSub: !!ctx.antiSub }) && !isAuxAircraft(e) && !(keepDA && (MAIN_GUN_T2.has(e.type2) || e.type2 === ETYPE.SECONDARY_GUN)), (e) => auxFallbackScore(e, ctx)]);
+    if (ddDA && !early && !held().some((e) => e.type2 === ETYPE.LOOKOUT)) kinds.push([(e) => e.type2 === ETYPE.LOOKOUT, (e) => genericKindScore(ship, e)]); // (§101-1)
+    if (!early && !noAa) kinds.push([(e) => e.type2 === ETYPE.AA_GUN, (e) => (e.aa || 0) * 10 + (e.lv || 0) * 2]);
+    if (!early && !noAa) kinds.push([(e) => auxFallbackAllowed(e, { radarsOk: true, antiSub: !!ctx.antiSub }) && !(ddDA && e.type2 === ETYPE.AAFD) && !isAuxAircraft(e) && !(keepDA && (MAIN_GUN_T2.has(e.type2) || e.type2 === ETYPE.SECONDARY_GUN)), (e) => auxFallbackScore(e, ctx)]);
     const rangeOk = rangeGuard(ship, held(), ctx.exItem || null);
     let got = null;
     let gotKind = null;
@@ -1795,7 +1837,7 @@ function planTpPlacements(ships, free, opts = {}) {
 }
 
 // ---- Wave 52 (geminireview §35-B): table-driven AACI kits ----------------------------------------------------------------
-// The engine's AACI table (engine/aaci.js #1-#53: ship eligibility, AND-plans of equipment predicates, fixed shootdown, K,
+// The engine's AACI table (rules/aaci.js #1-#53: ship eligibility, AND-plans of equipment predicates, fixed shootdown, K,
 // single-roll rate) is the only source. aaciKitsFor(ship, opts) lists, for every AACI kind the ship is eligible for, the
 // smallest-change set of free items that completes one of the kind's plans: items the ship already holds that meet a
 // predicate stay where they are (no cost); every other predicate takes the best free item that meets it into the position
@@ -2040,7 +2082,7 @@ function fleetAirRows(ship, tokens, itemOf = (x) => x, opts = {}) {
   const hasGun = arr.some((t, k) => { const e = it(k); return !!e && MAIN_GUN_T2.has(e.type2); });
   let iseSet = null;
   if (opts.iseKeep) {
-    const SA = require('../engine/specialAttacks');
+    const SA = require('../rules/specialAttacks');
     const st = SA.getIseDayCISetup({ masterId: ship.masterId, planes: (ship.slotPlanes || []).slice(), equips: arr.map((t) => (t != null ? itemOf(t) : null)) });
     if (st) iseSet = new Set([...(st.zuiun ? SA.ZUIUN_IDS : []), ...(st.suisei ? SA.SUISEI634_IDS : [])]);
   }
@@ -2146,6 +2188,7 @@ function fleetAirFill(ships, free, base, lines, itemOf = (x) => x, opts = {}) {
 }
 
 module.exports = {
+  lookoutDuplicate, // geminireview3 §96-1
   aaciKitsFor, aaciFleetValue, aaciListOf, aaciPred, AACI_BASE_FIXED, // Wave 52
   hungarianMin, optimalAssignment, stage3SlotClass, genericKindScore, reassignCandidateByKind,
   roleComponents, polishAssignment, solveAssignment, changeAccepted, equipFamily, routeLockClass, seaplaneValue, commonValue, // Wave 42
@@ -2160,6 +2203,8 @@ module.exports = {
   slotMatchOk, slotsFitWith, slotsFitAdd, legalizeSlots, fillEmptySlots, // Wave 51
   FIFTH_SLOT_STYPES, // Wave 88
   DA_CRUISER_STYPES, // Wave 106
+  keepDACtx, // (§101-1)
+  NOAP_IDS, INTRINSIC_NIGHT_CARRIER_IDS, nightCapable, nightPlaneGain, // (geminireview3 §102-3)
   FORCED_ASW_MIXED, // Wave 90
   BOSS_SUB_LOSS, // Wave 91
   BOSS_SUB_LOSS_OBJECTIVES, bossSubLossFor, // Wave 92

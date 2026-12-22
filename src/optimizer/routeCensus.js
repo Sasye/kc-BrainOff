@@ -1,6 +1,6 @@
 'use strict';
 // Wave 67 (geminireview2 §44 follow-up): the Stage 1 pure-route census of one skeleton, shared by globalOptimizer
-// (in-thread) and the mcPool workers (parallel census, src/engine/mcWorker.js job type 'route').
+// (in-thread) and the mcPool workers (parallel census, src/optimizer/mcWorker.js job type 'route').
 //
 // Every function here is a pure function of its arguments plus the map modules (MAPS[mapId].route / nodes / choices), which
 // the workers load from the same files: a skeleton gives the same numbers in either thread, so the parallel census is bit for
@@ -14,8 +14,8 @@
 //   * cross-skeleton sharing (below): an evaluation whose walks would read the same answers as a recorded one is that one.
 // Measured (live port, 4-5, 9012 skeletons, one thread): 11.1 s -> 1.2 s; 27758 skeletons (min level 1): cut at 13648 by the
 // default wall clock before, 2.9 s now (2.0 s with the default worker pool).
-const { ETYPE } = require('../engine/constants');
-const { mulberry32, withRng } = require('../engine/rng');
+const { ETYPE } = require('../rules/constants');
+const { mulberry32, withRng } = require('../rules/rng');
 const RK = require('../data/routeKit');
 
 const ROUTE_BATTLE_TYPES = new Set(['battle', 'boss', 'air_raid', 'aerial_battle', 'night_start']);
@@ -88,7 +88,7 @@ function buildRouteProxy(ships, mapDef, bounds, opts) {
 // same as a recorded one IS that evaluation (by induction over the reads), whatever the skeleton or gear variant. The recorded
 // evaluations form a decision tree per fleet size: node = the next first read, edge = its answer, leaf = the result.
 // LoS answer: the exact value, or 'lo' / 'hi' for maps declaring routeLosSaturation { below, atLeast } (every LoS < below routes
-// the same, every LoS >= atLeast routes the same; verified by scripts/verify_wave67_census.js).
+// the same, every LoS >= atLeast routes the same; verified by tests/verify_wave67_census.js).
 const LOS_Q = Object.freeze({ id: 'los', kind: 'los' });
 function losAnswer(mapDef, L) {
   const sat = mapDef.routeLosSaturation;

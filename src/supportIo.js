@@ -13,7 +13,7 @@
 //
 // The engine option built from it (sortie.js / support.js): { node: { ships: [shipDef], cond, label }, boss: { ... } }.
 
-const SP = require('./engine/support');
+const SP = require('./rules/support');
 const PL = require('./data/portLoader');
 
 const COND_POLICIES = ['none', 'flag', 'all', 'snapshot'];

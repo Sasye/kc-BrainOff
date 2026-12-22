@@ -3,7 +3,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { STYPE } = require('../engine/constants');
+const { STYPE } = require('../rules/constants');
 const { getRemodelRootId, calcVisibleEquipBonus } = require('./equipBonuses');
 const LD = require('./lbasData');
 

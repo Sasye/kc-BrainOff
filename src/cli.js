@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 
-const { FORMATIONS, STYPE_ZH } = require('./engine/constants');
-const { runMonteCarlo, DEFAULT_BUCKET_COST, DEFAULT_REPAIR_MINUTE_COST, describeCompModel, resolveCompModel, resolveGaugeLeft, resolveTpLeft } = require('./engine/sortie');
+const { FORMATIONS, STYPE_ZH } = require('./rules/constants');
+const { runMonteCarlo, DEFAULT_BUCKET_COST, DEFAULT_REPAIR_MINUTE_COST, describeCompModel, resolveCompModel, resolveGaugeLeft, resolveTpLeft } = require('./sim/sortie');
 const EC = require('./data/empiricalComps');
 const { loadPort, matchesShipQuery, slotRestrictionWarnings, checkEquipInventory } = require('./data/portLoader');
 const { MAPS, ENEMIES } = require('./data/maps');
@@ -13,13 +13,13 @@ const { optimizeGlobalForMap, describeTruncation, searchIncompleteOf, optionalCu
 // Wave 26: STYPE_BY_CODE moved to the shared fleetConstraints module (also used by server.js)
 const FC = require('./optimizer/fleetConstraints');
 // Wave 27 (Phase B): resource weights / bucket threshold (shared cost model)
-const CM = require('./engine/costModel');
+const CM = require('./sim/costModel');
 // Wave 28 (Phase C): objectives (nodeS / kills) and target parsing, equipment rules, event presets
 const OBJ = require('./optimizer/objectives');
 const ER = require('./optimizer/equipRules');
 const PRESETS = require('./optimizer/presets');
 // Wave 28 (Phase C, C5b): single practice battle
-const PVP = require('./engine/pvp');
+const PVP = require('./sim/pvp');
 // Phase L (LBAS, wave L5): --lbas request parsing / plane resolution / LBAS output block (src/lbasIo.js); effective map
 // warnings drop the "LBAS not configured" caveat when LBAS is on (maps.effectiveMapWarnings, L3)
 const LIO = require('./lbasIo');
@@ -742,6 +742,7 @@ function printUsage() {
   console.log('    node src/cli.js plan [show|use N|remove N|clear]                  查看、切换、删除或清空当前 POI 方案集');
   console.log('    node src/cli.js server [port]                启动本地 Web UI 模拟器 (http://127.0.0.1:port)；端口: 参数 > BRAINOFF_PORT > PORT > 3456');
   console.log('    node src/cli.js install-skill [claude|gemini|codex|all] [--dir <path>]   安装/更新 AI Skill (SKILL.md)');
+  console.log('    node src/cli.js qual-reset                   删掉本机的显卡核对集，并用现在的港区舰队重新生成（平时每个内核版本只自动生成一次）');
 }
 
 const GLOBAL_ONLY_FLAGS = ['--budget', '--allow-vanguard', '--allow-damcon', '--stage3', '--pareto', '--pareto-gap', '--max-wall', '--s-guard'];
@@ -902,11 +903,24 @@ function parseCliTokens(tokens, valueFlags, boolFlags, cmdName) {
 }
 
 // Wave 28 (Phase C, C5b): node src/cli.js pvp [fleetNum=1] [trials=5000] (--enemy … | --enemy-json f | --enemy-log latest|file)
+// Block 9 B: the GPU qualification set, built once per kernel version from the user's port before the first simulation
+function ensureQualSetCli(port) {
+  const KS = require('./sim/kernelSim');
+  if (!KS.autoQualSetAllowed()) return;
+  try {
+    const r = KS.ensureQualSet(port);
+    if (r.status === 'built') console.error(`[kcsim] 已用港区舰队生成显卡核对集: ${r.batches} 批 / ${r.loadouts} 个配装 (${r.ms}ms，每个内核版本只生成一次)`);
+  } catch (e) {
+    console.error(`[kcsim] 显卡核对集生成失败（显卡照自检结果使用，核显不用）: ${e && e.message}`);
+  }
+}
+
 function runPvpCli(tokens) {
   const { positionals, flags } = parseCliTokens(tokens, PVP_VALUE_FLAGS, PVP_BOOL_FLAGS, 'pvp');
   if (positionals.length > 2) fail(`pvp 存在多余的位置参数: ${positionals.slice(2).join(' ')} (格式: pvp [fleetNum=1] [trials=5000])`);
   let port;
   try { port = loadPort(); } catch (err) { fail(err.message || String(err)); }
+  ensureQualSetCli(port);
   const fleetNum = toInt(positionals[0] != null ? positionals[0] : '1');
   if (!port.fleets.length) fail('港区快照中没有舰队 (fleets) 信息。请在 poi 中返回母港刷新快照。');
   if (!Number.isInteger(fleetNum) || fleetNum < 1 || fleetNum > port.fleets.length) fail(`无效舰队编号 "${positionals[0]}" (当前港区可用舰队: 1~${port.fleets.length})`);
@@ -960,7 +974,7 @@ function runPvpCli(tokens) {
   if (!ships.length) fail(`第 ${fleetNum} 舰队为空，无法演习`);
   let r;
   try {
-    r = PVP.runPvp(ships, enemy.defs, { trials, seed, formation, enemyFormation, night, fullHp: !!flags['--full-hp'], cond });
+    r = PVP.runPvp(ships, enemy.defs, { trials, seed, formation, enemyFormation, night, fullHp: !!flags['--full-hp'], cond }); // (Block 9 B: on the native kernel)
   } catch (err) { fail(err.message); }
   const fName = (f) => (FORMATIONS[f] ? FORMATIONS[f].name : String(f));
   const oppText = r.opponents.map((o) => `${o.name} Lv${o.lv}`).join(' / ');
@@ -1041,8 +1055,20 @@ function main() {
     printUsage();
     return;
   }
-  if (cmd !== 'sim' && cmd !== 'opt' && cmd !== 'pvp' && cmd !== 'lbas' && cmd !== 'plan' && cmd !== 'server' && cmd !== 'install-skill') {
-    fail(`未知命令 "${cmd}" (支持: sim, opt, pvp, lbas, plan, server, install-skill)。请运行 brainoff --help 查看用法。`);
+  if (cmd !== 'sim' && cmd !== 'opt' && cmd !== 'pvp' && cmd !== 'lbas' && cmd !== 'plan' && cmd !== 'server' && cmd !== 'install-skill' && cmd !== 'qual-reset') {
+    fail(`未知命令 "${cmd}" (支持: sim, opt, pvp, lbas, plan, server, install-skill, qual-reset)。请运行 brainoff --help 查看用法。`);
+  }
+  if (cmd === 'qual-reset') {
+    if (args.length > 1) fail(`qual-reset 不接受参数: ${args.slice(1).join(' ')}`);
+    const KS = require('./sim/kernelSim');
+    let port;
+    try { port = loadPort(); } catch (err) { fail(err.message || String(err)); }
+    const rm = KS.resetQualSet();
+    console.log(rm.removed ? `已删除显卡核对集: ${rm.removed}` : '本机还没有当前内核版本的显卡核对集');
+    const r = KS.ensureQualSet(port);
+    if (r.status === 'built') console.log(`已用港区舰队重新生成: ${r.batches} 批 / ${r.loadouts} 个配装 / ${r.sorties} 场 (${r.ms}ms) → ${r.file}`);
+    else console.log(`没有可用来生成的舰队（第 1~4 舰队都是空的或超过 6 艘），未生成。显卡照自检结果使用，核显不用。`);
+    return;
   }
   if (cmd === 'install-skill') {
     const SI = require('./skillInstaller');
@@ -1163,6 +1189,7 @@ function main() {
   } catch (err) {
     fail(err.message || String(err));
   }
+  ensureQualSetCli(port);
 
   if (cmd === 'sim') {
     const { positionals, flags } = parseCliTokens(args.slice(2), SIM_VALUE_FLAGS, SIM_BOOL_FLAGS, 'sim');
@@ -1378,7 +1405,7 @@ function main() {
     Object.assign(simOpts, printCostModel(costFields, port, bucketCost, repairMinuteCost).extra);
     let res;
     try {
-      res = runMonteCarlo(ships, mapDef, ENEMIES, simOpts);
+      res = runMonteCarlo(ships, mapDef, ENEMIES, simOpts); // (Block 9 B: on the native kernel)
     } catch (err) {
       fail(err && err.message ? err.message : String(err));
     }

@@ -13,7 +13,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { PROF_INTERNAL_MID, PROF_FIGHTER_BONUS, PROF_SPB_BONUS, FIGHTER_BOMBER_IDS, FB_NO_STAR_AP_IDS } = require('../engine/constants');
+const { PROF_INTERNAL_MID, PROF_FIGHTER_BONUS, PROF_SPB_BONUS, FIGHTER_BOMBER_IDS, FB_NO_STAR_AP_IDS } = require('../rules/constants');
 
 const DATA_DIR = path.join(__dirname, '../../data');
 

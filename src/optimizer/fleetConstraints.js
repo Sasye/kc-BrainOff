@@ -4,7 +4,7 @@
 // constraints (--min-ships / --max-ships / --require-stype / --require-group / --require-flag-ship), shared by both optimizers,
 // cli.js and server.js. Everything here is plain data in / plain data out (no optimizer imports, so no require cycle).
 // Errors carry statusCode 400 (bad input / conflicting options); "the port cannot satisfy it" (422) is decided by the optimizers.
-const { STYPE, STYPE_ZH } = require('../engine/constants');
+const { STYPE, STYPE_ZH } = require('../rules/constants');
 const { matchesShipQuery, shipIdentityKey, normName, loadShipMaster } = require('../data/portLoader');
 const { getRemodelRootId } = require('../data/equipBonuses');
 
@@ -580,9 +580,24 @@ function validateTaskAndRosterInputs(port, c = {}) {
     'stage3TrainingCruiser', 'ddExRadarKit', 'supportShellPool', 'supportShellCross', // (+ §93 support loadouts)
     'stage3NightAuxMulti', 'stage3LookoutSlots', // (§94)
     'touchGearTake', 'touchRefitTake', 'xferTouch', 'touchKongouByShip', // (§95)
-    'polishPlateauJoint', 'polishCoupledXfer', 'polishCrossover', 'unionSecondBudget', 'unionLineageDuel', 'polishPassExtend', 'plateauThirdLook', 'tieKeepStrict']) { // (Wave 111b / 111c)
+    'polishPlateauJoint', 'polishCoupledXfer', 'polishCrossover', 'unionSecondBudget', 'unionLineageDuel', 'polishPassExtend', 'plateauThirdLook', 'tieKeepStrict', // (Wave 111b / 111c)
+    'passANearTie', 'polishCutBand', 'polishAntiInstallShell', // (Wave 114 / 114b)
+    'polishSwapKit', // (Wave 115)
+    'polishCrossBucket', 'polishKitExchange', 'polishSurplusFill', 'polishAiConcentrate', 'passAJump', 'polishRoleRedo', 'polishCvShape', 'polishPassExtendSec', 'exLookoutDup', 'flagSweepLeader', 'unionLbas']) { // (Wave 116; Block 9 B: polishRoleRedo, polishCvShape, polishPassExtendSec)
     if (!isUnset(c[f]) && typeof c[f] !== 'boolean') throw bad(f, c[f], '应为 true / false');
   }
+  // (Wave 117, geminireview3 §98: the high-luck destroyer DA / TCI choices and the two DD-loadout fixes)
+  for (const f of ['ddSpecialCIFirst', 'ddModeDAFit', 'ddLuckStage1', 'ddLuckProfiles', 'ddLuckFleetAssign', 'stage2EliteBand', 'unionSecondFair', 'ddFillKeepDA', 'speedKeepGear', 'nightCvFirst']) { // (+ Wave 117b / 117c; geminireview3 §101-1, §102)
+    if (!isUnset(c[f]) && typeof c[f] !== 'boolean') throw bad(f, c[f], '应为 true / false');
+  }
+  // (geminireview3 §99: the --pareto extra Stage 3 start, the carrier plane re-solve and the surface step of the Pareto alternative)
+  for (const f of ['paretoElite', 'paretoCvAir', 'paretoSurface']) {
+    if (!isUnset(c[f]) && typeof c[f] !== 'boolean') throw bad(f, c[f], '应为 true / false');
+  }
+  // (Block 9 B: independent complete searches run at once, the best #1 is returned; default by the CPU count, globalOptimizer multiStartCount)
+  if (!isUnset(c.multiStart) && !(Number.isInteger(c.multiStart) && c.multiStart >= 1 && c.multiStart <= 4)) throw bad('multiStart', c.multiStart, '应为 1~4 的整数');
+  // (Block 9 B: the union polish halving rounds' trials and its sortie budget scaled together; default 4, globalOptimizer POLISH_SCALE)
+  if (!isUnset(c.polishScale) && !(typeof c.polishScale === 'number' && c.polishScale >= 1 && c.polishScale <= 16)) throw bad('polishScale', c.polishScale, '应为 1~16 的数');
   if (!isUnset(c.antiInstallPicker) && !['auto', 'engine', 'legacy'].includes(c.antiInstallPicker)) throw bad('antiInstallPicker', c.antiInstallPicker, '应为 auto / engine / legacy');
   const fixed = resolveFixedRoster(port, c);
   const legacyFixed = Array.isArray(c.fixedShips) && c.fixedShips.length > 0;

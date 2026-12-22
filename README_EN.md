@@ -42,6 +42,8 @@ An offline KanColle (Kantai Collection) Phase 2 sortie simulator, 4-stage global
 
 ## Installation
 
+> **System requirements (since v1.1.0)**: simulation and optimization run on a native engine bundled with the package. It needs **64-bit Windows** and a **CPU with AVX2** (4th-gen Intel Core / AMD Ryzen or later); there is no fallback engine. A discrete GPU that passes the built-in check is used automatically (CUDA on NVIDIA, OpenCL otherwise); without one the CPU runs multi-threaded. On macOS / Linux simulation and optimization do not run; the port snapshot export and the in-game filters do not depend on the engine.
+
 ### Recommended: Install via poi Built-in Plugin Manager (Auto-Updates Supported)
 
 1. Open **poi → Settings → Plugins → Manual Install**

@@ -4,9 +4,9 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { Worker } = require('worker_threads');
-const { FORMATIONS } = require('./engine/constants');
-const { cloneShipForSortie, calcFleetAirPower, calcFleetLoS33 } = require('./engine/combat');
-const { speedLabel, DEFAULT_BUCKET_COST, DEFAULT_REPAIR_MINUTE_COST, describeCompModel, resolveCompModel, resolveGaugeLeft, resolveTpLeft } = require('./engine/sortie');
+const { FORMATIONS } = require('./rules/constants');
+const { cloneShipForSortie, calcFleetAirPower, calcFleetLoS33 } = require('./rules/combat');
+const { speedLabel, DEFAULT_BUCKET_COST, DEFAULT_REPAIR_MINUTE_COST, describeCompModel, resolveCompModel, resolveGaugeLeft, resolveTpLeft } = require('./sim/sortie');
 const EC = require('./data/empiricalComps');
 const { loadPort, canEquipMaster, canEquipExSlotMaster, shipIdentityKey, matchesShipQuery, slotRestrictionWarnings, checkEquipInventory } = require('./data/portLoader');
 const { MAPS, ENEMIES } = require('./data/maps');
@@ -14,7 +14,7 @@ const { autoEquipFleet, detectMapCombatTraits } = require('./optimizer/optimizer
 const { describeTruncation, searchIncompleteOf, optionalCutText, templateBaselineCutText, SAFETY_MAX_MS: GO_SAFETY_MAX_MS, UNION: GO_UNION } = require('./optimizer/globalOptimizer'); // Wave 36: truncation texts for the UI (Wave 72: safety cap; Wave 75: union branches)
 // Wave 26: shared stype codes + fixed roster / exclusion / task-constraint validation (same messages as the CLI)
 const FC = require('./optimizer/fleetConstraints');
-const CM = require('./engine/costModel');
+const CM = require('./sim/costModel');
 
 const WORKER_SCRIPT = path.join(__dirname, 'computeWorker.js');
 const MAX_CONCURRENT_WORKERS = 2; // optimize lane (CPU-heavy)
@@ -56,7 +56,7 @@ const OBJ = require('./optimizer/objectives');
 const ER = require('./optimizer/equipRules');
 const PRESETS = require('./optimizer/presets');
 const VALID_OBJECTIVES = new Set(OBJ.VALID_OBJECTIVES);
-const PVP = require('./engine/pvp'); // Wave 28 (C5b)
+const PVP = require('./sim/pvp'); // Wave 28 (C5b)
 const RK = require('./data/routeKit'); // Phase D (E1): routeChoices validation
 // Phase L (LBAS, wave L5; design §6.2): body.lbas parsing / plane resolution / joint inventory check (src/lbasIo.js);
 // effectiveMapWarnings drops the "LBAS not configured" caveat when a request configures LBAS
@@ -66,6 +66,10 @@ const SPP = require('./optimizer/supportPlanner'); // Wave 104 M2: constraints.s
 const { effectiveMapWarnings } = require('./data/maps');
 const PB = require('./planBridge');
 const { getI18nNamesPayload } = require('./i18nNames');
+const GPU = require('./sim/gpuConfig');
+const KS = require('./sim/kernelSim');
+
+const qualBuildState = { building: false, lastBuild: null, lastError: null };
 
 // Wave 28: Phase C request fields (strict; 400 on bad input). kind 'sim' -> { metricTargets, nightNodes, preset info };
 // kind 'optimize' -> constraint fields (objective may be filled by the preset).
@@ -703,7 +707,7 @@ function createWorkerRunner() {
   let activeOptimize = 0;
   const activeWorkers = new Set();
   const queue = [];
-  const laneOf = (entry) => (entry.payload && (entry.payload.type === 'sim' || entry.payload.type === 'pvp') ? 'sim' : 'optimize');
+  const laneOf = (entry) => (entry.payload && (entry.payload.type === 'sim' || entry.payload.type === 'pvp' || entry.payload.type === 'gpu_probe') ? 'sim' : 'optimize');
   // Sims may use any free slot incl. the reserved fast lane; optimizations only use the shared slots.
   const canStart = (lane) => (lane === 'sim'
     ? activeCount < MAX_CONCURRENT_WORKERS + SIM_FAST_LANE_WORKERS
@@ -753,8 +757,12 @@ function createWorkerRunner() {
       // so queue wait + worker startup + loadPort() are ALL deducted before optimizer stages run!
       const deadlineBufferMs = Math.min(3500, Math.max(1200, Math.floor(remainingMs * 0.10)));
       const deadlineEpochMs = entry.enqueuedAt + entry.timeoutMs - deadlineBufferMs;
+      const workerEnv = entry.payload && entry.payload._workerEnv
+        ? entry.payload._workerEnv
+        : GPU.applyGpuConfigToEnv(GPU.loadGpuConfig().config, process.env);
       const workerPayload = { ...entry.payload, _deadlineEpochMs: deadlineEpochMs };
-      const worker = new Worker(WORKER_SCRIPT, { workerData: workerPayload });
+      delete workerPayload._workerEnv;
+      const worker = new Worker(WORKER_SCRIPT, { workerData: workerPayload, env: workerEnv });
       activeWorkers.add(worker);
       entry.worker = worker;
       let settled = false;
@@ -901,6 +909,14 @@ function checkLocalRequest(req, listenPort) {
 
 function createAppServer() {
   const workerRunner = createWorkerRunner();
+  let lastEngine = null;
+  let lastEngineSig = null;
+  const recordEngine = (info, cfgSig) => {
+    if (!info || typeof info !== 'object') return;
+    lastEngine = { ...info, updatedAt: new Date().toISOString() };
+    lastEngineSig = cfgSig || null;
+  };
+  const gpuStatusPayload = () => GPU.inspectGpuStatus({ lastEngine, lastEngineSig, qualBuildState });
   const server = http.createServer(async (req, res) => {
   try {
     // Local-only service: reject foreign Host (DNS rebinding) / cross-site Origin (CSRF) before touching anything
@@ -996,6 +1012,80 @@ function createAppServer() {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'max-age=3600' });
       res.end(JSON.stringify(getI18nNamesPayload()));
       return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/gpu') {
+      return sendJson(res, 200, gpuStatusPayload());
+    }
+
+    if (req.method === 'POST' && pathname === '/api/gpu/config') {
+      const body = await readJsonBody(req);
+      if (body && body.reset === true) {
+        GPU.resetGpuConfig();
+        return sendJson(res, 200, { ok: true, ...gpuStatusPayload() });
+      }
+      const saved = GPU.saveGpuConfig(body);
+      if (!saved.ok) return sendJson(res, 400, { error: saved.error });
+      return sendJson(res, 200, { ok: true, ...gpuStatusPayload() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/gpu/probe') {
+      const body = await readJsonBody(req);
+      const savedCfg = GPU.loadGpuConfig().config;
+      let targetCfg = savedCfg;
+      if (body && body.config !== undefined && body.config !== null) {
+        const v = GPU.validateGpuConfig(body.config, savedCfg);
+        if (!v.ok) return sendJson(res, 400, { error: v.error });
+        targetCfg = v.config;
+      }
+      const targetSig = GPU.configSignature(targetCfg);
+      const wRes = await workerRunner.run(
+        { type: 'gpu_probe', _workerEnv: GPU.applyGpuConfigToEnv(targetCfg, process.env) },
+        180000,
+        (abort) => { res.on('close', () => { if (!res.writableEnded) abort(); }); }
+      );
+      if (res.writableEnded || res.destroyed) return;
+      if (targetSig === GPU.configSignature(GPU.loadGpuConfig().config) && wRes.probe) {
+        recordEngine(wRes.probe, targetSig);
+      }
+      return sendJson(res, 200, { ok: true, elapsedMs: wRes.elapsedMs, probe: wRes.probe, status: gpuStatusPayload() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/gpu/qual-reset') {
+      if (qualBuildState.building) {
+        return sendJson(res, 409, { error: '显卡核对集正在生成中，请稍候完成后重试', code: 'QUAL_BUILDING' });
+      }
+      let port;
+      try {
+        port = loadPort();
+      } catch (err) {
+        return sendJson(res, 400, { error: `无法读取港区快照以生成核对集: ${(err && err.message) || err}` });
+      }
+      qualBuildState.building = true;
+      qualBuildState.lastError = null;
+      try {
+        KS.resetQualSet();
+        const r = await KS.ensureQualSetAsync(port);
+        qualBuildState.lastBuild = { ...r, builtAt: new Date().toISOString() };
+        qualBuildState.building = false;
+        if (res.writableEnded || res.destroyed) return;
+        return sendJson(res, 200, { ok: true, result: r, status: gpuStatusPayload() });
+      } catch (err) {
+        qualBuildState.lastError = (err && err.message) || String(err);
+        qualBuildState.building = false;
+        if (res.writableEnded || res.destroyed) return;
+        return sendJson(res, 500, { error: `生成核对集失败: ${qualBuildState.lastError}`, status: gpuStatusPayload() });
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/gpu/qual-cache-clear') {
+      try {
+        const r = GPU.clearQualCache();
+        if (!r.ok) return sendJson(res, 400, { error: r.error });
+        return sendJson(res, 200, { ok: true, removed: r.removed, status: gpuStatusPayload() });
+      } catch (err) {
+        return sendJson(res, 500, { error: `清空核对缓存失败: ${(err && err.message) || err}` });
+      }
     }
 
     if (req.method === 'GET' && pathname === '/api/port') {
@@ -1114,7 +1204,7 @@ function createAppServer() {
       let prepError = null;
       try { prep = LIO.prepareForSim(mapDef, r.lbas, gaugePhase, glChk.gaugeLeft); } catch (err) { prepError = err.message; }
       const LD = require('./data/lbasData');
-      const LBE = require('./engine/lbas');
+      const LBE = require('./rules/lbas');
       const squadrons = (r.lbas.squadrons || []).map((sq, i) => {
         const planes = sq.planes.map((p) => (p ? LD.makeLbasPlane(p.id, { lv: p.lv, alv: p.alv, count: p.count, max: p.max, state: p.state, cond: p.cond }) : null));
         const counts = planes.map((p) => (p && Number(p.state) !== LD.SLOT_STATE.RELOCATING ? (pl.req.countPolicy === 'full' ? p.max : p.count) : 0));
@@ -1454,17 +1544,20 @@ function createAppServer() {
         ...(simLbas ? { lbas: simLbas } : {}),
         ...(simSupport ? { support: simSupport } : {}), // Wave 104
       };
+      const simCfgSig = GPU.configSignature(GPU.loadGpuConfig().config);
       const wRes = await workerRunner.run(
         { type: 'sim', mapId: body.mapId, ships: fleetRes.ships, simOpts: { ...simOpts, ...(compRes.compModel ? { compModel: compRes.compModel } : {}) }, compTable: compRes.table },
         45000,
         (abort) => { res.on('close', () => { if (!res.writableEnded) abort(); }); }
       );
       if (res.writableEnded || res.destroyed) return;
+      if (wRes.engineInfo) recordEngine(wRes.engineInfo, simCfgSig);
       if (simLbas && wRes.result && wRes.result.lbas) LIO.annotateDeploy(wRes.result.lbas, simLbas, port, mapDef); // 配置铝: moved planes only
       sendJson(res, 200, {
         elapsedMs: wRes.elapsedMs,
         queueWaitMs: wRes.queueWaitMs ?? 0,
         totalElapsedMs: wRes.totalElapsedMs ?? wRes.elapsedMs,
+        ...(wRes.engineInfo ? { engineInfo: wRes.engineInfo } : {}),
         hqLevel: hqRes.value,
         gaugePhase,
         ...(gaugeLeft != null ? { gaugeLeft } : {}), ...(tpLeft != null ? { tpLeft } : {}), // (Wave 61)
@@ -1575,13 +1668,15 @@ function createAppServer() {
         return sendJson(res, err.statusCode || 400, { error: err.message || String(err) });
       }
       warnings.push(...enemy.warnings);
+      const pvpCfgSig = GPU.configSignature(GPU.loadGpuConfig().config);
       const wRes = await workerRunner.run(
         { type: 'pvp', allyDefs: ships, enemyDefs: enemy.defs, pvpOpts: { trials: trialsRes.value, seed, formation: formRes.value, enemyFormation, night, fullHp: fullHpRes.value, cond } },
         45000,
         (abort) => { res.on('close', () => { if (!res.writableEnded) abort(); }); }
       );
       if (res.writableEnded || res.destroyed) return;
-      sendJson(res, 200, { elapsedMs: wRes.elapsedMs, source, warnings, result: wRes.result });
+      if (wRes.engineInfo) recordEngine(wRes.engineInfo, pvpCfgSig);
+      sendJson(res, 200, { elapsedMs: wRes.elapsedMs, ...(wRes.engineInfo ? { engineInfo: wRes.engineInfo } : {}), source, warnings, result: wRes.result });
       return;
     }
 
@@ -1635,9 +1730,9 @@ function createAppServer() {
         }
       }
       const mode = body.mode === 'global' || objective === 'costPerS' || OBJ.isCountTarget(objective) || OBJ.isTpObjective(objective) ? 'global' : 'template'; // (Wave 61: tp)
-      // budgetMs / allowVanguard / allowDamcon / maxWallMs only affect the global optimizer
+      // budgetMs / allowVanguard / allowDamcon / maxWallMs / multiStart only affect the global optimizer
       const templateIgnored = mode === 'template'
-        ? ['budgetMs', 'allowVanguard', 'allowDamcon', 'maxWallMs', 'pareto', 'paretoGapPct', 'stage3Mode', 'sGuard'].filter((k) => body[k] !== undefined && body[k] !== null && body[k] !== '' && body[k] !== false)
+        ? ['budgetMs', 'allowVanguard', 'allowDamcon', 'maxWallMs', 'pareto', 'paretoGapPct', 'stage3Mode', 'sGuard', 'multiStart'].filter((k) => body[k] !== undefined && body[k] !== null && body[k] !== '' && body[k] !== false && !(k === 'multiStart' && body[k] === 'auto'))
         : [];
       const minSRes = parseStrictNumber(body.minS, 'minS', 0, 100, 80);
       if (!minSRes.ok) return sendJson(res, 400, { error: minSRes.error });
@@ -1784,6 +1879,12 @@ function createAppServer() {
         if (!mwRes.ok) return sendJson(res, 400, { error: mwRes.error });
         maxWallMs = mwRes.value;
       }
+      let multiStart = undefined;
+      if (body.multiStart !== undefined && body.multiStart !== null && body.multiStart !== '' && body.multiStart !== 'auto') {
+        const msRes = parseStrictInt(body.multiStart, 'multiStart', 1, 4);
+        if (!msRes.ok) return sendJson(res, 400, { error: msRes.error });
+        multiStart = msRes.value;
+      }
       // Wave 26 (Phase A): fixed roster / exclusion / task constraints -> 400 on bad input or conflicting options
       const phaseARes = parsePhaseAOptimizeFields(body, port);
       if (!phaseARes.ok) return sendJson(res, 400, { error: phaseARes.error });
@@ -1868,18 +1969,21 @@ function createAppServer() {
         ...(mode === 'global' && paretoRes.value ? { pareto: true, ...(paretoGapPct != null ? { paretoGapPct } : {}) } : {}),
         ...(mode === 'global' && stage3Mode ? { stage3Mode } : {}),
         ...(mode === 'global' && sGuardRes.value ? { sGuard: true } : {}), // (Wave 57b)
+        ...(mode === 'global' && multiStart != null ? { multiStart } : {}), // (Block 9 B)
         ...pcOpt.opts,
         objective,
         ...(minRate != null ? { minRate } : {}),
         ...(optLbas ? { lbas: optLbas.constraint } : {}),
         ...(optSupport ? { support: optSupport } : {}), // Wave 104 M2
       };
+      const optCfgSig = GPU.configSignature(GPU.loadGpuConfig().config);
       const wRes = await workerRunner.run(
         { type: 'optimize', mode, mapId: body.mapId, commonOpts, compTable: compRes.table },
         timeoutMs,
         (abort) => { res.on('close', () => { if (!res.writableEnded) abort(); }); }
       );
       if (res.writableEnded || res.destroyed) return;
+      if (wRes.engineInfo) recordEngine(wRes.engineInfo, optCfgSig);
       // Wave 62: both optimizers simulate nightOnBoss = !isPureASWMap (pure-sub boss maps such as 1-5); echoed so a pushed plan
       // recommends what was simulated (an output-only field: the optimizer results themselves are unchanged)
       const optNightOnBoss = !detectMapCombatTraits(getMapDef(body.mapId)).isPureASWMap;
@@ -1892,6 +1996,7 @@ function createAppServer() {
           elapsedMs: gRes.elapsedMs,
           queueWaitMs: wRes.queueWaitMs ?? 0,
           totalElapsedMs: wRes.totalElapsedMs ?? gRes.elapsedMs,
+          ...(wRes.engineInfo ? { engineInfo: wRes.engineInfo } : {}),
           truncatedByWallClock: !!gRes.truncatedByWallClock,
           // Route census / short simulation (stage1) cut short => the candidate pool itself is incomplete, not just less precise
           // (Wave 102: not the optional Stage 1 steps -- searchIncompleteOf)
@@ -1950,6 +2055,7 @@ function createAppServer() {
           elapsedMs: wRes.elapsedMs,
           queueWaitMs: wRes.queueWaitMs ?? 0,
           totalElapsedMs: wRes.totalElapsedMs ?? wRes.elapsedMs,
+          ...(wRes.engineInfo ? { engineInfo: wRes.engineInfo } : {}),
           mode: 'template',
           ignoredOptions: templateIgnored,
           mapId: body.mapId,
@@ -2019,6 +2125,23 @@ if (require.main === module) {
     process.exit(1);
   }
   listenLocal(createAppServer(), listenPort);
+  // Block 9 B: the GPU qualification set, built once per kernel version from the user's port (kernelSim.ensureQualSetAsync; the
+  // expected values are computed in the native thread pool, the server keeps answering meanwhile)
+  if (KS.autoQualSetAllowed()) setImmediate(() => {
+    let port = null;
+    try { port = loadPort(); } catch (_) { return; }
+    qualBuildState.building = true;
+    qualBuildState.lastError = null;
+    KS.ensureQualSetAsync(port).then((r) => {
+      qualBuildState.building = false;
+      qualBuildState.lastBuild = { ...r, builtAt: new Date().toISOString() };
+      if (r.status === 'built') console.log(`[kcsim] 已用港区舰队生成显卡核对集: ${r.batches} 批 / ${r.loadouts} 个配装 (${r.ms}ms)`);
+    }).catch((e) => {
+      qualBuildState.building = false;
+      qualBuildState.lastError = (e && e.message) || String(e);
+      console.log(`[kcsim] 显卡核对集生成失败（显卡照自检结果使用，核显不用）: ${e && e.message}`);
+    });
+  });
   // Wave 20: warm the live empirical comp store in the background (first full scan; later requests refresh incrementally).
   // Skipped entirely in the test configuration KC_COMP_SOURCE=seed + KC_COMP_NO_LIVE_COUNT=1 (audit19 P3-8).
   const noLiveScan = EC.envDefaults().source === 'seed' && process.env.KC_COMP_NO_LIVE_COUNT === '1';

@@ -7,8 +7,49 @@ on:
   workflow_dispatch:
 
 jobs:
+  # The native simulation kernel (src/kcsim/) is built here from its sources -- no binaries in git. The release job below packs
+  # the outputs of this job into the npm package / the GitHub release tarball. (No qualification set is shipped: the app builds
+  # one on the user's machine from the user's own port.)
+  build-kernel:
+    name: Build the native kernel (kcsim)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Cache CUDA downloads
+        uses: actions/cache@v4
+        with:
+          path: src/kcsim/out/cuda-dl-13.3.1
+          key: cuda-redist-13.3.1-${{ hashFiles('src/kcsim/ci/fetch_cuda.js') }}
+
+      - name: Fetch CUDA 13.3.1 (nvcc / libnvvm / crt / cudart, sha256-checked)
+        run: node src/kcsim/ci/fetch_cuda.js
+
+      - name: Build kcsim.node and the CUDA image
+        shell: cmd
+        run: call src\kcsim\build.cmd
+
+      - name: Check kcsim (CPU + renamed host)
+        run: node src/kcsim/ci/check.js
+
+      - name: Upload the kernel build
+        uses: actions/upload-artifact@v4
+        with:
+          name: kcsim-build
+          path: |
+            src/kcsim/out/kcsim.node
+            src/kcsim/out/kcsim_kernel.fatbin
+          if-no-files-found: error
+
   release:
     name: Publish to npm & GitHub Releases
+    needs: build-kernel
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -22,6 +63,19 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: '24'
+
+      - name: Download the kernel build
+        uses: actions/download-artifact@v4
+        with:
+          name: kcsim-build
+          path: src/kcsim/out   # (the artifact's root is src/kcsim/out: the common folder of its files)
+
+      - name: Check the kernel build is in place
+        run: |
+          for f in src/kcsim/out/kcsim.node src/kcsim/out/kcsim_kernel.fatbin; do
+            test -s "$f" || { echo "::error::missing kernel build output $f"; exit 1; }
+            ls -l "$f"
+          done
 
       - name: Verify Version and Syntax
         id: ver
@@ -43,6 +97,9 @@ jobs:
           node --check plugin/webview-exec.js
           node --check src/cli.js
           node --check src/server.js
+          node --check src/sim/kernelSim.js
+          node --check src/kcsim/js/compile.js
+          node --check src/kcsim/js/native.js
 
       - name: Pack Tarball
         run: |
