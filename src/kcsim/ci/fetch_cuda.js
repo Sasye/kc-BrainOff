@@ -1,9 +1,11 @@
 'use strict';
 // CI 用：从 NVIDIA 官方的 redist 目录下载 CUDA 编译 kcsim 所需的最小组件，校验 sha256，解压拼成 build.cmd 能用的 CUDA 目录。
-//   node kcsim\ci\fetch_cuda.js [--out <目录>] [--cache <目录>] [--version 13.3.1]
+//   node kcsim\ci\fetch_cuda.js [--out <目录>] [--cache <目录>] [--version X.Y.Z] [--list]
+//     --version 缺省 = redist 目录里最新的版本。不固定版本（2026-12-22 用户定）：原来固定的 13.3.1 遇上 GitHub 新装的 MSVC 14.52 就编不过（它的标准库要 CUDA 13.4 以上）。
+//               用哪一版 nvcc 编不影响结果的正确性：每台机器打开显卡后端时都先与 CPU 逐位核对，不同就换下一个后端
 //     --out     拼好的 CUDA 目录（缺省 kcsim\out\cuda-<版本>）；完成后打印 CUDA_PATH / KCSIM_NVCC，GitHub Actions 下另写进 $GITHUB_ENV
-//     --cache   下载的压缩包放这里（缺省 <out>\..\cuda-dl-<版本>）；已有且 sha256 对得上的就不重下（可配合 actions/cache）
-//     --version 只认锁定的 13.3.1（与开发机相同）；给别的版本时只按那个版本的 redistrib json 校验（没有锁定值，打印警告）
+//     --cache   下载的压缩包放这里（缺省 <out>\..\cuda-dl-<版本>）；已有且 sha256 对得上的就不重下
+//     --list    只打印会用哪一版、哪几个包，不下载
 // 只用 node 自带的模块；解压用 Windows 自带的 tar.exe（bsdtar，Windows 10 起自带，能解 zip），没有时退回 PowerShell 的 Expand-Archive。
 // 任何一步失败（下载、sha256 / 大小不符、解压、拼好后找不到 bin\nvcc.exe）都以退出码 1 结束。
 const fs = require('fs');
@@ -15,25 +17,11 @@ const { execFileSync } = require('child_process');
 const BASE = 'https://developer.download.nvidia.com/compute/cuda/redist/';
 const COMPONENTS = ['cuda_nvcc', 'libnvvm', 'cuda_crt', 'cuda_cudart'];   // 开发机实测编 fatbin 只要这 4 个（不要 nvrtc）
 const PLATFORM = 'windows-x86_64';
-// 锁定值（取自开发机的 redistrib_13.3.1.json，release_date 2026-06-29）：下载的 json 与包都必须与这里一致
-const LOCKED = {
-  '13.3.1': {
-    cuda_nvcc: { relative_path: 'cuda_nvcc/windows-x86_64/cuda_nvcc-windows-x86_64-13.3.73-archive.zip', sha256: '270214eaee58e49f8fca52a910a46afbfab227858e70897cba8afae10826280b' },
-    libnvvm: { relative_path: 'libnvvm/windows-x86_64/libnvvm-windows-x86_64-13.3.73-archive.zip', sha256: 'ca8f11d5173ac16a166be8fafefbf9676542a097de1fce61b3f17696dffc1f27' },
-    cuda_crt: { relative_path: 'cuda_crt/windows-x86_64/cuda_crt-windows-x86_64-13.3.73-archive.zip', sha256: '9227ec7c80db10b7cb0d4ee71ed62ec7ae36e67890216413ab6f9afa35d577f0' },
-    cuda_cudart: { relative_path: 'cuda_cudart/windows-x86_64/cuda_cudart-windows-x86_64-13.3.29-archive.zip', sha256: '1feb7dd266813ffe8dbc24e115183a5ac35a4795c8d34aca0df85ab616b64d9c' },
-  },
-};
 
 function die(msg) { console.error('[fetch_cuda] 错误: ' + msg); process.exit(1); }
 function arg(name, def) { const i = process.argv.indexOf(name); return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : def; }
 
-const VERSION = arg('--version', '13.3.1');
 const KCSIM = path.resolve(__dirname, '..');
-const OUT = path.resolve(arg('--out', path.join(KCSIM, 'out', 'cuda-' + VERSION)));
-const CACHE = path.resolve(arg('--cache', path.join(path.dirname(OUT), 'cuda-dl-' + VERSION)));
-const lock = LOCKED[VERSION];
-if (!lock) console.warn(`[fetch_cuda] 警告: 版本 ${VERSION} 没有锁定值，只按它的 redistrib json 校验`);
 
 function get(url, dest, redirects = 5) {
   return new Promise((resolve, reject) => {
@@ -47,6 +35,19 @@ function get(url, dest, redirects = 5) {
       res.pipe(f); f.on('finish', () => f.close(() => { fs.renameSync(tmp, dest); resolve(dest); })); f.on('error', reject); res.on('error', reject);
     }).on('error', reject);
   });
+}
+// CI 上偶尔断线：最多试 3 次
+async function getRetry(url, dest) {
+  for (let i = 1; ; i++) {
+    try { return await get(url, dest); } catch (e) { if (i >= 3) throw e; console.warn(`[fetch_cuda] ${e.message}，重试`); await new Promise((r) => setTimeout(r, 2000 * i)); }
+  }
+}
+// redist 目录页列着每个版本的 redistrib_<版本>.json：取版本号最大的
+async function latestVersion() {
+  const all = [...(await getRetry(BASE)).toString('utf8').matchAll(/redistrib_(\d+(?:\.\d+)+)\.json/g)].map((m) => m[1].split('.').map(Number));
+  if (!all.length) die(`${BASE} 的目录页里没有 redistrib_<版本>.json`);
+  all.sort((a, b) => { for (let i = 0; i < Math.max(a.length, b.length); i++) { const d = (a[i] || 0) - (b[i] || 0); if (d) return d; } return 0; });
+  return all[all.length - 1].join('.');
 }
 const sha256File = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 
@@ -65,34 +66,36 @@ function mergeInto(src, dst) {   // 把 src 下的内容合并进 dst（同名�
 
 (async () => {
   const t0 = Date.now();
-  fs.mkdirSync(CACHE, { recursive: true });
-  // 1) redistrib json
+  // 1) 版本与它的 redistrib json
+  let VERSION = arg('--version', '');
+  if (!VERSION) { try { VERSION = await latestVersion(); } catch (e) { die(`取不到 CUDA 的版本列表: ${e.message}`); } console.log(`[fetch_cuda] 最新的 CUDA 版本: ${VERSION}`); }
+  const OUT = path.resolve(arg('--out', path.join(KCSIM, 'out', 'cuda-' + VERSION)));
+  const CACHE = path.resolve(arg('--cache', path.join(path.dirname(OUT), 'cuda-dl-' + VERSION)));
+  const listOnly = process.argv.includes('--list');
   const jsonName = `redistrib_${VERSION}.json`;
   console.log(`[fetch_cuda] 下载 ${BASE}${jsonName}`);
   let manifest;
-  try { manifest = JSON.parse((await get(BASE + jsonName)).toString('utf8')); } catch (e) { die(`取不到 ${jsonName}: ${e.message}`); }
-  fs.writeFileSync(path.join(CACHE, jsonName), JSON.stringify(manifest, null, 1));
-  // 2) 各组件：json 里的条目必须与锁定值一致；下载（或复用缓存）后校验大小与 sha256
+  try { manifest = JSON.parse((await getRetry(BASE + jsonName)).toString('utf8')); } catch (e) { die(`取不到 ${jsonName}: ${e.message}`); }
+  if (!listOnly) { fs.mkdirSync(CACHE, { recursive: true }); fs.writeFileSync(path.join(CACHE, jsonName), JSON.stringify(manifest, null, 1)); }
+  // 2) 各组件：下载（或复用缓存）后校验大小与 sha256
   const zips = [];
   for (const comp of COMPONENTS) {
-    const ent = manifest[comp] && manifest[comp][PLATFORM];
+    const ent = manifest[comp] && manifest[comp][PLATFORM], version = (manifest[comp] || {}).version || '';
     if (!ent || !ent.relative_path || !ent.sha256) die(`${jsonName} 里没有 ${comp} 的 ${PLATFORM} 包`);
-    if (lock) {
-      const L = lock[comp];
-      if (ent.relative_path !== L.relative_path || ent.sha256 !== L.sha256) die(`${comp}: ${jsonName} 的条目与锁定值不同（json: ${ent.relative_path} ${ent.sha256}；锁定: ${L.relative_path} ${L.sha256}）`);
-    }
+    if (listOnly) { console.log(`[fetch_cuda] ${comp} ${version}: ${ent.relative_path}（${(Number(ent.size) / 1048576).toFixed(1)} MB）`); continue; }
     const zip = path.join(CACHE, path.basename(ent.relative_path));
     if (fs.existsSync(zip) && sha256File(zip) === ent.sha256) console.log(`[fetch_cuda] ${comp}: 用缓存 ${path.basename(zip)}`);
     else {
       console.log(`[fetch_cuda] ${comp}: 下载 ${ent.relative_path}（${(Number(ent.size) / 1048576).toFixed(1)} MB）`);
-      try { await get(BASE + ent.relative_path, zip); } catch (e) { die(`${comp} 下载失败: ${e.message}`); }
+      try { await getRetry(BASE + ent.relative_path, zip); } catch (e) { die(`${comp} 下载失败: ${e.message}`); }
     }
     const size = fs.statSync(zip).size, sha = sha256File(zip);
     if (ent.size && Number(ent.size) !== size) die(`${comp}: 大小 ${size} 与 json 的 ${ent.size} 不同`);
     if (sha !== ent.sha256) die(`${comp}: sha256 ${sha} 与 json 的 ${ent.sha256} 不同`);
-    console.log(`[fetch_cuda] ${comp}: sha256 校验通过（${ent.version || ''}）`);
-    zips.push({ comp, zip, version: ent.version });
+    console.log(`[fetch_cuda] ${comp}: sha256 校验通过（${version}）`);
+    zips.push({ comp, zip, version });
   }
+  if (listOnly) return;
   // 3) 解压并拼成一个 CUDA 目录（每个压缩包里是 <名字>-archive\{bin,include,lib,nvvm,...}）
   fs.rmSync(OUT, { recursive: true, force: true });
   fs.mkdirSync(OUT, { recursive: true });

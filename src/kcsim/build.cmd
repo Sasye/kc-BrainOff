@@ -69,7 +69,9 @@ rem (renamed node.exe / Electron), so the module never maps another node.exe fro
 cl %CLFLAGS% /LD /Fo:out\build\kcsim_addon.obj /Fe:out\kcsim.node native\addon.cpp /link out\build\node_api.lib delayimp.lib /DELAYLOAD:node.exe /IMPLIB:out\build\kcsim.lib || goto :fail
 
 echo [kcsim] CUDA fat binary ...
-"%NVCC%" -O3 -fmad=false --threads %NVCC_THREADS% --allow-unsupported-compiler -Xcompiler /utf-8 -fatbin -gencode arch=compute_75,code=[sm_75,compute_75] -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 kernel\kernel_cuda.cu -o out\kcsim_kernel.fatbin || goto :fail
+rem An MSVC newer than this CUDA is accepted: --allow-unsupported-compiler skips the check in nvcc, _ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+rem the one in the MSVC STL (error STL1002, "expected CUDA 13.4 or newer" with MSVC 14.52). The kernel uses no STL: the image is the same with it.
+"%NVCC%" -O3 -fmad=false --threads %NVCC_THREADS% --allow-unsupported-compiler -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xcompiler /utf-8 -fatbin -gencode arch=compute_75,code=[sm_75,compute_75] -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 kernel\kernel_cuda.cu -o out\kcsim_kernel.fatbin || goto :fail
 
 if not exist out\kcsim.node ( echo [kcsim] ERROR: out\kcsim.node was not produced & goto :fail )
 if not exist out\kcsim_kernel.fatbin ( echo [kcsim] ERROR: out\kcsim_kernel.fatbin was not produced & goto :fail )

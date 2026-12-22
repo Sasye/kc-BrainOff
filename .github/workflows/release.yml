@@ -22,13 +22,7 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Cache CUDA downloads
-        uses: actions/cache@v4
-        with:
-          path: src/kcsim/out/cuda-dl-13.3.1
-          key: cuda-redist-13.3.1-${{ hashFiles('src/kcsim/ci/fetch_cuda.js') }}
-
-      - name: Fetch CUDA 13.3.1 (nvcc / libnvvm / crt / cudart, sha256-checked)
+      - name: Fetch the newest CUDA compiler (nvcc / libnvvm / crt / cudart, sha256-checked)
         run: node src/kcsim/ci/fetch_cuda.js
 
       - name: Build kcsim.node and the CUDA image
