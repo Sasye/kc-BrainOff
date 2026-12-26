@@ -654,7 +654,10 @@ function aggregateMain(rec, p, from, to, X, maxHp, state) {
     const air = (rec[p + 14] >>> 12) & 7;
     if (reached) {
       v.bossReached++;
-      if (isS) v.bossS++;
+      if (isS) {
+        v.bossS++;
+        if (!(a & 128)) v.bossDayS++; // Boss didNight bit, independent of night nodes en route.
+      }
       if (isA) v.bossA++;
       if (rank <= 3) v.bossB++;
       if (kill) v.bossFlagKill++;
@@ -674,6 +677,7 @@ function aggregateMain(rec, p, from, to, X, maxHp, state) {
     if (tm) {
       tm.bossReach[t] = reached;
       tm.bossS[t] = +isS;
+      tm.bossDayS[t] = +(isS && !(a & 128));
       tm.bossA[t] = +isA;
       tm.bossFlagKill[t] = kill ? 1 : 0;
       tm.resourceCost[t] = resource;

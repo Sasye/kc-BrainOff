@@ -1228,7 +1228,7 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
   let bossAirBattles = 0;
   let offRoutes = 0;
   let retreats = 0;
-  let bossS = 0, bossA = 0, bossB = 0, bossFlagKill = 0;
+  let bossS = 0, bossDayS = 0, bossA = 0, bossB = 0, bossFlagKill = 0;
   let sunkSorties = 0, totalSunkShips = 0;
   let totalFuel = 0, totalAmmo = 0, totalRepFuel = 0, totalRepSteel = 0, totalRepMin = 0, totalJetSteel = 0;
   let totalBaux = 0, totalResCost = 0, totalCompositeCost = 0, totalBuckets = 0, totalDamcon = 0;
@@ -1287,6 +1287,7 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
     ? {
         bossReach: new Uint8Array(trials),
         bossS: new Uint8Array(trials),
+        bossDayS: new Uint8Array(trials),
         bossA: new Uint8Array(trials),
         bossFlagKill: new Uint8Array(trials),
         resourceCost: new Float32Array(trials),
@@ -1350,7 +1351,7 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
   // Wave 125: the loop's totals and collections as one object each -- the segment state, and what kernelSim.aggregateMain adds to.
   function readTotals() {
     return {
-      bossReached, bossAirBattles, offRoutes, retreats, bossS, bossA, bossB, bossFlagKill, sunkSorties,
+      bossReached, bossAirBattles, offRoutes, retreats, bossS, bossDayS, bossA, bossB, bossFlagKill, sunkSorties,
       totalSunkShips, totalFuel, totalAmmo, totalRepFuel, totalRepSteel, totalRepMin, totalJetSteel, totalBaux,
       totalResCost, totalCompositeCost, totalBuckets, totalDamcon, totalSunkRefundFuel, totalSunkRefundAmmo,
       totalGainFuel, totalGainAmmo, totalGainSteel, totalGainBaux, totalGainVal, sumCompCostSq, sumCompCostS,
@@ -1363,7 +1364,7 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
   }
   function restoreTotals(values) {
     ({
-      bossReached, bossAirBattles, offRoutes, retreats, bossS, bossA, bossB, bossFlagKill, sunkSorties,
+      bossReached, bossAirBattles, offRoutes, retreats, bossS, bossDayS, bossA, bossB, bossFlagKill, sunkSorties,
       totalSunkShips, totalFuel, totalAmmo, totalRepFuel, totalRepSteel, totalRepMin, totalJetSteel, totalBaux,
       totalResCost, totalCompositeCost, totalBuckets, totalDamcon, totalSunkRefundFuel, totalSunkRefundAmmo,
       totalGainFuel, totalGainAmmo, totalGainSteel, totalGainBaux, totalGainVal, sumCompCostSq, sumCompCostS,
@@ -1544,7 +1545,10 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
       bossReached++;
       if (r.bossResult) {
         const rk = r.bossResult.rank;
-        if (rk === 'SS' || rk === 'S') { bossS++; isS = 1; }
+        if (rk === 'SS' || rk === 'S') {
+          bossS++; isS = 1;
+          if (!r.bossResult.didNight) bossDayS++;
+        }
         if (rk === 'SS' || rk === 'S' || rk === 'A') { bossA++; isA = 1; }
         if (rk === 'SS' || rk === 'S' || rk === 'A' || rk === 'B') bossB++;
         if (r.bossResult.enemyFlagSunk) { bossFlagKill++; isKill = 1; }
@@ -1572,6 +1576,7 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
     if (trialMetrics) {
       trialMetrics.bossReach[t] = r.reachedBoss ? 1 : 0;
       trialMetrics.bossS[t] = isS;
+      trialMetrics.bossDayS[t] = +(isS && !r.bossResult.didNight);
       trialMetrics.bossA[t] = isA;
       trialMetrics.bossFlagKill[t] = isKill;
       trialMetrics.resourceCost[t] = r.resourceCost;
@@ -1776,6 +1781,7 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
     rates: {
       bossReach: pct(bossReached),
       bossS: pct(bossS),
+      bossDayS: pct(bossDayS),
       bossA: pct(bossA),
       bossB: pct(bossB),
       bossFlagKill: pct(bossFlagKill),
@@ -1920,7 +1926,7 @@ function runMonteCarlo(shipDefs, mapDef, enemyMaster, options = {}) {
   }
   // Addendum A5 / design §3.6: boss node not simulated (enemy combined fleet without engine support) -> boss rank rates null
   if (unsupportedBossTrials) {
-    for (const k of ['bossS', 'bossA', 'bossB', 'bossFlagKill', 'bossSGivenReach']) out.rates[k] = null;
+    for (const k of ['bossS', 'bossDayS', 'bossA', 'bossB', 'bossFlagKill', 'bossSGivenReach']) out.rates[k] = null;
     for (const k of ['bossS', 'bossA', 'bossFlagKill']) { out.ci95[k] = null; out.ci95Bounds[k] = null; }
     out.unsupportedBoss = { node: unsupportedBossNode, reachRate: pct(unsupportedBossTrials) };
     out.unsupportedWarning = `${mapDef.id} Boss ${unsupportedBossNode} 为敌联合舰队，引擎尚未支持，S/A 胜率不可用（仅统计路线、到达率与基地航空队）`;
