@@ -3605,7 +3605,82 @@ const POLISH_SIDE_CV_SHAPE = {
     return ctx.cvShapeGen(cand).map((x) => ({ cand: x.cand, desc: x.desc }));
   },
 };
-const POLISH_SIDE_GROUPS = Object.freeze([POLISH_SIDE_GUNS, POLISH_SIDE_TOUCH, POLISH_SIDE_FLEET_AIR, POLISH_SIDE_ANTI_INSTALL, POLISH_SIDE_XFER, POLISH_SIDE_ORDER,
+
+// Compare complete two-slot changes. A one-slot hill climb can reject the
+// first gun/torpedo before the second one completes a night attack pattern.
+function openingAndSpottingMoves(cand, ctx) {
+  const { pool, mapDef, hqLevel, features, rulesGate } = ctx;
+  const out = [];
+  let used;
+  for (const [j, sl] of cand.slots.entries()) {
+    const ship = sl.ship;
+    const cruiser = ship.stype === STYPE.CL || ship.stype === STYPE.CLT;
+    if (!cruiser && !isBB(ship)) continue;
+    const eq = sl.equipIds.map(pid => pid == null ? null : pool[pid]);
+    const slotsOf = type => eq.flatMap((e, i) => e?.type2 === type ? [i] : []);
+    const propose = (slots, type, label) => {
+      if (!used) used = getUsedPoolIds(cand);
+      const taken = new Set(used);
+      const c = cloneCandidate(cand);
+      const ids = c.slots[j].equipIds;
+      const score = e => (type === ETYPE.TORPEDO ? e.torp : e.fp) * 10 +
+        (e.lv || 0) * 3 + (e.acc || 0) * 2 + calcEquipFitScoreBonus(ship, e);
+      for (const k of slots) {
+        const pid = findBestUnused(pool, taken, ship, e => e.type2 === type, score, k);
+        if (pid < 0) return;
+        ids[k] = pid;
+        taken.add(pid);
+      }
+      if ((rulesGate && !rulesGate(c)) || candLoSShort(c, pool, mapDef, hqLevel, features)) return;
+      out.push({ cand: c, desc: ship.name + ' ' + label });
+    };
+    if (cruiser) {
+      const subs = slotsOf(ETYPE.MIDGET_SUB);
+      if (!subs.length) continue;
+      const guns = [...slotsOf(ETYPE.MEDIUM_GUN), ...slotsOf(ETYPE.SMALL_GUN)];
+      const torps = slotsOf(ETYPE.TORPEDO);
+      // A three-slot cruiser can already have a complete kit (including
+      // a lookout in the expansion). Compare the other pair in one step.
+      if (eq.length === 3 && subs.length === 1) {
+        if (guns.length === 2) propose(guns, ETYPE.TORPEDO, '甲标＋双鱼雷');
+        if (torps.length === 2) propose(torps, ETYPE.MEDIUM_GUN, '甲标＋双主炮');
+      }
+      // One midget enables opening fire. Keep the strongest; the others
+      // still contribute torpedo stats, so retain that option in the race.
+      const power = k => (eq[k].torp || 0) * 10 + (eq[k].lv || 0) * 3 + (eq[k].acc || 0);
+      subs.sort((a, b) => power(b) - power(a));
+      const flex = [...subs.slice(1), ...slotsOf(ETYPE.LOOKOUT)];
+      if (!flex.length) continue;
+      if (torps.length < 2) {
+        if (!torps.length && flex.length >= 2) propose(flex.slice(0, 2), ETYPE.TORPEDO, '甲标＋双鱼雷');
+        for (const k of new Set([flex[0], flex[flex.length - 1]])) {
+          propose([k], ETYPE.TORPEDO, '保留开幕雷，第' + (k + 1) + '格换鱼雷');
+        }
+      }
+      if (flex.length >= 2 && !guns.length) {
+        propose(flex.slice(0, 2), ETYPE.MEDIUM_GUN, '甲标＋双主炮');
+      }
+    } else if (slotsOf(ETYPE.LARGE_GUN).length >= 2 &&
+        !slotsOf(ETYPE.AP_SHELL).length && candExItem(sl, pool, ctx.exJoint)?.type2 !== ETYPE.AP_SHELL) {
+      // Preserve a live scout, night scouts, bombers and fighters. Try
+      // the smallest occupied daytime scout slot first.
+      const scouts = slotsOf(ETYPE.SEAPLANE_RECON).filter(k => ship.slotPlanes[k] > 0);
+      if (scouts.length < 2) continue;
+      const day = scouts.filter(k => !isNightRecon(eq[k]));
+      day.sort((a, b) => ship.slotPlanes[a] - ship.slotPlanes[b] || eq[a].los - eq[b].los);
+      if (day.length) propose([day[0]], ETYPE.AP_SHELL, '保留水侦，换彻甲弹');
+    }
+  }
+  return out;
+}
+
+const POLISH_SIDE_OPENING = {
+  key: 'openingSpotting', label: '开幕雷与弹着', keep: [4, 3, 2],
+  on: (constraints, ctx) => constraints.polishOpeningSpotting !== false && !ctx.features.isPureASWMap,
+  gen: openingAndSpottingMoves,
+};
+
+const POLISH_SIDE_GROUPS = Object.freeze([POLISH_SIDE_GUNS, POLISH_SIDE_OPENING, POLISH_SIDE_TOUCH, POLISH_SIDE_FLEET_AIR, POLISH_SIDE_ANTI_INSTALL, POLISH_SIDE_XFER, POLISH_SIDE_ORDER,
   POLISH_SIDE_CXFER, POLISH_SIDE_CROSS, POLISH_SIDE_SWAP_KIT, POLISH_SIDE_CROSS_BUCKET, POLISH_SIDE_KIT_EXCHANGE, POLISH_SIDE_SURPLUS,
   POLISH_SIDE_AI_CONC, POLISH_SIDE_ROLE_REDO, POLISH_SIDE_CV_SHAPE]); // (Wave 111b; Wave 115: swapKit; Wave 116: xbucket / xchg / surplus / conc; 9 B: roleRedo)
 
