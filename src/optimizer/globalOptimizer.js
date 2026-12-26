@@ -4820,8 +4820,10 @@ function runMultiStart(mapId, port, constraints, n) {
       const fit = (limitMs - spentMs - MULTI_START.pickSetupMs) / (1.1 * Math.max(1e-4, res0._export.simMsPerSortie || 0) * ok.length);
       sampleTrials = fit >= MULTI_START.pickMinTrials ? Math.min(MULTI_START.trials, Math.floor(fit)) : 0;
     }
-    const ev = !sampleTrials ? null : optimizeGlobalForMap(mapId, port, { ...plain, multiStart: 1,
-      _evalCands: { cands: ok.map((i) => runs[i].res._export.top[0]), trials: sampleTrials, seed: (seed0 ^ MULTI_START.evalSalt) >>> 0, poolSig: runs[ok[0]].res._export.poolSig, mainRecord: true } });
+    // This common sample only runs the native simulator. No route census,
+    // equipment workers or CPU throughput calibration are needed a second time.
+    const ev = !sampleTrials ? null : optimizeGlobalForMap(mapId, port, { ...plain, multiStart: 1, _mcPool: null, speedScale: false,
+      _evalCands: { cands: ok.map((i) => runs[i].res._export.top[0]), trials: sampleTrials, seed: (seed0 ^ MULTI_START.evalSalt) >>> 0, poolSig: runs[ok[0]].res._export.poolSig, mainRecord: true, pickOnly: true } });
     const rows = ok.map((i, j) => (ev ? { i, scalar: ev.results[j].scalar, rates: ev.results[j].rates }
       : { i, scalar: objectiveScalar(runs[i].res.top[0].result, objective, constraints), rates: runs[i].res.top[0].result.rates }));
     for (const r of rows) scores[r.i] = r.scalar;
@@ -5610,6 +5612,36 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
   };
   // Batch-evaluate requests [{cand, trials, seed, collect}] into evalCache (Block 9 B: compiled batches on the kernel)
   const prefetch = (reqs) => { if (reqs.length) prefetchKernel(reqs); };
+  // Only for fresh final samples. A regular evaluation may be resumed later
+  // and must never see one of these reduced results in evalCache.
+  let reducedEvals = 0;
+  const bossSamples = (cands, trials, sd, mode) => {
+    const byKey = new Map(), jobs = [];
+    const order = cands.map((cand) => {
+      legalizeCandidateSlots(cand, pool);
+      const key = evalKey(cand, trials, sd, true);
+      if (!byKey.has(key)) {
+        byKey.set(key, jobs.length);
+        jobs.push({ equipped: materializeCandidate(cand, pool), opts: mcOptions(cand, trials, sd, true) });
+      }
+      return byKey.get(key);
+    });
+    const start = nowMs();
+    const rows = KS.runManyKernel(jobs, mapDef, ENEMIES, { report: false, bossSample: mode });
+    const dt = nowMs() - start, sorties = jobs.length * trials;
+    reducedEvals += jobs.length;
+    totalSimWallMs += dt;
+    telSorties += sorties;
+    totalSimSorties += sorties;
+    parStats.simulatedSorties += sorties;
+    parStats.jobSorties += sorties;
+    parStats.jobs += jobs.length;
+    parStats.batches++;
+    parStats.batchWallMs += dt;
+    clock.charge(sorties);
+    return order.map((i) => rows[i]);
+  };
+  const fastBoss = objective === 'bossS' && !Object.values(mapDef.nodes).some((n) => n.unsupported);
   // (Wave 125: the short screens -- up to 400 trials, no wall cap -- fill a whole kernel batch; the speculative width of Stage 3 and
   // runs under a wall cap, whose deadline is read between batches, keep the half)
   const prefetchChunk = (trials) => trials <= 400 && (givenCapMs == null || givenCapMs === Infinity) &&
@@ -5653,6 +5685,10 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
     });
     const trials = Number(spec.trials);
     const sd = Number(spec.seed) >>> 0;
+    if (spec.pickOnly && spec.mainRecord && fastBoss) {
+      const results = bossSamples(cands, trials, sd, 'rates').map(({ rates }) => ({ rates, scalar: rates.bossS }));
+      return { mode: 'evalCands', mapId, poolSig: sigNow, trials, seed: sd, results };
+    }
     prefetch(cands.map((cand) => ({ cand, trials, seed: sd, collect: true })));
     const results = cands.map((cand) => {
       const r = evaluate(cand, trials, sd, true);
@@ -12269,6 +12305,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
   let loadoutTie = null;
   if (objective === 'bossS' && top.length && !constraints._unionBranch && !zeroSRank
     && !features.isPureASWMap && !truncatedByWallClock && effFinalTrials >= 1000) {
+    const started = nowMs(), beforeSorties = parStats.simulatedSorties;
     const base = top[0]._cand;
     const uncontested = base.slots.some((sl) => isCarrier(sl.ship)) &&
       routeMaxEnemyAirPower(materializeCandidate(base, pool), mapDef, hqLevel, gaugePhase, false,
@@ -12282,8 +12319,10 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
       const compare = (list, trials, salt) => {
         const sd = (seed ^ salt) >>> 0;
         const batch = [base, ...list.map((v) => v.cand)];
-        prefetch(batch.map((cand) => ({ cand, trials, seed: sd, collect: true })));
-        const [ref, ...ev] = batch.map((cand) => evaluate(cand, trials, sd, true).trialMetrics);
+        if (!fastBoss) prefetch(batch.map((cand) => ({ cand, trials, seed: sd, collect: true })));
+        const results = fastBoss ? bossSamples(batch, trials, sd, subs ? 'paired' : 'pairedCost')
+          : batch.map((cand) => evaluate(cand, trials, sd, true));
+        const [ref, ...ev] = results.map((r) => r.trialMetrics);
         return list.map((v, i) => ({ ...v, gain: loadoutGain(ref, ev[i], v.preferOnTie, subs) }))
           .filter((v) => v.gain).sort((a, b) => b.gain.priority - a.gain.priority || b.gain.delta - a.gain.delta);
       };
@@ -12309,6 +12348,8 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
           Object.assign(loadoutTie, { promoted: true, candidate: win.name, ...win.gain });
         }
       }
+      loadoutTie.ms = nowMs() - started;
+      loadoutTie.extraSorties = parStats.simulatedSorties - beforeSorties;
     }
   }
   // Wave 26: current loadout of the fixed roster vs #1, paired on the Pass B report seed (top1's report-seed evaluation is cached)
@@ -12779,7 +12820,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
       effectiveFinalTrials: effFinalTrials,
       viableSkeletons: viableSkeletons.length,
       routeCensusBySize,
-      evaluatedConfigs: consumed.size,
+      evaluatedConfigs: consumed.size + reducedEvals,
       stage3Mode,
       stage3Race: stage3Mode === 'greedy' ? undefined : { sorties: raceSorties, budget: RACE.sortieBudget },
       parallel: mcPool || parStats.fallback ? { workers: mcPool ? mcPool.size : 0, ...parStats, speculativeExtraEvals: evalCache.size - consumed.size } : undefined,

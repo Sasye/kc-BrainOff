@@ -131,3 +131,40 @@ test('main, report and resumed day S match the no-night control on every sortie'
     }
   } finally { KS.closeAll(); }
 });
+
+test('lean final comparisons match the normal kernel for every candidate and trial', () => {
+  const fleet = [961, 144, 578, 537].map((id) => ship(id, { equips: inventory(122, 122, 315) }));
+  const opts = { trials: 2048, seed: 71242, hqLevel: 100, useEmpirical: false, collectTrials: true,
+    nightOnBoss: true, fullHpStart: true, condOverride: 49, retreatOnTaiha: true };
+  const jobs = [1, 4].map((formation) => ({ equipped: fleet, opts: { ...opts, formation } }));
+  const run = (bossSample) => KS.runManyKernel(jobs, MAPS['1-2'], ENEMIES, { report: false, bossSample });
+  try {
+    const ref = run();
+    for (const mode of ['rates', 'paired', 'pairedCost']) {
+      run(mode).forEach((r, i) => {
+        if (mode === 'rates') {
+          for (const k of ['bossReach', 'bossS', 'bossA', 'bossDayS']) assert.equal(r.rates[k], ref[i].rates[k]);
+        } else {
+          for (const k of ['bossReach', 'bossS', 'bossDayS']) assert.deepEqual(r.trialMetrics[k], ref[i].trialMetrics[k]);
+          if (mode === 'pairedCost') assert.deepEqual(r.trialMetrics.compositeCost, ref[i].trialMetrics.compositeCost);
+          else assert.equal(r.trialMetrics.compositeCost, undefined);
+        }
+      });
+    }
+  } finally { KS.closeAll(); }
+});
+
+test('partial starts capture the original HP and supplies before a ship is reset', () => {
+  const d = ship(961, { equips: inventory(122, 122, 315) });
+  d.hp -= 4;
+  d.fuelPct = 60;
+  d.ammoPct = 80;
+  const compile = (fullHpStart) => KS.compile(MAPS['1-2'], [{ ships: [d], formation: 1 }],
+    { fullHpStart, hqLevel: 100, useEmpirical: false }).meta[0].start;
+  assert.equal(compile(true), null);
+  const [st] = compile(false);
+  assert.equal(st.hp, d.maxHp - 4);
+  assert.equal(st.hp, d.hp);
+  assert.equal(st.fuel, Math.round(st.fuelMax * 0.6));
+  assert.equal(st.ammo, Math.round(st.ammoMax * 0.8));
+});

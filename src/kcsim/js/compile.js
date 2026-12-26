@@ -2095,6 +2095,17 @@ function shipCacheOf(mapCtx) {
 function shipCacheStats(mapCtx) { const c = SHIP_CACHE.get(mapCtx); return c ? { entries: c.map.size, bytes: c.bytes, nums: c.nums, hits: c.hits, misses: c.misses, skipped: c.skipped, big: c.big, maxBytes: SHIP_CACHE_BYTES } : null; }
 function clearShipCache(mapCtx) { const c = SHIP_CACHE.get(mapCtx); if (c) { c.map.clear(); c.nums = 0; c.bytes = 0; } }
 const NC = Symbol('不可缓存');
+// Field names repeat across every ship and every slot. Cache only their
+// encoded spelling, never the values or mutable object identities.
+const encodedFields = new Map();
+function fieldPrefix(k) {
+  let prefix = encodedFields.get(k);
+  if (prefix === undefined) {
+    prefix = JSON.stringify(k) + ':';
+    if (encodedFields.size < 512 && k.length <= 128) encodedFields.set(k, prefix);
+  }
+  return prefix;
+}
 function serKey(v, depth, out) {
   switch (typeof v) {
     case 'number': out.push(Object.is(v, -0) ? 'n-0' : 'n' + v); return;
@@ -2113,7 +2124,7 @@ function serKey(v, depth, out) {
       if (pr !== Object.prototype && pr !== null) throw NC;   // （Set / Map / 类实例 / 类型数组：不缓存）
       if (Object.getOwnPropertySymbols(v).length) throw NC;
       out.push('{');
-      for (const k of Object.keys(v)) { out.push(JSON.stringify(k), ':'); serKey(v[k], depth + 1, out); out.push(','); }
+      for (const k of Object.keys(v)) { out.push(fieldPrefix(k)); serKey(v[k], depth + 1, out); out.push(','); }
       out.push('}'); return;
     }
     default: throw NC;   // 函数 / Symbol
@@ -2607,8 +2618,15 @@ function compileLoadouts(mapCtx, loadouts, lopts = {}) {
     // 没给就是最大 HP），油弹 = shipDefs 的 fuelPct / ammoPct（没给就是 100），不重置成满；士气照旧（shipDefs 的 cond，或 condOverride）。
     // 编译用的舰（下面的 fleet）仍按满状态编：各舰的参数块与 HP / 油弹无关（受伤 / 消耗后的规则本来就由内核按当时的值现算）；出发时的值另写进 L_ST
     const fullStart = PV ? true : ((lo.fullHpStart !== undefined ? lo.fullHpStart : opts.fullHpStart) !== false);
-    const start0 = lo.ships.map((d) => { const c = C.cloneShipForSortie(d, false); return { hp: c.hp, maxHp: c.maxHp, fuelPct: d.fuelPct != null ? d.fuelPct : 100, ammoPct: d.ammoPct != null ? d.ammoPct : 100 }; });
-    const fleet = lo.ships.map((d) => { const c = C.cloneShipForSortie(d, false); c.hp = c.maxHp; c.fuelPct = 100; c.ammoPct = 100; if (PV) { c._practice = true; if (lo._pv.cond != null) c.cond = lo._pv.cond; } else if (condOv != null) c.cond = condOv; return c; });
+    const start0 = fullStart ? null : [];
+    const fleet = lo.ships.map((d) => {
+      const c = C.cloneShipForSortie(d, false);
+      if (start0) start0.push({ hp: c.hp, maxHp: c.maxHp, fuelPct: d.fuelPct ?? 100, ammoPct: d.ammoPct ?? 100 });
+      c.hp = c.maxHp; c.fuelPct = 100; c.ammoPct = 100;
+      if (PV) { c._practice = true; if (lo._pv.cond != null) c.cond = lo._pv.cond; }
+      else if (condOv != null) c.cond = condOv;
+      return c;
+    });
     fleet.forEach((s, i) => { s.slotPos = i; s.isFlagship = i === 0; });
     if (fleet.length < 1 || fleet.length > 6) throw unsupported(`我方舰数 ${fleet.length}`);
     const startTaihaEscort = !fullStart && start0.some((x, i) => i > 0 && 4 * x.hp <= x.maxHp);
