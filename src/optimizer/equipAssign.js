@@ -115,6 +115,48 @@ function nightPlaneGain(ship, slotIdx, e) {
 const isNightCls = (key) => /:n/.test(String(key));
 // (geminireview3 §102-3: entry.night === false = the ship cannot attack at night with it, the day value only; without the flag the old sum)
 const planeValueOf = (ship, slotIdx, e, entry) => planeSlotValue(ship, slotIdx, e) + (entry && entry.night === false ? 0 : nightPlaneSlotValue(ship, slotIdx, e));
+
+// One alternative for the simulator. Keep the fighter count, recon, FBA types
+// and night kit of each carrier. First move held planes across roles on that
+// hull, then match ordinary bombers against the fleet's held AND spare copies.
+function carrierStrikePlan(slots, pool, used, { subs = false, install = false, torpOnly = false } = {}) {
+  const rows = [];
+  const choices = [];
+  const bomber = (e) => e && (e.type2 === ETYPE.TORP_BOMBER || e.type2 === ETYPE.DIVE_BOMBER);
+  const ordinary = (e) => bomber(e) && (!torpOnly || e.type2 === ETYPE.TORP_BOMBER) && !nightPlaneKind(e) && !NOAP_IDS.has(e.id);
+  const value = (ship, k, e) => {
+    if (!bomber(e)) return 0;
+    const strike = planeSlotValue(ship, k, e) * (e.type2 === ETYPE.TORP_BOMBER ? 1.15 : 1);
+    return strike * (1 + 0.05 * (e.alv || 0) / 7) + (e.acc || 0) + (e.alv || 0) * 0.5;
+  };
+  const role = (e) => (subs || install) ? stage3SlotClass(e) : e.type2;
+  for (const { ship, equipIds } of slots) {
+    if (![STYPE.CV, STYPE.CVB, STYPE.CVL].includes(ship.stype)) continue;
+    const night = nightCapable(ship, equipIds.map((p) => pool[p]));
+    const local = [];
+    equipIds.forEach((cur, k) => {
+      const e = pool[cur];
+      if (!e || !(ship.slotPlanes?.[k] > 0) || NOAP_IDS.has(e.id) || (torpOnly && !ordinary(e))) return;
+      if (!bomber(e) && e.type2 !== ETYPE.CARRIER_RECON && e.type2 !== ETYPE.CARRIER_RECON_2) return;
+      local.push({ k, cur, allowed: (p) => canEquipInSlot(ship, pool[p], k),
+        score: (p) => value(ship, k, pool[p]) + (night ? nightPlaneGain(ship, k, pool[p]) : 0) });
+    });
+    const order = optimalAssignment(local, local.map((r) => r.cur));
+    local.forEach(({ k }, i) => {
+      const cur = order.assign[i];
+      equipIds[k] = cur;
+      if (!ordinary(pool[cur])) return;
+      const cls = role(pool[cur]);
+      rows.push({ equipIds, k, cur, allowed: (p) => role(pool[p]) === cls && canEquipInSlot(ship, pool[p], k),
+        score: (p) => value(ship, k, pool[p]) });
+      choices.push(cur);
+    });
+  }
+  if (!rows.length) return;
+  pool.forEach((e, p) => { if (!used.has(p) && ordinary(e)) choices.push(p); });
+  const pick = optimalAssignment(rows, choices);
+  rows.forEach(({ equipIds, k }, i) => { equipIds[k] = pick.assign[i]; });
+}
 function permutationOpts(key) {
   return isNightCls(key) ? { valueFn: planeValueOf, apGuard: true } : { apGuard: !PLANE_FTR_CLS.test(key) };
 }
@@ -1003,13 +1045,23 @@ const isSubRadar = (e) => !!e && e.type2 === ETYPE.SUB_RADAR;
 const isAmpTank = (e) => !!e && (e.type2 === ETYPE.AMP_TANK || AMP_TANK_IDS.has(e.id));
 const subTorpScore = (e) => (e.torp || 0) * 10 + (e.acc || 0) * 2 + (e.lv || 0) * 3;
 const SUB_MODES = ['auto', 'torp', 'midget', 'ci2', 'install'];
+// Whole-fleet SSV alternatives. A scout's contact value can mask the benefit of
+// multiple simultaneous strikes when the local search changes one boat at a time.
+const SSV_PROFILES = { bomb: '潜母水爆', mixed: '潜母水爆+鱼雷', torp: '潜母鱼雷' };
 function subLoadout(ship, n, pick, opts = {}) {
   const mode = opts.mode || 'auto';
   const out = new Array(n).fill(null);
   const free = [];
+  const strike = mode === 'bomb' || mode === 'mixed';
+  const caps = ship && ship.slotPlanes || [];
+  const large = mode === 'mixed' ? caps.indexOf(Math.max(0, ...caps)) : -1;
   for (let k = 0; k < n; k++) {
     const planes = ship && ship.stype === STYPE.SSV ? ((ship.slotPlanes || [])[k] || 0) : 0;
-    if (planes > 0 && opts.seaScore && mode !== 'torp') {
+    if (planes > 0 && strike && (mode === 'bomb' || k === large)) {
+      const tok = pick((e) => e.type2 === ETYPE.SEAPLANE_BOMBER && canEquipInSlot(ship, e, k),
+        (e) => planeSlotValue(ship, k, e) + (e.alv || 0) * 0.5 + (e.acc || 0) * 0.3);
+      if (tok != null) { out[k] = tok; continue; }
+    } else if (!strike && planes > 0 && opts.seaScore && mode !== 'torp') {
       const tok = pick((e) => SEAPLANE_TYPES.has(e.type2) && opts.seaScore(k, e) > 0, (e) => opts.seaScore(k, e));
       if (tok != null) { out[k] = tok; continue; }
     }
@@ -1038,6 +1090,11 @@ function subLoadout(ship, n, pick, opts = {}) {
         }
       }
     }
+  }
+  // For the explicit SSV alternatives, compare actual torpedoes before
+  // falling back to spare midgets. The standard kit still compares both.
+  if (strike || (mode === 'torp' && ship.stype === STYPE.SSV)) {
+    while (free.length && put(take(isSubTorp, subTorpScore))) { /* actual torpedoes */ }
   }
   // best torpedoes; Wave 46b: a midget sub left over (after the AV / CLT roles and the low-level subs) counts as a torpedo by its
   // torpedo value (甲標的 甲型 torp 12 > 61cm 四連装(酸素) 10)
@@ -2237,8 +2294,8 @@ module.exports = {
   auxLoadout, auxAswPlaneOk, anchorageRepairNote, innateRepairFacilities, // Wave 42
   rangeGuard, auxSlotRangeGuardOf, auxModeLoadout, AUX_MODES, AUX_RANGE_MODES, // Wave 65 (65b: AUX_RANGE_MODES)
   oaswRule, oaswAssignment, oaswCount, isAswItem, isSonarItem, ASW_ROLE_STYPES, OASW_NODE_BUDGET, OASW_TUPLE_BUDGET, // Wave 39 (budgets: Wave 48 tests)
-  PLANE_STAT, planeSlotValue, planeAggregateGuard, lbasReservedIds,
-  SUB_STYPES, SUB_MODES, subLoadout, isMidgetSub, isLateSubTorp, isSubRadar, isAmpTank, // Wave 46
+  PLANE_STAT, planeSlotValue, planeAggregateGuard, lbasReservedIds, carrierStrikePlan,
+  SUB_STYPES, SUB_MODES, SSV_PROFILES, subLoadout, isMidgetSub, isLateSubTorp, isSubRadar, isAmpTank, // Wave 46
   planePermutation, planeGroups, permuteCandidatePlanes, PLANE_FTR_CLS, nightPlaneSlotValue, planeValueOf, permutationOpts, // Wave 49
   slotMatchOk, slotsFitWith, slotsFitAdd, legalizeSlots, fillEmptySlots, // Wave 51
   FIFTH_SLOT_STYPES, // Wave 88

@@ -1913,7 +1913,8 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   for (const s of result.filter((x) => EA.SUB_STYPES.has(x.stype)).sort((a, b) => ((a.lv || 0) < 10 ? 0 : 1) - ((b.lv || 0) < 10 ? 0 : 1))) {
     const exOk = jointEx && !s.exEquip && EA.exSlotOpened({ ...s, exEquip: portExOf.get(s) || null });
     const arr = EA.subLoadout(s, s.slotCount, (pred, sc) => takeBest(s, pred, sc), {
-      mode: 'auto', bossInstall: !!traits.bossHasInstallation, bossInstallMain,
+      mode: s.stype === STYPE.SSV && s.lv >= 10 && !traits.bossHasInstallation ? profile.ssvMode || 'auto' : 'auto',
+      bossInstall: !!traits.bossHasInstallation, bossInstallMain,
       ...(aiEngine ? { ampScore: (e) => AI.aiValue(s, [e], null, aiTargets, aiForm) } : {}), // (§92 C: the amphibious tank by the engine's value)
       seaScore: (k, e) => EA.seaplaneValue(s, k, e, seaCtx),
       exPick: exOk ? (pred, sc) => {
@@ -2818,6 +2819,16 @@ function autoEquipFleet(baseShips, mapDef, warehouse, hqLevel, profile = {}) {
   // Wave 51: final per-slot arrangement (night aux / LoS / OASW / reassignment steps write fixed slots or move items across ships)
   for (const s of result) legalizeShip(s, true);
   if (!profile.noEquipReassign) permutePlanes(true);
+  if (profile.carrierStrike) {
+    const slots = result.map((ship) => ({ ship, equipIds: ship.equips.map((e) => e ? e._uid : null) }));
+    const used = new Set(profile.reservedUids || []);
+    for (const { ship, equipIds } of slots) {
+      for (const id of equipIds) if (id != null) used.add(id);
+      if (ship.exEquip) used.add(ship.exEquip._uid);
+    }
+    EA.carrierStrikePlan(slots, pool, used, { subs: !!seaMap.subs, install: !!traits.hasInstallation });
+    for (const { ship, equipIds } of slots) if (isNightCarrierHull(ship)) ship.equips = equipIds.map((id) => pool[id] || null);
+  }
   // Wave 35: exEquipAdded = the ex item is not the port's own (CLI / UI show 增设新增); keep mode leaves the field unset
   if (jointEx) {
     for (const s of result) s.exEquipAdded = !!(s.exEquip && !EA.samePortItem({ exEquip: portExOf.get(s) || null }, s.exEquip));
@@ -3561,6 +3572,12 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
     && archetypes.some((a) => a.ships.some((s) => EA.DA_CRUISER_STYPES.has(s.stype) && (s.slotCount || 0) >= 3 && whMidgets.some((e) => canEquip(s, e))))) {
     profiles.push({ ...profiles[0], name: `${profiles[0].name}+巡洋舰不带甲标`, cruiserMidget: false });
   }
+  if (!isPureASWMap && archetypes.some((a) => a.ships.some(isNightCarrierHull))) {
+    profiles.push({ ...profiles[0], name: '空母攻击机大格', carrierStrike: true });
+  }
+  if (!isPureASWMap && !traits.bossHasInstallation && archetypes.some((a) => a.ships.some((s) => s.stype === STYPE.SSV && s.lv >= 10))) {
+    for (const [ssvMode, name] of Object.entries(EA.SSV_PROFILES)) profiles.push({ ...profiles[0], name, ssvMode });
+  }
   // Wave 117 (geminireview3 §98-1): an archetype with a destroyer of luck >= 40 (isHighLuckDD) on a surface map -> the first
   // profile also with that destroyer on two guns + radar (profile.ddNoTCI; every profile's default is her torpedo cut-in), so
   // the simulation chooses between them. constraints.ddLuckProfiles: false = none.
@@ -3721,6 +3738,8 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
   const itemSig = (it) => `${it.equipped.map((x) => `${x.rosterId}[${x.equips.map((e) => (e ? e._uid : '_')).join(',')}]${x.exEquip ? x.exEquip._uid : ''}`).join('|')}@${it.prof.formation || 1}${JSON.stringify(it.nodeFormations)}`;
   for (const { arch, profs } of screenJobs) {
     for (const prof of (tpObjT ? tpTemplateProfs(arch.ships, profs) : profs)) {
+      if (prof.carrierStrike && !arch.ships.some(isNightCarrierHull)) continue;
+      if (prof.ssvMode && !arch.ships.some((s) => s.stype === STYPE.SSV && s.lv >= 10)) continue;
       const it = buildScreenItem(arch, prof);
       if (it && itemSigs) {
         const sg = itemSig(it);
@@ -3765,7 +3784,10 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
     if (hsItems.length) pushScreened(hsItems, runMany(hsItems));
   }
 
-  screened.sort((a, b) => b.score - a.score || b.res.rates.bossA - a.res.rates.bossA || b.res.rates.bossReach - a.res.rates.bossReach);
+  const breakTie = (a, b) => objective === 'bossS' && a.bossS > 0
+    ? b.bossReach - a.bossReach || b.bossDayS - a.bossDayS || b.bossA - a.bossA
+    : b.bossA - a.bossA || b.bossReach - a.bossReach;
+  screened.sort((a, b) => b.score - a.score || breakTie(a.res.rates, b.res.rates));
 
   // Deduplicate top candidates by exact ship+equip signature
   const deduped = [];
@@ -3837,8 +3859,7 @@ function optimizeForMapImpl(mapId, port, constraints = {}) {
     const ranked = deduped.map((item, i) => ({ item, rk: rks[i] }));
     ranked.sort((a, b) => (
       valueOf(b.rk) - valueOf(a.rk)
-      || b.rk.rates.bossA - a.rk.rates.bossA
-      || b.rk.rates.bossReach - a.rk.rates.bossReach
+      || breakTie(a.rk.rates, b.rk.rates)
     ));
     const top1ReachA = lowValOf(ranked[0].rk);
     const kept = ranked.filter((x, i) => i === 0 || !lowReach(lowValOf(x.rk), top1ReachA));

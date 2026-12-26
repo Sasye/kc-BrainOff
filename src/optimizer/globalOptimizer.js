@@ -3605,7 +3605,82 @@ const POLISH_SIDE_CV_SHAPE = {
     return ctx.cvShapeGen(cand).map((x) => ({ cand: x.cand, desc: x.desc }));
   },
 };
-const POLISH_SIDE_GROUPS = Object.freeze([POLISH_SIDE_GUNS, POLISH_SIDE_TOUCH, POLISH_SIDE_FLEET_AIR, POLISH_SIDE_ANTI_INSTALL, POLISH_SIDE_XFER, POLISH_SIDE_ORDER,
+
+// Compare complete two-slot changes. A one-slot hill climb can reject the
+// first gun/torpedo before the second one completes a night attack pattern.
+function openingAndSpottingMoves(cand, ctx) {
+  const { pool, mapDef, hqLevel, features, rulesGate } = ctx;
+  const out = [];
+  let used;
+  for (const [j, sl] of cand.slots.entries()) {
+    const ship = sl.ship;
+    const cruiser = ship.stype === STYPE.CL || ship.stype === STYPE.CLT;
+    if (!cruiser && !isBB(ship)) continue;
+    const eq = sl.equipIds.map(pid => pid == null ? null : pool[pid]);
+    const slotsOf = type => eq.flatMap((e, i) => e?.type2 === type ? [i] : []);
+    const propose = (slots, type, label) => {
+      if (!used) used = getUsedPoolIds(cand);
+      const taken = new Set(used);
+      const c = cloneCandidate(cand);
+      const ids = c.slots[j].equipIds;
+      const score = e => (type === ETYPE.TORPEDO ? e.torp : e.fp) * 10 +
+        (e.lv || 0) * 3 + (e.acc || 0) * 2 + calcEquipFitScoreBonus(ship, e);
+      for (const k of slots) {
+        const pid = findBestUnused(pool, taken, ship, e => e.type2 === type, score, k);
+        if (pid < 0) return;
+        ids[k] = pid;
+        taken.add(pid);
+      }
+      if ((rulesGate && !rulesGate(c)) || candLoSShort(c, pool, mapDef, hqLevel, features)) return;
+      out.push({ cand: c, desc: ship.name + ' ' + label });
+    };
+    if (cruiser) {
+      const subs = slotsOf(ETYPE.MIDGET_SUB);
+      if (!subs.length) continue;
+      const guns = [...slotsOf(ETYPE.MEDIUM_GUN), ...slotsOf(ETYPE.SMALL_GUN)];
+      const torps = slotsOf(ETYPE.TORPEDO);
+      // A three-slot cruiser can already have a complete kit (including
+      // a lookout in the expansion). Compare the other pair in one step.
+      if (eq.length === 3 && subs.length === 1) {
+        if (guns.length === 2) propose(guns, ETYPE.TORPEDO, '甲标＋双鱼雷');
+        if (torps.length === 2) propose(torps, ETYPE.MEDIUM_GUN, '甲标＋双主炮');
+      }
+      // One midget enables opening fire. Keep the strongest; the others
+      // still contribute torpedo stats, so retain that option in the race.
+      const power = k => (eq[k].torp || 0) * 10 + (eq[k].lv || 0) * 3 + (eq[k].acc || 0);
+      subs.sort((a, b) => power(b) - power(a));
+      const flex = [...subs.slice(1), ...slotsOf(ETYPE.LOOKOUT)];
+      if (!flex.length) continue;
+      if (torps.length < 2) {
+        if (!torps.length && flex.length >= 2) propose(flex.slice(0, 2), ETYPE.TORPEDO, '甲标＋双鱼雷');
+        for (const k of new Set([flex[0], flex[flex.length - 1]])) {
+          propose([k], ETYPE.TORPEDO, '保留开幕雷，第' + (k + 1) + '格换鱼雷');
+        }
+      }
+      if (flex.length >= 2 && !guns.length) {
+        propose(flex.slice(0, 2), ETYPE.MEDIUM_GUN, '甲标＋双主炮');
+      }
+    } else if (slotsOf(ETYPE.LARGE_GUN).length >= 2 &&
+        !slotsOf(ETYPE.AP_SHELL).length && candExItem(sl, pool, ctx.exJoint)?.type2 !== ETYPE.AP_SHELL) {
+      // Preserve a live scout, night scouts, bombers and fighters. Try
+      // the smallest occupied daytime scout slot first.
+      const scouts = slotsOf(ETYPE.SEAPLANE_RECON).filter(k => ship.slotPlanes[k] > 0);
+      if (scouts.length < 2) continue;
+      const day = scouts.filter(k => !isNightRecon(eq[k]));
+      day.sort((a, b) => ship.slotPlanes[a] - ship.slotPlanes[b] || eq[a].los - eq[b].los);
+      if (day.length) propose([day[0]], ETYPE.AP_SHELL, '保留水侦，换彻甲弹');
+    }
+  }
+  return out;
+}
+
+const POLISH_SIDE_OPENING = {
+  key: 'openingSpotting', label: '开幕雷与弹着', keep: [4, 3, 2],
+  on: (constraints, ctx) => constraints.polishOpeningSpotting !== false && !ctx.features.isPureASWMap,
+  gen: openingAndSpottingMoves,
+};
+
+const POLISH_SIDE_GROUPS = Object.freeze([POLISH_SIDE_GUNS, POLISH_SIDE_OPENING, POLISH_SIDE_TOUCH, POLISH_SIDE_FLEET_AIR, POLISH_SIDE_ANTI_INSTALL, POLISH_SIDE_XFER, POLISH_SIDE_ORDER,
   POLISH_SIDE_CXFER, POLISH_SIDE_CROSS, POLISH_SIDE_SWAP_KIT, POLISH_SIDE_CROSS_BUCKET, POLISH_SIDE_KIT_EXCHANGE, POLISH_SIDE_SURPLUS,
   POLISH_SIDE_AI_CONC, POLISH_SIDE_ROLE_REDO, POLISH_SIDE_CV_SHAPE]); // (Wave 111b; Wave 115: swapKit; Wave 116: xbucket / xchg / surplus / conc; 9 B: roleRedo)
 
@@ -4726,10 +4801,13 @@ function multiStartCount(c) {
 // single search as before.
 // Which start's #1 to take (geminireview3 §101-5). rows = [{ i, scalar, rates }] in start order, all of one kind (the common sample, or --
 // when it did not fit the time limit -- each start's own final measurement). As Stage 4 ranks its plans: the objective, and for bossS
-// boss A when no plan reaches ZERO_S_RANK_PCT boss S (a map the port cannot win); ties by boss A, then boss reach, then the first start.
+// boss A when no plan reaches ZERO_S_RANK_PCT boss S. For ordinary Boss S
+// ties, prefer reach and then daytime S on the common multi-start sample.
 function pickStart(rows, objective, constraints = {}) {
   const zeroS = objective === 'bossS' && constraints.stage4ZeroSRank !== false && rows.every((r) => r.rates.bossS < ZERO_S_RANK_PCT);
-  const keys = (r) => [zeroS ? r.rates.bossA : r.scalar, r.rates.bossA, r.rates.bossReach];
+  const keys = (r) => objective === 'bossS' && !zeroS
+    ? [r.scalar, r.rates.bossReach, r.rates.bossDayS || 0, r.rates.bossA]
+    : [zeroS ? r.rates.bossA : r.scalar, r.rates.bossA, r.rates.bossReach];
   let best = rows[0];
   for (const r of rows.slice(1)) {
     const a = keys(r), b = keys(best);
@@ -4817,8 +4895,10 @@ function runMultiStart(mapId, port, constraints, n) {
       const fit = (limitMs - spentMs - MULTI_START.pickSetupMs) / (1.1 * Math.max(1e-4, res0._export.simMsPerSortie || 0) * ok.length);
       sampleTrials = fit >= MULTI_START.pickMinTrials ? Math.min(MULTI_START.trials, Math.floor(fit)) : 0;
     }
-    const ev = !sampleTrials ? null : optimizeGlobalForMap(mapId, port, { ...plain, multiStart: 1,
-      _evalCands: { cands: ok.map((i) => runs[i].res._export.top[0]), trials: sampleTrials, seed: (seed0 ^ MULTI_START.evalSalt) >>> 0, poolSig: runs[ok[0]].res._export.poolSig, mainRecord: true } });
+    // This common sample only runs the native simulator. No route census,
+    // equipment workers or CPU throughput calibration are needed a second time.
+    const ev = !sampleTrials ? null : optimizeGlobalForMap(mapId, port, { ...plain, multiStart: 1, _mcPool: null, speedScale: false,
+      _evalCands: { cands: ok.map((i) => runs[i].res._export.top[0]), trials: sampleTrials, seed: (seed0 ^ MULTI_START.evalSalt) >>> 0, poolSig: runs[ok[0]].res._export.poolSig, mainRecord: true, pickOnly: true } });
     const rows = ok.map((i, j) => (ev ? { i, scalar: ev.results[j].scalar, rates: ev.results[j].rates }
       : { i, scalar: objectiveScalar(runs[i].res.top[0].result, objective, constraints), rates: runs[i].res.top[0].result.rates }));
     for (const r of rows) scores[r.i] = r.scalar;
@@ -5607,6 +5687,36 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
   };
   // Batch-evaluate requests [{cand, trials, seed, collect}] into evalCache (Block 9 B: compiled batches on the kernel)
   const prefetch = (reqs) => { if (reqs.length) prefetchKernel(reqs); };
+  // Only for fresh final samples. A regular evaluation may be resumed later
+  // and must never see one of these reduced results in evalCache.
+  let reducedEvals = 0;
+  const bossSamples = (cands, trials, sd, mode) => {
+    const byKey = new Map(), jobs = [];
+    const order = cands.map((cand) => {
+      legalizeCandidateSlots(cand, pool);
+      const key = evalKey(cand, trials, sd, true);
+      if (!byKey.has(key)) {
+        byKey.set(key, jobs.length);
+        jobs.push({ equipped: materializeCandidate(cand, pool), opts: mcOptions(cand, trials, sd, true) });
+      }
+      return byKey.get(key);
+    });
+    const start = nowMs();
+    const rows = KS.runManyKernel(jobs, mapDef, ENEMIES, { report: false, bossSample: mode });
+    const dt = nowMs() - start, sorties = jobs.length * trials;
+    reducedEvals += jobs.length;
+    totalSimWallMs += dt;
+    telSorties += sorties;
+    totalSimSorties += sorties;
+    parStats.simulatedSorties += sorties;
+    parStats.jobSorties += sorties;
+    parStats.jobs += jobs.length;
+    parStats.batches++;
+    parStats.batchWallMs += dt;
+    clock.charge(sorties);
+    return order.map((i) => rows[i]);
+  };
+  const fastBoss = objective === 'bossS' && !Object.values(mapDef.nodes).some((n) => n.unsupported);
   // (Wave 125: the short screens -- up to 400 trials, no wall cap -- fill a whole kernel batch; the speculative width of Stage 3 and
   // runs under a wall cap, whose deadline is read between batches, keep the half)
   const prefetchChunk = (trials) => trials <= 400 && (givenCapMs == null || givenCapMs === Infinity) &&
@@ -5650,6 +5760,10 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
     });
     const trials = Number(spec.trials);
     const sd = Number(spec.seed) >>> 0;
+    if (spec.pickOnly && spec.mainRecord && fastBoss) {
+      const results = bossSamples(cands, trials, sd, 'rates').map(({ rates }) => ({ rates, scalar: rates.bossS }));
+      return { mode: 'evalCands', mapId, poolSig: sigNow, trials, seed: sd, results };
+    }
     prefetch(cands.map((cand) => ({ cand, trials, seed: sd, collect: true })));
     const results = cands.map((cand) => {
       const r = evaluate(cand, trials, sd, true);
@@ -10590,7 +10704,9 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
     }
   };
   demoteSweeps();
-  rankedAll.sort((a, b) => b.rankScore - a.rankScore || b.rankReach - a.rankReach);
+  const rankDay = (x) => objective === 'bossS' && !zeroSRank ? (x.tieEval || x.rkEval).rates.bossDayS : 0;
+  const rankOrder = (a, b) => b.rankScore - a.rankScore || b.rankReach - a.rankReach || rankDay(b) - rankDay(a);
+  rankedAll.sort(rankOrder);
   // geminireview3 §96-2 (constraints.flagSweepLeader: false = none, pre84 off): the flagship sweep above rotates the Stage 3 #1
   // only; when another plan leads Pass A (live 5-4: the Stage 3 #1 2DD+2BBV+2CA had four rotations, the plan that overtook it none
   // -- what the union polish re-collects, the runs without it (--lbas, --obj reach, --no-union) never see), that leader's legal
@@ -10633,7 +10749,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
         else if (z >= 1.0 && x.rankScore > lead.rankScore) flagSweepLeaderStat.above++;
         rankedAll.push(x);
       }
-      rankedAll.sort((a, b) => b.rankScore - a.rankScore || b.rankReach - a.rankReach);
+      rankedAll.sort(rankOrder);
     }
   }
   // Wave 116 (PASS_A_JUMP; constraints.passAJump: false = none): jumped plans join the Pass A list (comment at PASS_A_JUMP)
@@ -10680,7 +10796,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
       rankedAll.push(entry);
       inserted.push({ entry, desc: x.desc, base: x.base, score: Number(x.score.toFixed(3)) });
     }
-    rankedAll.sort((a, b) => b.rankScore - a.rankScore || b.rankReach - a.rankReach);
+    rankedAll.sort(rankOrder);
     passAJumpStat.inserted = inserted.map((o) => ({ desc: o.desc, base: o.base, score: o.score, rankScore: Number(o.entry.rankScore.toFixed(3)), rank: rankedAll.indexOf(o.entry) + 1 }));
     // leadOnly (off): take the inserted plans out again unless one of them leads. Tried because a jumped plan below the lead pushes
     // a plan out of the TOP the duel's challengers and the runner-up roster come from (live 5-1 seed 48: two jumped plans at ranks
@@ -10714,7 +10830,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
         x.rankReach = ev.rates.bossReach;
       }
       const pos = set.map((x) => rankedAll.indexOf(x)).sort((a, b) => a - b);
-      const ord = set.slice().sort((a, b) => b.rankScore - a.rankScore || b.rankReach - a.rankReach);
+      const ord = set.slice().sort(rankOrder);
       pos.forEach((p, i) => { rankedAll[p] = ord[i]; });
       const src = flagSweepSet.size ? rankedAll.find((x) => x.cand === optimizedElites[0].cand) : null;
       if (src && src.rkEval.trialMetrics) {
@@ -12259,6 +12375,58 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
     const brErr = branchesOut.filter((b) => b.error);
     if (brErr.length && top[0]) top[0].warnings.push(`并集附加搜索的分支未能运行（${brErr.map((b) => `${b.name}：${b.error}`).join('；')}），本次结果来自默认搜索、它自己的前几名与终局换船。`);
   }
+  // Compare a bounded set once on the finished fleet. Use independent screen,
+  // confirmation and report seeds. Day S comes from the same Boss records.
+  let loadoutTie = null;
+  if (objective === 'bossS' && top.length && !constraints._unionBranch && !zeroSRank
+    && !features.isPureASWMap && !truncatedByWallClock && effFinalTrials >= 1000) {
+    const started = nowMs(), beforeSorties = parStats.simulatedSorties;
+    const base = top[0]._cand;
+    const uncontested = base.slots.some((sl) => isCarrier(sl.ship)) &&
+      routeMaxEnemyAirPower(materializeCandidate(base, pool), mapDef, hqLevel, gaugePhase, false,
+        rcOfCand(base, features), features.lbasFpScale || null, gaugeLeft) === 0;
+    const variants = loadoutVariants(base, pool, { ...features, uncontested, ddLuckProfiles: constraints.ddLuckProfiles })
+      .filter(({ cand }) => candValid(cand) && !candLoSShort(cand, pool, mapDef, hqLevel, features));
+    const screenN = Math.min(5000, effFinalTrials), confirmN = 20000;
+    const expected = (variants.length + 1) * screenN + 2 * confirmN + effFinalTrials;
+    if (variants.length && nowMs() + 350 + 1.5 * expected * estMsPerSortie() < hardDeadlineMs) {
+      const subs = base.slots.every((sl) => EA.SUB_STYPES.has(sl.ship.stype));
+      const compare = (list, trials, salt) => {
+        const sd = (seed ^ salt) >>> 0;
+        const batch = [base, ...list.map((v) => v.cand)];
+        if (!fastBoss) prefetch(batch.map((cand) => ({ cand, trials, seed: sd, collect: true })));
+        const results = fastBoss ? bossSamples(batch, trials, sd, subs ? 'paired' : 'pairedCost')
+          : batch.map((cand) => evaluate(cand, trials, sd, true));
+        const [ref, ...ev] = results.map((r) => r.trialMetrics);
+        return list.map((v, i) => ({ ...v, gain: loadoutGain(ref, ev[i], v.preferOnTie, subs) }))
+          .filter((v) => v.gain).sort((a, b) => b.gain.priority - a.gain.priority || b.gain.delta - a.gain.delta);
+      };
+      const picks = compare(variants, screenN, 0x41a83fc1);
+      loadoutTie = { variants: variants.map((v) => v.name), screenN, promoted: false };
+      // A noisy plane swap must not crowd out the gun or submarine plan.
+      // Confirm all survivors in one batch, sharing the incumbent's trials.
+      const left = (hardDeadlineMs - nowMs()) / (1.5 * estMsPerSortie()) - effFinalTrials;
+      const finalists = picks.slice(0, Math.max(0, Math.floor(left / confirmN) - 1));
+      if (finalists.length) {
+        const [win] = compare(finalists, confirmN, 0x7f1cd930);
+        loadoutTie.confirmN = confirmN;
+        loadoutTie.confirmed = finalists.map((v) => v.name);
+        if (win) {
+          const deep = evaluate(win.cand, effFinalTrials, reportSeed, true);
+          const entry = buildTopEntry({ cand: win.cand, deep, seed: reportSeed });
+          const sig = candidateSignature(win.cand, pool, runRc);
+          const at = top.findIndex((t) => candidateSignature(t._cand, pool, runRc) === sig);
+          if (at >= 0) top.splice(at, 1);
+          top.unshift(entry);
+          if (top.length > TOP_MAX) top.length = TOP_MAX;
+          fillVsTop1();
+          Object.assign(loadoutTie, { promoted: true, candidate: win.name, ...win.gain });
+        }
+      }
+      loadoutTie.ms = nowMs() - started;
+      loadoutTie.extraSorties = parStats.simulatedSorties - beforeSorties;
+    }
+  }
   // Wave 26: current loadout of the fixed roster vs #1, paired on the Pass B report seed (top1's report-seed evaluation is cached)
   let currentInfo = null;
   if (currentCand && currentEval && top.length) {
@@ -12727,7 +12895,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
       effectiveFinalTrials: effFinalTrials,
       viableSkeletons: viableSkeletons.length,
       routeCensusBySize,
-      evaluatedConfigs: consumed.size,
+      evaluatedConfigs: consumed.size + reducedEvals,
       stage3Mode,
       stage3Race: stage3Mode === 'greedy' ? undefined : { sorties: raceSorties, budget: RACE.sortieBudget },
       parallel: mcPool || parStats.fallback ? { workers: mcPool ? mcPool.size : 0, ...parStats, speculativeExtraEvals: evalCache.size - consumed.size } : undefined,
@@ -12754,6 +12922,7 @@ function optimizeGlobalForMapImpl(mapId, port, constraints = {}) {
       stage4FlagSweepDemoted: flagSweepDemoted,
       ...(flagSweepLeaderStat ? { stage4FlagSweepLeader: flagSweepLeaderStat } : {}), // (geminireview3 §96-2)
       ...(passATieStat ? { stage4PassATie: passATieStat } : {}), // (Wave 114)
+      ...(loadoutTie ? { loadoutTie } : {}),
       ...(passAJumpStat ? { passAJump: passAJumpStat } : {}), // (Wave 116)
       exslotSiblings: exslotSiblings.length,
       filteredLowReach: filteredLowReachPassA + filteredLowReachPassB,
@@ -14001,6 +14170,136 @@ function carrierAirVariants(cand, pool, opts = {}) {
   return out;
 }
 // the candidate's fleet air power (sum of calcSlotAirPower over every main slot with planes, as carrierAirVariants counts it)
+// Whole-loadout alternatives to the single-slot moves. No change of hulls,
+// formations, routing, expansion slots or reserved LBAS equipment.
+function loadoutVariants(base, pool, features) {
+  const out = [], seen = new Set([candidateSignature(base, pool)]);
+  const add = (c, name, preferOnTie = false) => {
+    if (!legalizeCandidateSlots(c, pool) || candHasDuplicatePoolIds(c)) return;
+    const sig = candidateSignature(c, pool);
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    c.moves.push('配装复核:' + name);
+    out.push({ cand: c, name, preferOnTie });
+  };
+  const carrier = base.slots.some((sl) => isCarrier(sl.ship));
+  const arrange = (c, torpOnly = false) => EA.carrierStrikePlan(c.slots, pool, getUsedPoolIds(c),
+    { subs: features.hasEnemySubs, install: features.hasInstallation, torpOnly });
+  const keepAir = (c) => features.uncontested || candAirPower(c, pool) >= candAirPower(base, pool);
+  if (carrier) {
+    // A change of dive bomber can lose air power. Test torpedo bombers
+    // separately so that this cannot hide a free same-AA upgrade.
+    const torp = cloneCandidate(base);
+    arrange(torp, true);
+    if (keepAir(torp)) add(torp, '舰攻择优', true);
+    const cv = cloneCandidate(base);
+    arrange(cv);
+    if (keepAir(cv)) add(cv, '攻击机大格', true);
+    // Keep night/ASW/installation specialists. Offer FBA as a competitor,
+    // never require a fighter at the expense of a proven all-strike loadout.
+    if (!features.hasEnemySubs && !features.hasInstallation) {
+      const fba = cloneCandidate(base);
+      const used = getUsedPoolIds(fba);
+      let changed = false;
+      for (const { ship, equipIds } of fba.slots) {
+        if (!isCarrier(ship)) continue;
+        const types = [ETYPE.TORP_BOMBER, ETYPE.DIVE_BOMBER, ETYPE.FIGHTER];
+        const count = (type) => equipIds.filter((p) => pool[p]?.type2 === type).length;
+        const free = equipIds.map((p, k) => k).filter((k) => isAttackPlaneEq(pool[equipIds[k]]))
+          .sort((a, b) => ship.slotPlanes[a] - ship.slotPlanes[b]);
+        const save = equipIds.slice();
+        for (const type of types.filter((t) => !count(t)).reverse()) {
+          const k = free.find((i) => isAttackPlaneEq(pool[equipIds[i]]) && count(pool[equipIds[i]].type2) > 1);
+          if (k == null) break;
+          const pid = findBestUnused(pool, used, ship, (e) => e.type2 === type && !isNightPlaneEq(e),
+            (e) => EA.genericKindScore(ship, e), k);
+          if (pid < 0) break;
+          used.add(pid);
+          equipIds[k] = pid;
+        }
+        if (types.every(count)) changed ||= save.some((p, k) => p !== equipIds[k]);
+        else {
+          equipIds.forEach((p, k) => { if (p !== save[k]) used.delete(p); });
+          equipIds.splice(0, equipIds.length, ...save);
+        }
+      }
+      if (changed) {
+        arrange(fba);
+        if (keepAir(fba)) add(fba, '战攻爆');
+      }
+    }
+  }
+  const ssv = (sl) => sl.ship.stype === STYPE.SSV && sl.ship.lv >= 10 && sl.ship.slotPlanes?.some((n) => n > 0);
+  if (!features.hasInstallation && base.slots.some(ssv)) {
+    for (const [mode, name] of Object.entries(EA.SSV_PROFILES)) {
+      const c = cloneCandidate(base);
+      const subs = c.slots.filter(ssv).sort((a, b) => Math.max(...b.ship.slotPlanes) - Math.max(...a.ship.slotPlanes));
+      const used = getUsedPoolIds(c);
+      for (const sl of subs) for (const p of sl.equipIds) used.delete(p);
+      for (const sl of subs) {
+        sl.equipIds = EA.subLoadout(sl.ship, sl.equipIds.length, (pred, score) => {
+          const p = findBestUnused(pool, used, sl.ship, pred, score);
+          if (p < 0) return null;
+          used.add(p);
+          return p;
+        }, { mode });
+      }
+      if (!subs.every((sl) => sl.equipIds.every((p) => p != null))) continue;
+      add(c, name);
+      // Also try one contact scout in the smallest bomber slot. A single
+      // scout may suffice for contact or routing where all bombers fail.
+      if (mode === 'bomb' && subs.length > 1) {
+        const scout = cloneCandidate(c);
+        const rows = scout.slots.filter(ssv).flatMap((sl) => sl.equipIds.flatMap((p, k) =>
+          pool[p]?.type2 === ETYPE.SEAPLANE_BOMBER ? [{ sl, k, n: sl.ship.slotPlanes[k] }] : []));
+        for (const { sl, k } of rows.sort((a, b) => a.n - b.n)) {
+          const p = findBestUnused(pool, used, sl.ship, (e) => e.type2 === ETYPE.SEAPLANE_RECON && !isNightRecon(e),
+            (e) => EA.genericKindScore(sl.ship, e), k);
+          if (p < 0) continue;
+          sl.equipIds[k] = p;
+          add(scout, '潜母单水侦+水爆');
+          break;
+        }
+      }
+    }
+  }
+  if (!features.bossHasSubs && !features.bossHasInstallation && features.ddLuckProfiles !== false) {
+    const ids = base.slots.flatMap((sl, i) => isHighLuckDD(sl.ship) && sl.ship.stype === STYPE.DD
+      && sl.equipIds.some((p) => pool[p]?.type2 === ETYPE.TORPEDO) ? [i] : []);
+    if (ids.length) {
+      const guns = cloneCandidate(base);
+      const ok = ids.every((i) => applyDDMode(guns, i, pool, 'DA', features.exJoint)
+        && guns.slots[i].equipIds.filter((p) => pool[p]?.type2 === ETYPE.SMALL_GUN).length >= 2);
+      if (ok) {
+        add(guns, '高运驱双炮', true);
+        if (carrier) {
+          const both = cloneCandidate(guns);
+          arrange(both);
+          if (keepAir(both)) add(both, '高运驱双炮+攻击机大格', true);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// A paired comparison on the same sorties. A noisy loss larger than 0.2
+// percentage points is never a tie. Prefer the simpler DA / larger strike
+// slots only when none of the three battle metrics drops.
+function loadoutGain(a, b, preferOnTie, subs) {
+  let noLoss = true;
+  for (const [i, key] of ['bossS', 'bossReach', 'bossDayS'].entries()) {
+    const cmp = pairedCompare(a[key], b[key]);
+    if (cmp.z >= 1.96) return { key, priority: 4 - i, delta: cmp.meanDiff };
+    if (cmp.z <= -1.96 || cmp.meanDiff < -0.002) return null;
+    if (cmp.meanDiff < 0) noLoss = false;
+  }
+  if (!noLoss || subs) return null;
+  const cost = pairedCompare(a.compositeCost, b.compositeCost, false);
+  if (cost.z >= 1.96) return { key: 'cost', priority: 1, delta: cost.meanDiff };
+  return preferOnTie && cost.z > -1.96 ? { key: 'tie', priority: 0, delta: 0 } : null;
+}
+
 function candAirPower(cand, pool) {
   let ap = 0;
   for (const sl of cand.slots) sl.equipIds.forEach((pid, k) => { if (pid != null) ap += calcSlotAirPower(pool[pid], ((sl.ship.slotPlanes || [])[k]) || 0, false); });
@@ -14366,6 +14665,7 @@ module.exports = {
   costCountLowVal,
   getStage3ConfirmParams,
   applyDDMode, // Wave 35 (tests)
+  loadoutVariants, loadoutGain,
   STAGE3_SEQ, // Wave 56b (tests)
   STAGE3_CONVERGE, // Wave 57 (tests)
   FLEET_ASSIGN, fleetAssignVariants, fleetGunAssignment, shiftCarrierFighters, buildCandidateFromAutoEquip, // Wave 57 B (tests)

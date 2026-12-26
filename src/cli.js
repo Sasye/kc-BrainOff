@@ -436,7 +436,7 @@ function printResult(title, res, extra = {}) {
     if (res.unsupportedWarning) console.log(`⚠️ ${res.unsupportedWarning}`);
   } else {
     // (Wave 61b: a transport gauge is not depleted by sinking the boss flagship -> no kill rate on transport maps)
-    console.log(`Boss到达率: ${res.rates.bossReach}% ${formatWilsonCI(res, 'bossReach')} | Boss S胜率: ${res.rates.bossS}% ${formatWilsonCI(res, 'bossS')} (进Boss后S: ${res.rates.bossSGivenReach}%) | A胜+: ${res.rates.bossA}% ${formatWilsonCI(res, 'bossA')}${res.transport ? '' : ` | 斩杀率: ${res.rates.bossFlagKill}% ${formatWilsonCI(res, 'bossFlagKill')}`}`);
+    console.log(`Boss到达率: ${res.rates.bossReach}% ${formatWilsonCI(res, 'bossReach')} | Boss S胜率: ${res.rates.bossS}% ${formatWilsonCI(res, 'bossS')} (进Boss后S: ${res.rates.bossSGivenReach}%)${res.rates.bossDayS == null ? '' : ` | 昼战S（每次出击） ${res.rates.bossDayS}%`} | A胜+: ${res.rates.bossA}% ${formatWilsonCI(res, 'bossA')}${res.transport ? '' : ` | 斩杀率: ${res.rates.bossFlagKill}% ${formatWilsonCI(res, 'bossFlagKill')}`}`);
   }
   for (const l of formatTransportLines(res)) console.log(l); // Wave 61 (transport gauge only)
   const w = res.avgCost.costWeights || { bucketCost: DEFAULT_BUCKET_COST, repairMinuteCost: DEFAULT_REPAIR_MINUTE_COST };

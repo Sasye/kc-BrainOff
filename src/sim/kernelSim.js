@@ -367,10 +367,10 @@ const PROF = { compileMs: 0, compiles: 0, loadouts: 0, runMs: 0, runs: 0, sortie
 const nowMs = () => Number(process.hrtime.bigint()) / 1e6;
 if (process.env.KCSIM_PROFILE === '1') process.on('exit', () => console.error('[kcsim profile]', JSON.stringify(PROF, (k, v) => (typeof v === 'number' ? Math.round(v * 10) / 10 : v))));
 // report = true: report mode (kcsim 9g) -- per trial K_OUT + K_REP words, the first K_OUT identical to the full record
-function records(batch, seed, nTrials, trial0 = 0, report = false) {
+function records(batch, seed, nTrials, trial0 = 0, report = false, flagsOnly = false) {
   const eng = engineFor(batch);
   const t0 = nowMs();
-  const out = eng.runSync(batch.FP, batch.nLoad, seed >>> 0, nTrials, trial0, report ? 'report' : true);
+  const out = eng.runSync(batch.FP, batch.nLoad, seed >>> 0, nTrials, trial0, report ? 'report' : !flagsOnly);
   PROF.runMs += nowMs() - t0; PROF.runs++; PROF.sorties += nTrials * batch.nLoad;
   return out;
 }
@@ -654,7 +654,10 @@ function aggregateMain(rec, p, from, to, X, maxHp, state) {
     const air = (rec[p + 14] >>> 12) & 7;
     if (reached) {
       v.bossReached++;
-      if (isS) v.bossS++;
+      if (isS) {
+        v.bossS++;
+        if (!(a & 128)) v.bossDayS++; // Boss didNight bit, independent of night nodes en route.
+      }
       if (isA) v.bossA++;
       if (rank <= 3) v.bossB++;
       if (kill) v.bossFlagKill++;
@@ -674,6 +677,7 @@ function aggregateMain(rec, p, from, to, X, maxHp, state) {
     if (tm) {
       tm.bossReach[t] = reached;
       tm.bossS[t] = +isS;
+      tm.bossDayS[t] = +(isS && !(a & 128));
       tm.bossA[t] = +isA;
       tm.bossFlagKill[t] = kill ? 1 : 0;
       tm.resourceCost[t] = resource;
@@ -822,6 +826,37 @@ function runMonteCarloKernel(shipDefs, mapDef, enemyMaster, options = {}, kopts 
   return out;
 }
 
+// Independent final comparisons do not consume path, repair or node reports.
+// The native flags record is the first word of the full record. Only a
+// cost tie-break needs the other words. Keep this outside the segment cache.
+function bossSample(rec, li, trials, mode) {
+  const cost = mode === 'pairedCost';
+  const stride = cost ? layout().K_OUT : 1;
+  const tm = mode === 'rates' ? null : {
+    bossReach: new Uint8Array(trials), bossS: new Uint8Array(trials), bossDayS: new Uint8Array(trials),
+    ...(cost ? { compositeCost: new Float32Array(trials) } : {}),
+  };
+  let reach = 0, s = 0, day = 0, a = 0;
+  for (let i = 0, p = li * trials * stride; i < trials; i++, p += stride) {
+    const flags = rec[p], hit = flags & 1, rank = (flags >>> 4) & 7;
+    const ok = hit && rank <= 1, daylight = ok && !(flags & 128);
+    if (tm) {
+      tm.bossReach[i] = hit;
+      tm.bossS[i] = +ok;
+      tm.bossDayS[i] = +daylight;
+      if (cost) tm.compositeCost[i] = (rec[p + 12] | 0) / 64;
+    } else {
+      reach += hit;
+      s += +ok;
+      day += +daylight;
+      if (hit && rank <= 2) a++;
+    }
+  }
+  if (tm) return { trialMetrics: tm };
+  const pct = (x) => Number(((x / trials) * 100).toFixed(1));
+  return { rates: { bossReach: pct(reach), bossS: pct(s), bossDayS: pct(day), bossA: pct(a) } };
+}
+
 // Many runMonteCarlo runs of one map at once: items = [{ equipped (ship definitions), opts (runMonteCarlo options) }] -> results in
 // the same order. Runs that share everything but the loadout fields (formation, node formations, LBAS, support, branch choices,
 // morale override) go into one compiled batch / kernel call (up to MANY_BATCH loadouts). A run without a seed draws one random
@@ -831,6 +866,8 @@ const MANY_BATCH = 64;
 function runManyKernel(items, mapDef, enemyMaster, kopts = {}) {
   const S = require('./sortie');
   const report = kopts.report !== false;
+  const mode = !report && kopts.bossSample;
+  if (mode && !['rates', 'paired', 'pairedCost'].includes(mode)) throw new Error('Unknown Boss sample mode');
   const out = new Array(items.length);
   const groups = new Map();
   items.forEach((it, idx) => {
@@ -855,8 +892,9 @@ function runManyKernel(items, mapDef, enemyMaster, kopts = {}) {
       const part = g.items.slice(i0, i0 + MANY_BATCH);
       const batch = compile(mapDef, part.map((it) => ({ ships: it.ships, formation: it.o.formation || 1, nodeFormations: it.o.nodeFormations || {}, lbas: it.o.lbas || null, support: it.o.support || null,
         ...(it.o.routeChoices !== undefined ? { routeChoices: it.o.routeChoices } : {}), ...(it.o.condOverride !== undefined ? { condOverride: it.o.condOverride } : {}) })), common);
-      const rec = records(batch, g.seed, g.trials, 0, report);
+      const rec = records(batch, g.seed, g.trials, 0, report, !!mode && mode !== 'pairedCost');
       part.forEach((it, li) => {
+        if (mode) { out[it.idx] = bossSample(rec, li, g.trials, mode); return; }
         const src = trialSource(rec, batch, li, g.trials, 0, it.ships, mapDef, it.o, report);
         const res = S.runMonteCarlo(it.ships, mapDef, enemyMaster, { ...it.o, _trialSource: src, ...(report ? {} : { _mainRecord: true }) });
         if (!report && it.o.fullHpStart === false && res && res.avgCost) res.avgCost.sunkRefund = null;
